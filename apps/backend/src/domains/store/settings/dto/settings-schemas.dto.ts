@@ -2471,7 +2471,7 @@ export class ServicesSettingsDto {
  *
  * Captured in Configuración → General → Reservas. Today only the
  * `allow_direct_reschedule` toggle is exposed — the rest of the
- * `reservations.*` keys (reminders, confirmation, check_in) are
+ * `reservations.*` keys (reminders, confirmation) are
  * consumed by background jobs and are not yet editable from the UI.
  */
 export class ReservationsSettingsDto {

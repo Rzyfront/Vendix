@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { RegisterPrepayDialogComponent } from './register-prepay-dialog.component';
 import { ReservationsService } from '../../../services/reservations.service';
+import { ConsultationsService } from '../../../../consultations/services/consultations.service';
 import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { PaymentMethodsService } from '../../../../settings/payments/services/payment-methods.service';
 import { ToastService } from '../../../../../../../shared/components';
@@ -107,7 +108,7 @@ describe('ReservationsService — ticket al registrar el pago de una reserva', (
         provideZonelessChangeDetection(),
         {
           provide: HttpClient,
-          useValue: { get: () => booking$, post: () => of({ data: posted }) },
+          useValue: { get: () => booking$, post: () => of({ data: posted }), patch: () => of({ data: posted }) },
         },
         { provide: SaleTicketAutoPrintService, useValue: ticket },
       ],
@@ -122,6 +123,29 @@ describe('ReservationsService — ticket al registrar el pago de una reserva', (
     service.registerBookingDeposit(77, {} as never).subscribe();
     expect(ticket.afterCharge).not.toHaveBeenCalled();
     service.registerPrepayPayment(77, pay).subscribe();
+    expect(ticket.afterCharge).toHaveBeenCalledOnceWith(88, {});
+  });
+
+  it('antes de la visita el cobro no factura: el ticket no espera la factura', () => {
+    const { service, ticket } = setup({ order_id: 88, invoice: false });
+    service.registerPrepayPayment(77, pay).subscribe();
+    expect(ticket.afterCharge).toHaveBeenCalledOnceWith(88, { invoice: false });
+  });
+
+  it('«Completar» pide el ticket solo si el anticipo pagó la orden', () => {
+    const paid = setup({ id: 77, order_id: 88, deposit_order_id: 88 });
+    paid.service.completeReservation(77).subscribe();
+    expect(paid.ticket.afterCharge).toHaveBeenCalledOnceWith(88);
+
+    TestBed.resetTestingModule();
+    const other = setup({ id: 77, order_id: 88 });
+    other.service.completeReservation(77).subscribe();
+    expect(other.ticket.afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('completar la consulta también', () => {
+    const { ticket } = setup({ deposit_order_id: 88 });
+    TestBed.inject(ConsultationsService).complete(77).subscribe();
     expect(ticket.afterCharge).toHaveBeenCalledOnceWith(88);
   });
 

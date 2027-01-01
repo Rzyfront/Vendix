@@ -798,11 +798,19 @@ export class DispatchNoteListComponent {
 
   private runInvoice(id: number, closeOnly: boolean, collectOrderId?: number | null): void {
     const ticket = !closeOnly && collectOrderId ? this.injector.get(SaleTicketAutoPrintService) : null;
+    const since = Date.now();
     this.dispatchNotesService
       .invoice(id)
       .pipe(
         // El pago se registra en un evento posterior a la respuesta.
-        tap(() => void ticket?.afterCharge(collectOrderId, { dispatch: false, awaitPayment: true })),
+        // Sin `collects_balance`, otro equipo ya la había cobrado y sacó su ticket.
+        tap({
+          next: (note) => {
+            if (note?.collects_balance) void ticket?.afterCharge(collectOrderId, { dispatch: false, awaitPayment: true });
+          },
+          error: (error: unknown) =>
+            void ticket?.recoverCharge(error, collectOrderId, { dispatch: false, awaitPayment: true, since }),
+        }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )

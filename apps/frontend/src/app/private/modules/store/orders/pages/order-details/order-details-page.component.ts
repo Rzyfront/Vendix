@@ -37,7 +37,7 @@ import {
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { OrderAutoFinishNoteComponent } from '../../../payment-center/components/order-auto-finish-note/order-auto-finish-note.component';
 import { TransferMarkComponent } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
-import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import { SaleTicketAutoPrintService, notShippedYet } from '../../../pos/services/sale-ticket-auto-print.service';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
@@ -1675,6 +1675,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 import { panelHour, prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
 import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
+import { mayHaveCharged, shippedBeforeFailing } from '../../../../../../core/utils/request-outcome.util';
 
 /** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
 export function isInternalReturnUrl(url: string | null | undefined): url is string {
@@ -4896,11 +4897,11 @@ export class OrderDetailsPageComponent {
   verifyOnlineAbono(paymentId: number): void {
     if (this.verifyingPaymentId() !== null || this.discardingPaymentId() !== null) return;
     this.verifyingPaymentId.set(paymentId);
-    const orderId = this.orderId;
+    const ticket = this.abonoTicket(this.orderId);
     this.ordersService
       .verifyOnlineAbono(paymentId)
       .pipe(
-        tap((status) => this.printAbonoTicket(orderId, status)),
+        tap(ticket),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -4930,11 +4931,11 @@ export class OrderDetailsPageComponent {
     if (!confirmed) return;
     const paymentId = Number(payment.id);
     this.discardingPaymentId.set(paymentId);
-    const orderId = this.orderId;
+    const ticket = this.abonoTicket(this.orderId);
     this.ordersService
       .discardOnlineAbono(paymentId)
       .pipe(
-        tap((status) => this.printAbonoTicket(orderId, status)),
+        tap(ticket),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -4984,11 +4985,19 @@ export class OrderDetailsPageComponent {
     const paymentId = Number(payment.id);
     this.answeringAddi.set({ paymentId, answer });
     const orderId = this.orderId;
+    const since = Date.now();
     this.ordersService
       .answerAddiLatePayment(paymentId, answer)
       .pipe(
-        tap(() => {
-          if (paid) void this.saleTicket.afterCharge(orderId);
+        tap({
+          next: ({ payment_applied }) => {
+            // `false`: la orden ya estaba pagada y este dinero quedó por devolver.
+            if (paid && payment_applied !== false) void this.saleTicket.afterCharge(orderId);
+          },
+          // Se perdió la respuesta: pudo quedar pagada.
+          error: (error: unknown) => {
+            if (paid && mayHaveCharged(error)) void this.saleTicket.afterCharge(orderId, { uncertain: true, since });
+          },
         }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
@@ -5008,12 +5017,23 @@ export class OrderDetailsPageComponent {
   }
 
   /** Falló «Confirmar pago» en esta pantalla: el reintento sí pide el ticket. */
-  private confirmPaymentFailed = false;
+  private confirmFailed: { orderId: string; since: number } | null = null;
 
   /** El abono en línea ya se resolvió: pide el ticket aunque se salga de la orden. */
-  private printAbonoTicket(orderId: string | null, status: OnlineAbonoStatus): void {
-    if (status.state !== 'succeeded' && status.state !== 'captured') return;
-    void this.saleTicket.afterCharge(orderId);
+  private abonoTicket(orderId: string | null) {
+    const since = Date.now();
+    return {
+      next: (status: OnlineAbonoStatus) => {
+        if (status.state !== 'succeeded' && status.state !== 'captured') return;
+        void this.saleTicket.afterCharge(orderId, { invoice: false });
+      },
+      // Se perdió la respuesta: el pago pudo quedar aplicado.
+      error: (error: unknown) => {
+        if (mayHaveCharged(error)) {
+          void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since });
+        }
+      },
+    };
   }
 
   /** Muestra lo que de verdad pasó con el pago y refresca la orden si cambió. */
@@ -5306,15 +5326,26 @@ export class OrderDetailsPageComponent {
       : this.ordersService.flowPayOrder(this.orderId, dto);
 
     const orderId = this.orderId;
+    const since = Date.now();
     request$.pipe(
-      tap((res) => {
-        const online = res.online_payment;
-        const cashOnDelivery =
-          !isCredit && res.payment_recorded === false && !res.awaiting_transfer && !online;
-        void this.saleTicket.afterCharge(orderId, ...(cashOnDelivery ? [{ cashOnDelivery }] : []));
-        if (online?.state === 'pending' || online?.state === 'authorized') {
-          this.saleTicket.trackPending(orderId, online.payment_id);
-        }
+      tap({
+        next: (res) => {
+          const online = res.online_payment;
+          const cashOnDelivery =
+            !isCredit && res.payment_recorded === false && !res.awaiting_transfer && !online;
+          // Un abono a crédito no emite la factura: el ticket no la espera.
+          void this.saleTicket.afterCharge(orderId, { invoice: !isCredit, ...(cashOnDelivery && { cashOnDelivery }) });
+          if (res.awaiting_transfer) this.saleTicket.trackTransfer(orderId, res);
+          if (online?.state === 'pending' || online?.state === 'authorized') {
+            this.saleTicket.trackPending(orderId, online.payment_id, { invoice: !isCredit });
+          }
+        },
+        // Se perdió la respuesta: el cobro pudo quedar registrado.
+        error: (error: unknown) => {
+          if (mayHaveCharged(error)) {
+            void this.saleTicket.afterCharge(orderId, { uncertain: true, since, ...(isCredit && { invoice: false }) });
+          }
+        },
       }),
       finishInBackground(),
       takeUntilDestroyed(this.destroyRef),
@@ -6046,10 +6077,13 @@ export class OrderDetailsPageComponent {
         if (!confirmed || !this.orderId) return;
 
         const id = this.orderId;
+        const since = Date.now();
         this.isProcessingAction.set(true);
         this.ordersService
           .flowConfirmPayment(id)
           .pipe(
+            // Si se pierde la respuesta, el ticket y su tiquete salen cuando la orden aparece pagada.
+            this.saleTicket.recoverLostCharge(Number(id)),
             tap((confirmed) => {
               const order = this.order();
               // QUI-731 (D.2): auto-imprimir tiquete de despacho tras confirmar
@@ -6058,15 +6092,34 @@ export class OrderDetailsPageComponent {
               // cola FIFO de `DispatchTicketPrintService` serializa y el toast
               // de éxito/error informa al operador del resultado de cada una.
               // El ticket de venta sale primero; el de despacho, detrás.
-              // Si otra caja ya lo había confirmado, ella imprimió el ticket; tras un
-              // error aquí, el pago pudo quedar registrado sin ticket.
-              const repeated =
-                confirmed?.payment_confirmation_applied === false && !this.confirmPaymentFailed;
-              this.confirmPaymentFailed = false;
-              const ticket = repeated
-                ? Promise.resolve()
-                : this.saleTicket.afterCharge(id, { dispatch: false });
-              void ticket.then(() => {
+              // Si otra caja ya lo había confirmado, ella imprimió los dos; tras un
+              // error aquí, la fecha del pago dice si fue el intento perdido.
+              // Un fallo de otra orden vista antes aquí no cuenta.
+              const lostSince = this.confirmFailed?.orderId === id ? this.confirmFailed.since : null;
+              this.confirmFailed = null;
+              if (confirmed?.payment_confirmation_applied === false) {
+                if (lostSince === null || this.saleTicket.attended(id)) return;
+                void this.saleTicket
+                  .afterCharge(id, { dispatch: false, uncertain: true, since: lostSince })
+                  .then(() => {
+                    if (order && this.saleTicket.attended(id)) void this.autoPrintDispatchTicket(order, 'sale');
+                  });
+                return;
+              }
+              if (confirmed?.payment_collected === false) {
+                // El dinero ya estaba, y su ticket salió al cobrarlo. Con «Addi me la pagó»
+                // también salió el tiquete de despacho «Al vender», quizás en otro equipo.
+                const answered = (confirmed.payments ?? order?.payments ?? []).some(
+                  (payment) => !!payment.gateway_response?.late_return?.answered_by_user_id,
+                );
+                const dispatchOut =
+                  !!order &&
+                  (this.dispatchTicketPrint.saleTicketPrinted(order.id) ||
+                    (answered && this.dispatchTicketPrint.saleDecision(order) === true));
+                if (order && !dispatchOut) void this.autoPrintDispatchTicket(order, 'sale');
+                return;
+              }
+              void this.saleTicket.afterCharge(id, { dispatch: false }).then(() => {
                 if (order) void this.autoPrintDispatchTicket(order, 'sale');
               });
             }),
@@ -6080,7 +6133,10 @@ export class OrderDetailsPageComponent {
               this.loadData();
             },
             error: (err) => {
-              this.confirmPaymentFailed = true;
+              // Un rechazo no confirmó nada: si luego lo confirma otra caja, ella imprime.
+              if (mayHaveCharged(err) && this.confirmFailed?.orderId !== id) {
+                this.confirmFailed = { orderId: id, since };
+              }
               this.isProcessingAction.set(false);
               this.toastService.error(
                 err.message || 'Error al confirmar el pago',
@@ -6811,15 +6867,26 @@ export class OrderDetailsPageComponent {
           )
       : this.ordersService.flowFastTrack(this.orderId, submission.flow);
     const orderId = this.orderId;
-    const wasShipped = ['shipped', 'delivered'].includes(this.order()?.state ?? '');
+    const since = Date.now();
+    const shippable = notShippedYet(this.order()?.state);
     process$.pipe(
-      tap((result) => {
-        // Sin `payment` no se cobró nada: la orden ya venía pagada.
-        const charged = !!submission.flow.payment;
-        const leftNow =
-          !wasShipped && ['shipped', 'delivered', 'finished'].includes(result?.state ?? '');
-        const receipt = charged ? this.saleTicket.afterCharge(orderId) : Promise.resolve();
-        if (leftNow) void receipt.then(() => this.printFastTrackTickets(orderId, charged));
+      tap({
+        next: (result) => {
+          const shippedNow = result?.shipped_now === true;
+          // Sin `payment` no se cobró nada; con él, otro equipo pudo cobrar antes y sacar su ticket.
+          const charged = !!submission.flow.payment && result?.payment_applied !== false;
+          const receipt = charged ? this.saleTicket.afterCharge(orderId, { shippedNow }) : Promise.resolve();
+          // Cobrada por transferencia, queda esperando al banco.
+          if (charged && orderId && result?.state === 'pending_payment') this.saleTicket.trackTransfer(orderId);
+          if (shippedNow) void receipt.then(() => this.printFastTrackDispatch(orderId));
+        },
+        // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
+        error: (error: unknown) => {
+          if (submission.flow.payment && mayHaveCharged(error)) {
+            const receipt = this.saleTicket.afterCharge(orderId, { uncertain: true, since, shippedNow: shippable });
+            if (shippedBeforeFailing(error)) void receipt.then(() => this.printFastTrackDispatch(orderId));
+          }
+        },
       }),
       finishInBackground(),
       takeUntilDestroyed(this.destroyRef),
@@ -6845,19 +6912,16 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * «Procesar orden completa» cobra y despacha de una vez: cuando se lee la orden ya
-   * salió, así que `afterCharge` no saca su tiquete. Detrás del ticket van el de la
-   * venta y el del despacho, según el ajuste. Se relee: el envío pudo asignarse aquí.
+   * «Procesar orden completa» despachó la orden: detrás del ticket y del tiquete de la
+   * venta (`afterCharge`) va el del despacho, según el ajuste. Se relee: el envío pudo
+   * asignarse aquí.
    */
-  private async printFastTrackTickets(orderId: string, charged: boolean): Promise<void> {
+  private async printFastTrackDispatch(orderId: string): Promise<void> {
     const before = this.order();
     const order = await firstValueFrom(this.ordersService.getOrderById(orderId)).catch(() =>
       String(before?.id) === String(orderId) ? before : null,
     );
     if (!order || order.delivery_type !== 'home_delivery') return;
-    if (charged && this.dispatchTicketPrint.saleDecision(order) === true) {
-      await this.autoPrintDispatchTicket(order, 'sale');
-    }
     if (this.dispatchTicketPrint.printsOnDispatch(order)) {
       await this.autoPrintDispatchTicket(order, 'dispatch');
     }
@@ -7118,22 +7182,24 @@ export class OrderDetailsPageComponent {
     this.confirmingPaymentId.set(null);
   }
 
-  /** El intento anterior falló sin saberse si el pago entró: su reintento sí saca el ticket. */
-  private confirmTablePaymentFailed = false;
-
   confirmTablePayment(paymentId: number): void {
     const session = this.tableSession();
     if (!session || this.isConfirmingTablePayment()) return;
     this.isConfirmingTablePayment.set(true);
     const orderId = this.orderId;
+    const since = Date.now();
     this.tablesService
-      .confirmPayment(session.id, paymentId)
+      .confirmPayment(session.id, paymentId, {}, () =>
+        void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since }))
       .pipe(
         tap((result) => {
           // Otro equipo ya confirmó este pago y sacó su ticket.
-          const repeated = result?.payment_confirmation_applied === false && !this.confirmTablePaymentFailed;
-          this.confirmTablePaymentFailed = false;
-          if (!repeated) void this.saleTicket.afterCharge(orderId, { invoice: false });
+          if (result?.payment_confirmation_applied !== false) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false });
+            if (result?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, result);
+          } else if (result.lost_since !== undefined) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since: result.lost_since });
+          }
         }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
@@ -7153,7 +7219,6 @@ export class OrderDetailsPageComponent {
         },
         error: (err: unknown) => {
           this.isConfirmingTablePayment.set(false);
-          this.confirmTablePaymentFailed = true;
           this.toastService.error(typeof err === 'string' ? err : 'No se pudo confirmar el pago');
           // La cuenta pudo cambiar en otro equipo: se trae el estado real.
           this.refreshOrder();

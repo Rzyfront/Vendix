@@ -224,6 +224,15 @@ describe('PaymentValidationActionsService.validate', () => {
     });
   });
 
+  it('aplicado sin pantalla (WhatsApp), el aviso lleva la orden para que imprima el equipo que cobró', async () => {
+    const { service, events } = build();
+    await service.validate('order_payment:10', { notice_id: 1, unattended: true });
+    expect(events.emit).toHaveBeenCalledWith(
+      'payment_validation.confirmed',
+      expect.objectContaining({ source: 'manual', ticket: { order_id: 910, payment_id: 10 } }),
+    );
+  });
+
   it('QUI-1520: verificar una transferencia ya cobrada refresca su orden; un cobro nuevo no lo repite', async () => {
     const payment = { ...loaded(), collected: true, collected_state: 'pending' } as any;
     const collected = build({ payment });
@@ -606,6 +615,23 @@ describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1
     });
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
     expect(state.uses).toHaveLength(0);
+  });
+
+  it('pago de mesa cobrado cuyo efecto posterior falló: la respuesta sigue diciendo que no factura', async () => {
+    const { service, prisma, orderFlow } = build({ payment: loaded({ at_table: true, awaiting_bank: true }) });
+    orderFlow.confirmPayment.mockRejectedValue(new Error('proyección a la mesa'));
+    prisma.payments.findFirst.mockResolvedValue({ state: 'succeeded' });
+    await expect(service.validate('order_payment:10')).resolves.toMatchObject({ order_id: expect.any(Number), payment_id: 10, invoice: false });
+  });
+
+  it('pago de mesa que valida el asistente y cuyo efecto posterior falló: el ticket no espera factura', async () => {
+    const { service, orderFlow, prisma, events } = build({ payment: loaded({ at_table: true, awaiting_bank: true }) });
+    orderFlow.confirmPayment.mockImplementation(async (_id: number, options: any) => {
+      await options.automatic.guard(prisma);
+      throw new Error('proyección a la mesa');
+    });
+    await service.validateAutomatically('order_payment:10', 1, async () => ({ score: 95 }) as any);
+    expect(events.emit.mock.calls.at(-1)[1]).toMatchObject({ ticket: { payment_id: 10, invoice: false } });
   });
 
   it('QUI-1488: el pago por QR de un comensal se valida aunque cubra solo su parte de la mesa', async () => {

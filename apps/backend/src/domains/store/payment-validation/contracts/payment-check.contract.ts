@@ -40,7 +40,8 @@ export interface PaymentCheckSaleOption {
 
 /**
  * Cobro de una orden hecho ahora mismo: con esto el panel saca su ticket.
- * Solo viaja en la respuesta de la acción; nunca se guarda.
+ * El panel imprime con la respuesta de la acción, no al releerla: solo se guarda para
+ * recuperar el ticket de quien perdió esa respuesta.
  */
 export interface ChargeTicketRef {
   order_id: number;
@@ -51,10 +52,20 @@ export interface ChargeTicketRef {
   route?: 'settle' | 'close';
   /** `false`: sin tiquete de despacho (la remisión ya lo es). */
   dispatch?: false;
+  /** `false`: este cobro no emite la factura; el ticket no la espera. */
+  invoice?: false;
+  /** Pago en línea por confirmar (`payment_id`): el ticket sale cuando se apruebe. */
+  pending?: true;
+  /** La misma petición cobró y despachó: el tiquete de despacho «Al vender» aún no ha salido. */
+  shipped_now?: true;
+  /** Cobro como venta del POS: factura al cobrar, aunque la orden lleve domicilio. */
+  invoices_now?: true;
+  /** Quedó una transferencia esperando al banco; `payment_id` dice cuál, si se sabe. */
+  awaiting_transfer?: true;
 }
 
 export interface PaymentCheckAnswer {
-  /** Solo en la respuesta de «Aplicar»: la venta que se acaba de cobrar. */
+  /** Solo después de «Aplicar»: la venta que cobró esta consulta. */
   ticket_cobro?: ChargeTicketRef;
   outcome: 'answered';
   check_id: number;

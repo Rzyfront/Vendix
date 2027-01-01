@@ -1203,9 +1203,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   DIAN_CONFIG_003:
     'Esta configuración no puede heredar la habilitación del software.',
   DIAN_CONFIG_004:
-    'El PIN guardado no coincide con el del software ya habilitado. Revisa el PIN e inténtalo de nuevo.',
+    'El PIN guardado no coincide con el del software ya habilitado. Corrígelo en Configuración DIAN › «Ajustar» › «Credenciales», guarda e inténtalo de nuevo.',
   DIAN_CONFIG_005:
     'En producción el Software ID y el Test Set ID deben tener el formato que entrega la DIAN. Cópialos de nuevo desde el portal de habilitación.',
+  DIAN_CONFIG_006:
+    'Falta el Test Set ID del software. Cópialo del portal de la DIAN en Configuración DIAN › «Ajustar» › «Credenciales», guarda y vuelve a heredar.',
   DIAN_CERT_001: 'El archivo de certificado es inválido.',
   DIAN_CERT_002: 'La contraseña del certificado es incorrecta.',
   DIAN_CERT_003: 'El certificado digital está vencido. Debes renovarlo.',
@@ -1498,6 +1500,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El escáner de facturas no está disponible en este momento. Captura la factura a mano o inténtalo más tarde.',
   INVOICE_DRAFT_SCAN_PLATFORM_FORBIDDEN:
     'El escáner de facturas de la plataforma sólo está disponible para el superadministrador de la plataforma (sin tienda seleccionada).',
+  SUPPORT_DOCUMENT_SCAN_NO_INPUT:
+    'Sube un PDF o una foto, o pega el texto de la compra.',
+  SUPPORT_DOCUMENT_SCAN_TOO_MANY_FILES:
+    'Máximo 3 archivos por lectura. Quita alguno e inténtalo de nuevo.',
+  SUPPORT_DOCUMENT_SCAN_UNSUPPORTED_TYPE:
+    'Formato no soportado. Usa PDF, JPG, PNG o WebP.',
+  SUPPORT_DOCUMENT_SCAN_AI_FAILED:
+    'La IA no pudo leer el documento. Prueba con una foto más nítida, pega el texto o llena los datos a mano.',
+  SUPPORT_DOCUMENT_SCAN_NOT_READY:
+    'La lectura con IA no está disponible en este momento. Llena los datos a mano o inténtalo más tarde.',
+  SUPPORT_DOCUMENT_SCAN_PLATFORM_FORBIDDEN:
+    'Esta lectura solo está disponible para el equipo de Vendix, sin tienda seleccionada.',
   INVOICING_RESOLUTION_006:
     'La identidad fiscal no tiene una entidad contable activa, y una resolución tiene que colgar de una. Actívala antes de crear la resolución.',
   INVOICING_RESOLUTION_007:

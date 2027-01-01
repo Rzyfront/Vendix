@@ -152,6 +152,11 @@ export interface WriteBatchStepRecord {
   result_summary?: string;
   /** What the tool read back after writing, bounded. For the model only. */
   result_readback?: string;
+  /**
+   * Cobros que hizo este paso (`ChargeTicketRef`). Si se pierde la respuesta de la
+   * aprobación, el panel los lee del lote para sacar sus tickets.
+   */
+  tickets_cobro?: unknown[];
   /** Human error line (never a stack trace). */
   error?: string;
   /** Opaque state `compensate.capture` returned before the step ran. */

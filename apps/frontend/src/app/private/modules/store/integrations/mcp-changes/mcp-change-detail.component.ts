@@ -64,7 +64,19 @@ import {
           @if (c.lines.length) {
             <ul class="mt-4 space-y-2 border-t border-border pt-4" data-testid="mcp-change-lines">
               @for (line of c.lines; track $index) {
-                <li class="break-words text-sm text-text-primary">{{ line }}</li>
+                <li class="break-words text-sm text-text-primary">
+                  @if (line.length > longLine) {
+                    <div
+                      class="max-h-80 overflow-y-auto whitespace-pre-line rounded-xl border border-border p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      tabindex="0"
+                      role="region"
+                      aria-label="Texto completo"
+                      data-testid="mcp-change-long"
+                    >{{ line }}</div>
+                  } @else {
+                    {{ line }}
+                  }
+                </li>
               }
             </ul>
           }
@@ -132,6 +144,8 @@ export class McpChangeDetailComponent {
   protected readonly id = computed(() => Number(this.params()?.get('id')) || 0);
 
   protected readonly listRoute = MCP_CHANGES_ROUTE;
+  /** From here it is a whole text (an email, legal terms): it scrolls in its own box. */
+  protected readonly longLine = 1000;
   readonly change = signal<McpChange | null>(null);
   protected readonly error = signal('');
   protected readonly busy = signal<'approve' | 'discard' | ''>('');

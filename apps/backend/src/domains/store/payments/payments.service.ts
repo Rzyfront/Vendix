@@ -1001,6 +1001,7 @@ export class PaymentsService {
         amount: true,
         order_id: true,
         orders: { select: { order_number: true, store_id: true } },
+        store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
       },
     });
     if (!payment) return null;
@@ -1011,6 +1012,7 @@ export class PaymentsService {
       amount: Number(payment.amount),
       order_id: payment.order_id,
       order_number: payment.orders.order_number,
+      method_type: payment.store_payment_method?.system_payment_method?.type ?? null,
     };
   }
 

@@ -597,11 +597,21 @@ export class StoreOrdersService {
     return this.postOnlineAbono('discard-wompi-payment', paymentId);
   }
 
+  /** Pide imprimir el ticket de un cobro. `false`: otro equipo ya lo está sacando. */
+  claimSaleTicket(orderId: number, payments: string, accountId?: number | null): Observable<boolean> {
+    return this.http
+      .post<{ data?: { claimed?: boolean } }>(`${this.apiUrl}/store/orders/${orderId}/sale-ticket/claim`, {
+        payments,
+        ...(accountId && { account_id: accountId }),
+      })
+      .pipe(map((response) => response.data?.claimed !== false));
+  }
+
   /** QUI-1406 — cómo quedó una compra que Addi aprobó tarde y no confirmó haber cancelado. */
   answerAddiLatePayment(
     paymentId: number,
     answer: AddiLateAnswer,
-  ): Observable<{ status: string; message: string }> {
+  ): Observable<{ status: string; message: string; payment_applied?: boolean }> {
     return this.http
       .post<any>(`${this.apiUrl}/store/payments/addi/late-payment/${paymentId}`, { answer })
       .pipe(
@@ -684,8 +694,13 @@ export class StoreOrdersService {
     );
   }
 
-  /** `payment_confirmation_applied: false`: el pago ya estaba confirmado. */
-  flowConfirmPayment(orderId: string): Observable<Order & { payment_confirmation_applied?: boolean }> {
+  /**
+   * `payment_confirmation_applied: false`: el pago ya estaba confirmado.
+   * `payment_collected: false`: la orden avanzó sin recibir dinero, que ya estaba.
+   */
+  flowConfirmPayment(
+    orderId: string,
+  ): Observable<Order & { payment_confirmation_applied?: boolean; payment_collected?: boolean }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/flow/confirm-payment`;
     return this.http.post<any>(url, {}).pipe(
       map((r) => r.data || r),
@@ -731,8 +746,13 @@ export class StoreOrdersService {
   /**
    * POST /store/orders/:id/flow/fast-track
    * Executes pay (optional) + ship + deliver + finish in a single call.
+   * `payment_applied: false`: this call collected nothing (the order was already paid).
+   * `shipped_now`: this call shipped it.
    */
-  flowFastTrack(orderId: string, dto: FastTrackOrderDto): Observable<Order> {
+  flowFastTrack(
+    orderId: string,
+    dto: FastTrackOrderDto,
+  ): Observable<Order & { payment_applied?: boolean; shipped_now?: boolean }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/flow/fast-track`;
     return this.http.post<any>(url, dto).pipe(
       map((r) => r.data || r),

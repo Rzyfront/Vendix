@@ -85,6 +85,7 @@ src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
 src/ai-engine/tools/domains/stock-control.helper.spec.ts
 src/ai-engine/tools/domains/store-list.factory.spec.ts
 src/ai-engine/tools/domains/store-lists.tools.spec.ts
+src/ai-engine/tools/domains/support-document.tool.spec.ts
 src/ai-engine/tools/domains/workflows.tools.spec.ts
 src/ai-engine/tools/domains/write-readback.spec.ts
 src/ai-engine/tools/domains/writes.tools.spec.ts
@@ -115,6 +116,7 @@ src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-job-failure.util.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/banks/colombian-banks.spec.ts
+src/common/filters/http-exception.filter.spec.ts
 src/common/incidents/platform-incident.service.spec.ts
 src/common/platform-alerts/platform-alert-job-watcher.service.spec.ts
 src/common/platform-alerts/platform-alert-policy.spec.ts
@@ -253,6 +255,7 @@ src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.t
 src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
+src/domains/store/consultations/consultations.service.spec.ts
 src/domains/store/coupons/coupon-by-line.sites.spec.ts
 src/domains/store/coupons/coupon-usage.util.spec.ts
 src/domains/store/coupons/coupons.service.spec.ts
@@ -266,6 +269,7 @@ src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.service.spec.ts
 src/domains/store/dispatch-couriers/dispatch-couriers.service.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.deliver.spec.ts
+src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.invoice.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.receive.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.void.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
@@ -339,6 +343,7 @@ src/domains/store/inventory/shared/services/stock-level-manager-negative-availab
 src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
+src/domains/store/inventory/suppliers/suppliers.service.fiscal-data.spec.ts
 src/domains/store/inventory/suppliers/suppliers.service.summary.spec.ts
 src/domains/store/invoicing/credit-notes/credit-note-refund-options.util.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
@@ -381,6 +386,8 @@ src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
 src/domains/store/invoicing/providers/fiscal-production-readiness.service.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
 src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
+src/domains/store/invoicing/support-document-scan/support-document-scan-files.util.spec.ts
+src/domains/store/invoicing/support-document-scan/support-document-scanner.service.spec.ts
 src/domains/store/invoicing/utils/cross-tenant-numbering-guard.util.spec.ts
 src/domains/store/invoicing/utils/current-fiscal-entity.util.spec.ts
 src/domains/store/invoicing/utils/establishment-address.util.spec.ts
@@ -434,12 +441,14 @@ src/domains/store/notifications/notifications-events.listener.spec.ts
 src/domains/store/notifications/notifications.service.spec.ts
 src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
+src/domains/store/orders/order-flow/fast-track-optional-delivery.spec.ts
 src/domains/store/orders/order-flow/jobs/finish-pending-sweep.job.spec.ts
 src/domains/store/orders/order-flow/listeners/auto-delivery.listener.spec.ts
 src/domains/store/orders/order-flow/listeners/return-credit-note-accepted.listener.spec.ts
 src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
 src/domains/store/orders/order-flow/order-delivery-sync.spec.ts
 src/domains/store/orders/order-flow/order-flow-forced-state.spec.ts
+src/domains/store/orders/order-flow/order-flow-pos-invoice-emission.spec.ts
 src/domains/store/orders/order-flow/order-flow.cancel-delivered-deposit.spec.ts
 src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
 src/domains/store/orders/order-flow/order-flow.cod-promise.spec.ts
@@ -487,6 +496,7 @@ src/domains/store/orders/orders.service.seller.spec.ts
 src/domains/store/orders/orders.service.shipping-tax.spec.ts
 src/domains/store/orders/orders.service.spec.ts
 src/domains/store/orders/orders.service.titular.spec.ts
+src/domains/store/orders/services/sale-ticket-claim.service.spec.ts
 src/domains/store/orders/purchase-orders/invoice-scanner.ingest.spec.ts
 src/domains/store/orders/purchase-orders/purchase-invoice-ingest.profile.spec.ts
 src/domains/store/orders/purchase-orders/purchase-order-bulk-context.spec.ts
@@ -518,6 +528,7 @@ src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
 src/domains/store/payment-validation/ai/payment-receipt-reuse.service.spec.ts
 src/domains/store/payment-validation/auto-finish/order-auto-finish.listener.spec.ts
 src/domains/store/payment-validation/auto-finish/order-finish-blocker.spec.ts
+src/domains/store/payment-validation/auto/auto-validated-ticket.listener.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-rules.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-validation.service.spec.ts
 src/domains/store/payment-validation/check/payment-check-follow-up.processor.spec.ts
@@ -682,6 +693,8 @@ src/domains/store/subscriptions/types/reward-plan.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/dto/update-table-positions.dto.spec.ts
 src/domains/store/tables/order-table-assignment.spec.ts
+src/domains/store/tables/split-account-payment.service.spec.ts
+src/domains/store/tables/split-order.service.spec.ts
 src/domains/store/tables/table-sessions.controller.spec.ts
 src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts

@@ -1281,20 +1281,21 @@ describe('ReservationDepositsService', () => {
   });
 
   describe('recognizeOnCompletion (reserva completada sin abrir la estación)', () => {
-    function completed(opts: { held: number; after: number; onOrder?: boolean; order?: any }) {
+    function completed(opts: { held: number; after: number; onOrder?: boolean; order?: any; last?: any }) {
       const built = build({ booking: { id: 77, order_id: 900, customer_id: 1 } });
       built.tx.orders.findFirst.mockResolvedValue(opts.order ?? { service_session_id: null, state: 'created', currency: 'COP' });
       built.deposits.balanceOfInTx = jest
         .fn()
         .mockResolvedValueOnce({ received: opts.held, balance: opts.held })
         .mockResolvedValueOnce({ received: opts.held, balance: opts.after });
+      built.prisma.payments = { findFirst: jest.fn().mockResolvedValue(opts.last ?? null) };
       built.deposits.onOrderModeOf = jest.fn().mockResolvedValue(opts.onOrder ?? true);
       return built;
     }
 
     it('reconoce el anticipo contra la orden de la reserva y emite payment.received antes de facturar', async () => {
       const { service, deposits, emits } = completed({ held: 400000, after: 0 });
-      await expect(service.recognizeOnCompletion(1, 77)).resolves.toBe(true);
+      await expect(service.recognizeOnCompletion(1, 77)).resolves.toEqual({ recognized: true });
       expect(deposits.applyToOrderInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ store_id: 1, order_id: 900, booking_id: 77 }));
       expect(deposits.releaseInTx).not.toHaveBeenCalled();
       expect(emits.some((e) => e.name === 'payment.received')).toBe(true);
@@ -1302,7 +1303,7 @@ describe('ReservationDepositsService', () => {
 
     it('el sobrante del anticipo pasa a saldo a favor: no queda disponible para devolverse', async () => {
       const { service, deposits } = completed({ held: 500000, after: 100000 });
-      await expect(service.recognizeOnCompletion(1, 77)).resolves.toBe(true);
+      await expect(service.recognizeOnCompletion(1, 77)).resolves.toEqual({ recognized: true });
       expect(deposits.releaseInTx).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ booking_id: 77, customer_id: 1, request_id: 'complete:77:release' }),
@@ -1311,18 +1312,33 @@ describe('ReservationDepositsService', () => {
 
     it('anticipo en billetera (flujo anterior) u orden tomada por una atención: no toca nada', async () => {
       const wallet = completed({ held: 400000, after: 400000, onOrder: false });
-      await expect(wallet.service.recognizeOnCompletion(1, 77)).resolves.toBe(true);
+      await expect(wallet.service.recognizeOnCompletion(1, 77)).resolves.toEqual({ recognized: true });
       expect(wallet.deposits.applyToOrderInTx).not.toHaveBeenCalled();
 
       const session = completed({ held: 400000, after: 400000, order: { service_session_id: 12, state: 'draft', currency: 'COP' } });
-      await expect(session.service.recognizeOnCompletion(1, 77)).resolves.toBe(true);
+      await expect(session.service.recognizeOnCompletion(1, 77)).resolves.toEqual({ recognized: true });
       expect(session.deposits.applyToOrderInTx).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['anticipo recibido en caja', { service_deposit: { booking_id: 77 } }, { recognized: true, deposit_order_id: 900 }],
+      ['anticipo pagado en línea', { service_deposit: { collected_online: true } }, { recognized: true }],
+      ['saldo cobrado después en caja: ya sacó su ticket', { in_person: true }, { recognized: true }],
+    ])('ticket al completar, %s', async (_name, gateway_response, expected) => {
+      const { service } = completed({ held: 400000, after: 0, last: { gateway_response } });
+      await expect(service.recognizeOnCompletion(1, 77)).resolves.toEqual(expected);
+    });
+
+    it('si no se puede leer el último pago, la reserva se reconoce igual', async () => {
+      const { service, prisma } = completed({ held: 400000, after: 0 });
+      prisma.payments.findFirst.mockRejectedValue(new Error('db'));
+      await expect(service.recognizeOnCompletion(1, 77)).resolves.toEqual({ recognized: true });
     });
 
     it('si el reconocimiento falla responde false para que no se facture', async () => {
       const { service, deposits } = completed({ held: 400000, after: 0 });
       deposits.applyToOrderInTx.mockRejectedValue(new Error('lock'));
-      await expect(service.recognizeOnCompletion(1, 77)).resolves.toBe(false);
+      await expect(service.recognizeOnCompletion(1, 77)).resolves.toEqual({ recognized: false });
     });
   });
 });

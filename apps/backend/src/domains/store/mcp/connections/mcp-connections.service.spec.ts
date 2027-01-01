@@ -20,6 +20,7 @@ import { CreateMcpConnectionDto } from '../dto/mcp-connections.dto';
 import { MCP_CONSENT_VERSION } from '../mcp.constants';
 import { McpSettingsService } from '../settings/mcp-settings.service';
 import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
+import { SKIP_SUBSCRIPTION_GATE } from '../../subscriptions/decorators/skip-subscription-gate.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { McpConnectionsController } from './mcp-connections.controller';
 import { McpConnectionsService } from './mcp-connections.service';
@@ -132,6 +133,65 @@ describe('conexiones de IA de la tienda', () => {
     const { id } = await service.create(input());
     await service.revoke(id);
     expect(changes.cancelOf).toHaveBeenCalledWith(id, expect.any(Date));
+  });
+
+  describe('cambiar el modo de una conexión (QUI-1550)', () => {
+    const scopes = () => world.rows.store_api_keys[0].scopes;
+    beforeEach(() => {
+      world.key(STORE_A, { scopes: ['mcp:read', 'mcp:personal_data'] });
+      world.rows.store_mcp_settings[0].changes_enabled = true;
+    });
+
+    it('su dueño la pasa a proponer con su contraseña, y vuelve a solo consultar', async () => {
+      await expect(service.setMode(1, { can_propose: true, password: PASSWORD })).resolves.toMatchObject({
+        can_propose: true,
+        personal_data: true,
+      });
+      expect(scopes()).toEqual(['mcp:read', 'mcp:personal_data', 'mcp:propose']);
+      expect(changes.cancelOf).not.toHaveBeenCalled();
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      const [, , html] = email.sendEmail.mock.calls[0];
+      expect(html).toContain('Cambiaste el modo de la conexión');
+      expect(html).not.toContain('Conectaste una inteligencia artificial');
+
+      await expect(service.setMode(1, { can_propose: false })).resolves.toMatchObject({ can_propose: false });
+      expect(scopes()).toEqual(['mcp:read', 'mcp:personal_data']);
+      expect(changes.cancelOf).toHaveBeenCalledWith(1, expect.any(Date), 'read_only');
+      expect(audit.log.mock.calls.map(([entry]) => entry.action)).toEqual([
+        'MCP_CONNECTION_MODE_CHANGED',
+        'MCP_CONNECTION_MODE_CHANGED',
+      ]);
+    });
+
+    it.each([
+      ['sin contraseña', { can_propose: true }, 'MCP_PASSWORD_INVALID'],
+      ['con otra contraseña', { can_propose: true, password: 'no' }, 'MCP_PASSWORD_INVALID'],
+    ])('%s no puede proponer', async (_label, dto, code) => {
+      expect(await codeOf(service.setMode(1, dto))).toBe(code);
+      expect(scopes()).not.toContain('mcp:propose');
+    });
+
+    it('si la tienda tiene los cambios apagados, no', async () => {
+      world.rows.store_mcp_settings[0].changes_enabled = false;
+      expect(await codeOf(service.setMode(1, { can_propose: true, password: PASSWORD }))).toBe('MCP_CHANGES_DISABLED');
+    });
+
+    it('quien administra puede bajar la de otra persona, nunca subirla', async () => {
+      world.key(STORE_A, { acting_user_id: 101 });
+      world.key(STORE_A, { acting_user_id: 101, scopes: ['mcp:read', 'mcp:propose'] });
+      expect(await codeOf(service.setMode(2, { can_propose: true, password: PASSWORD }))).toBe('MCP_CONNECTION_NOT_FOUND');
+      await expect(service.setMode(3, { can_propose: false })).resolves.toMatchObject({ can_propose: false });
+    });
+
+    it('una ajena, de otra tienda o ya desconectada no existe', async () => {
+      world.key(STORE_B);
+      world.key(STORE_A, { revoked_at: new Date(), scopes: ['mcp:read', 'mcp:propose'] });
+      for (const id of [2, 3]) {
+        expect(await codeOf(service.setMode(id, { can_propose: false }))).toBe('MCP_CONNECTION_NOT_FOUND');
+      }
+      as(101, CASHIER_PERMISSIONS);
+      expect(await codeOf(service.setMode(1, { can_propose: false }))).toBe('MCP_CONNECTION_NOT_FOUND');
+    });
   });
 
   it('un correo que falla no impide conectar', async () => {
@@ -312,7 +372,7 @@ describe('conexiones de IA de la tienda', () => {
     expect(claude.at(-1)).toContain('Pruébalo');
   });
 
-  it.each(['guide', 'list', 'create', 'settings', 'revoke', 'activity'] as const)(
+  it.each(['guide', 'list', 'create', 'settings', 'setMode', 'revoke', 'activity'] as const)(
     '«%s» exige el permiso de conexión en el servidor',
     (method) => {
       expect(
@@ -323,6 +383,12 @@ describe('conexiones de IA de la tienda', () => {
       );
     },
   );
+
+  it.each(['setMode', 'revoke'] as const)('con el plan vencido, «%s» sigue sirviendo', (method) => {
+    expect(
+      Reflect.getMetadata(SKIP_SUBSCRIPTION_GATE, McpConnectionsController.prototype[method]),
+    ).toBe(true);
+  });
 
   it('Vendix ve las tiendas que la encendieron o están bloqueadas; al buscar, cualquiera', async () => {
     const stores = {

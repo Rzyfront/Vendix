@@ -9,6 +9,7 @@ import * as NotificationsActions from './notifications.actions';
 import * as AuthActions from '../auth/auth.actions';
 import * as SubscriptionActions from '../subscription/subscription.actions';
 import { NotificationsApiService } from '../../services/notifications.service';
+import { AutoValidatedChargeService } from '../../services/auto-validated-charge.service';
 import { StreamTicketService } from '../../services/stream-ticket.service';
 import { PushSubscriptionService } from '../../services/push-subscription.service';
 import { PaymentVoiceBridgeService } from '../../services/payment-voice/payment-voice-bridge.service';
@@ -250,6 +251,20 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
     const signal = { type: 'order.payment_voice', event_id: 'confirmed:order_payment:10:manual' };
     FakeEventSource.instances[0].emit(signal);
     expect(paymentVoice.receive).toHaveBeenCalledOnceWith(signal);
+    expect(emitted.some((a) => a.type === NotificationsActions.receivedNotification.type)).toBe(false);
+    sub.unsubscribe();
+  });
+
+  it('avisa qué transferencia validó el asistente, para su ticket, y no la muestra en la campana', async () => {
+    const emitted: Action[] = [];
+    const charged: unknown[] = [];
+    TestBed.inject(AutoValidatedChargeService).charges$.subscribe((ticket) => charged.push(ticket));
+    const sub = effects.connectSse$.subscribe((a) => emitted.push(a));
+    actions$.next(NotificationsActions.connectSse());
+    await Promise.resolve();
+
+    FakeEventSource.instances[0].emit({ type: 'payment.auto_validated', ticket: { order_id: 7, payment_id: 10 } });
+    expect(charged).toEqual([{ order_id: 7, payment_id: 10 }]);
     expect(emitted.some((a) => a.type === NotificationsActions.receivedNotification.type)).toBe(false);
     sub.unsubscribe();
   });

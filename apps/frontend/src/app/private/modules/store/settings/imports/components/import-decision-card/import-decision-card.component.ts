@@ -22,7 +22,8 @@ import type {
   ImportDecisionOption,
   ImportDecisionView,
 } from '../../../../../../../shared/constants/imports-contract';
-import { IMPORT_APPROVAL_HINTS, IMPORT_REVIEW_COPY, importOptionLabel } from '../../constants/copy/review';
+import { IMPORT_APPROVAL_HINTS, IMPORT_REVIEW_COPY, importIsMeasureDecision, importOptionLabel } from '../../constants/copy/review';
+import { type ImportMeasureExample, ImportMeasureExamplesComponent } from './measure-examples.component';
 
 export interface ImportDecisionAnswer {
   value: string;
@@ -43,7 +44,7 @@ let nextId = 0;
 @Component({
   selector: 'app-import-decision-card',
   standalone: true,
-  imports: [ButtonComponent, FormsModule, IconComponent, InputComponent, SelectorComponent],
+  imports: [ButtonComponent, FormsModule, IconComponent, ImportMeasureExamplesComponent, InputComponent, SelectorComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -74,6 +75,10 @@ let nextId = 0;
           {{ origin().label }}
         </span>
       </div>
+
+      @if (measured().length > 0) {
+        <app-import-measure-examples [examples]="measured()" />
+      }
 
       @if (asSelector()) {
         <app-selector
@@ -225,6 +230,16 @@ export class ImportDecisionCardComponent {
       label: importOptionLabel(decision, option.value),
       ...(decision.kind === 'approval' && !option.description ? { description: IMPORT_APPROVAL_HINTS[option.value] } : {}),
     }));
+  });
+
+  /** «12,375 kg = 12.375 g», with its price and its cost: what is confirmed by answering that they are sold by weight. */
+  readonly measured = computed((): readonly ImportMeasureExample[] => {
+    const { details } = this.decision();
+    if (!importIsMeasureDecision(this.decision())) return [];
+    const examples = (details?.['examples'] ?? []) as ImportMeasureExample[];
+    const byOption = details?.['examples_by_option'] as Record<string, ImportMeasureExample[]> | undefined;
+    const selected = this.selected();
+    return byOption && selected !== null ? (byOption[selected] ?? []) : examples;
   });
 
   /** The suggested one first; the rest as the server ranks them. */

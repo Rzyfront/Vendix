@@ -139,7 +139,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
   let mockStoreSettingsFacade: any;
   let mockStore: any;
   let mockDispatchTicketPrint: any;
-  let mockSaleTicket: { afterCharge: jasmine.Spy };
+  let mockSaleTicket: { afterCharge: jasmine.Spy; attended: jasmine.Spy; alreadyPrinted: jasmine.Spy; trackTransfer: jasmine.Spy };
   const isRestaurantSignal = signal(false);
   const kitchenModeSignal = signal<'virtual' | 'physical' | 'hybrid'>('virtual');
   let mockKitchenPrint: {
@@ -220,11 +220,17 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       dispatch: jasmine.createSpy('dispatch'),
     };
 
-    mockSaleTicket = { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo() };
+    mockSaleTicket = {
+      afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(),
+      attended: jasmine.createSpy('attended').and.returnValue(false),
+      alreadyPrinted: jasmine.createSpy('alreadyPrinted').and.resolveTo(null),
+      trackTransfer: jasmine.createSpy('trackTransfer'),
+    };
 
     mockDispatchTicketPrint = {
       hasHeldSale: jasmine.createSpy('hasHeldSale').and.returnValue(false),
       releaseSale: jasmine.createSpy('releaseSale').and.resolveTo(undefined),
+      discardSale: jasmine.createSpy('discardSale'),
       printAfterManualReceipt: jasmine.createSpy('printAfterManualReceipt').and.resolveTo(undefined),
       deferUntilInvoice: jasmine.createSpy('deferUntilInvoice'),
       awaitsInvoice: jasmine.createSpy('awaitsInvoice').and.returnValue(false),
@@ -1184,7 +1190,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(mockTicketService.printTicket).not.toHaveBeenCalled();
       // El ticket no se pierde: lo saca el servicio que sigue vivo, una sola vez.
       component.onModalClosed();
-      expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false });
+      expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false, invoicesNow: true });
     } finally {
       jasmine.clock().uninstall();
     }
@@ -1202,12 +1208,49 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     await open(1001);
     expect(component.awaitingFiscalPrint()).toBe(true);
     component.onModalClosed();
-    expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false });
+    expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false, invoicesNow: true });
+
+    // Una orden adoptada a domicilio factura al entregar: no se espera esa factura.
+    fixture.componentRef.setInput('orderData', { ...sampleOrder, id: 1004, invoices_now: false });
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    component.onModalClosed();
+    expect(mockSaleTicket.afterCharge.calls.mostRecent().args).toEqual(['1004', { dispatch: false, invoicesNow: false }]);
+
+    await open(1003);
+    expect(component.awaitingFiscalPrint()).toBe(true);
+    component.goToOrderDetail();
+    expect(component.awaitingFiscalPrint()).toBe(false);
 
     await open(1002);
     expect(component.awaitingFiscalPrint()).toBe(true);
     fixture.destroy();
-    expect(mockSaleTicket.afterCharge.calls.allArgs().map((args) => args[0])).toEqual(['1001', '1002']);
+    expect(mockSaleTicket.afterCharge.calls.allArgs().map((args) => args[0])).toEqual(['1001', '1004', '1003', '1002']);
+  });
+
+  it('si el ticket del intento sin respuesta ya salió, la confirmación del reintento no lo repite', async () => {
+    const open = async (id: number, printed: { dispatched: boolean } | null) => {
+      mockSaleTicket.alreadyPrinted.and.resolveTo(printed);
+      fixture.componentRef.setInput('orderData', { ...sampleOrder, id });
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+      await fixture.whenStable();
+    };
+    activeFiscalAreasSignal.set([]);
+    mockTicketService.shouldAutoPrint.and.resolveTo(true);
+    mockSaleTicket.attended.and.returnValue(true);
+    await open(1001, { dispatched: true });
+    expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+    expect(mockDispatchTicketPrint.discardSale).toHaveBeenCalledOnceWith('1001');
+
+    await open(1002, { dispatched: false });
+    expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+    expect(mockDispatchTicketPrint.discardSale).toHaveBeenCalledTimes(1);
+
+    // Un pago nuevo de esa orden sí saca su ticket.
+    await open(1003, null);
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
   });
 
   it('cerrar con el ticket ya impreso no lo pide otra vez', async () => {
@@ -1593,6 +1636,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       }) as PosFiscalStatus;
 
     beforeEach(() => {
+      localStorage.removeItem('vendix_dispatch_ticket_printed');
       sent = [];
       paper = { auto_print: true };
       mockToastService.show = jasmine.createSpy('show').and.returnValue('toast-1');
@@ -1842,9 +1886,12 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     });
 
     it('transferencia por verificar: no hay ticket que esperar y sale el tiquete', async () => {
-      sell('on_sale', { ...unpaid, awaiting_transfer: true });
+      const transfer_charge = { payment: { id: 9 } };
+      sell('on_sale', { ...unpaid, awaiting_transfer: true, transfer_charge });
       await settle();
       expect(sent).toEqual(['tiquete']);
+      // Si el asistente la valida después, el ticket sale en este equipo.
+      expect(mockSaleTicket.trackTransfer.calls.mostRecent().args[1]).toEqual(transfer_charge);
     });
 
     it('si el ticket falla, el tiquete sale igual', async () => {

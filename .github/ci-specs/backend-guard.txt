@@ -126,6 +126,7 @@ src/domains/store/invoicing/invoice-flow/invoice-flow.b1-draft-gate.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.late-withholding.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.service.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.support-document-lifecycle.spec.ts
+src/domains/store/invoicing/invoice-flow/invoice-flow.support-precheck.spec.ts
 src/domains/store/invoicing/invoicing.b1-gate-correlation.spec.ts
 src/domains/store/invoicing/invoicing.service.contract-creation.spec.ts
 src/domains/store/invoicing/invoicing.service.order-base-form.spec.ts
@@ -133,6 +134,7 @@ src/domains/store/invoicing/invoicing.service.order-discount.spec.ts
 src/domains/store/invoicing/invoicing.service.order-emission-coherence.spec.ts
 src/domains/store/invoicing/invoicing.service.tax-matrix.spec.ts
 src/domains/store/invoicing/invoicing.shipping-tax.e2e-chain.spec.ts
+src/domains/store/invoicing/providers/dian-direct/dian-direct.provider.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/dian-totals.validator.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
 src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
@@ -145,6 +147,7 @@ src/domains/store/invoicing/support-documents/support-documents.service.spec.ts
 src/domains/store/invoicing/utils/dian-money-absorb-kernel.spec.ts
 src/domains/store/invoicing/utils/exception-to-finding.util.spec.ts
 src/domains/store/invoicing/utils/inclusive-cent.qui1490.spec.ts
+src/domains/store/invoicing/utils/support-document-precheck.util.spec.ts
 src/domains/store/kitchen-print/kitchen-auto-fire.service.spec.ts
 src/domains/store/kitchen-print/kitchen-print.service.spec.ts
 src/domains/store/manufacturing/orders/manufacturing-orders.service.spec.ts
@@ -156,6 +159,8 @@ src/domains/store/mcp/catalog/mcp-output.spec.ts
 src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts
 src/domains/store/mcp/changes/mcp-change-rules.spec.ts
 src/domains/store/mcp/changes/mcp-changes.spec.ts
+src/domains/store/mcp/config/mcp-config.sections.spec.ts
+src/domains/store/mcp/config/mcp-config.service.spec.ts
 src/domains/store/mcp/connections/mcp-connections.service.spec.ts
 src/domains/store/mcp/mcp-retired.spec.ts
 src/domains/store/mcp/mcp.protocol.spec.ts

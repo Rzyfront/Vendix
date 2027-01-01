@@ -887,6 +887,8 @@ describe('RentalPrepayService', () => {
       expect(paymentLinks.deactivate).toHaveBeenCalledWith(812);
       expect(movements.recordSaleMovement).not.toHaveBeenCalled();
       expect(result.fully_paid).toBe(false);
+      // Se factura con la visita: el ticket no espera la factura.
+      expect(result).toMatchObject({ order_id: 555, invoice: false });
     });
 
     it('caja obligatoria y sin sesión abierta: rechaza con CASH_SESSION_REQUIRED_001 y no registra nada', async () => {
@@ -953,10 +955,12 @@ describe('RentalPrepayService', () => {
 
     it('B1: un reintento con la misma llave devuelve el estado actual y no registra otro pago', async () => {
       const { service, tx, sessions } = build({ method: cashMethod, order: { payments: [{ amount: '75000', state: 'succeeded' }] } });
-      tx.payments.findFirst.mockResolvedValue({ id: 900 });
+      tx.payments.findFirst.mockResolvedValue({ id: 900, order_id: 555 });
+      jest.spyOn(service as any, 'awaitsStationVisit').mockResolvedValue(true);
+      // Con la orden y sin factura por esperar, como la primera respuesta: el ticket sale igual.
       await expect(
         service.registerInPerson(77, { store_payment_method_id: 4, request_id: 'dlg-1234abcd' }),
-      ).resolves.toEqual({ paid_amount: 75000, fully_paid: false });
+      ).resolves.toEqual({ paid_amount: 75000, fully_paid: false, order_id: 555, invoice: false });
       expect(tx.payments.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { transaction_id: 'SVC-RENTAL-IP-77-dlg-1234abcd' } }));
       expect(tx.payments.create).not.toHaveBeenCalled();
       expect(sessions.assertSessionForSales).not.toHaveBeenCalled();

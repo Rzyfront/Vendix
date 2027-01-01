@@ -67,7 +67,7 @@ const EXPIRY: SelectorOption[] = [
           <div class="flex items-center gap-4">
             <div class="min-w-0 flex-1">
               <p class="text-sm font-semibold text-text-primary">También proponer cambios</p>
-              <p class="text-xs text-text-secondary">Tú apruebas cada uno en Vendix</p>
+              <p class="text-xs text-text-secondary">También de la configuración. Tú apruebas cada uno en Vendix</p>
             </div>
             <app-toggle
               ariaLabel="También proponer cambios"
@@ -75,6 +75,10 @@ const EXPIRY: SelectorOption[] = [
               (toggled)="canPropose.set($event)"
             />
           </div>
+        } @else {
+          <p class="text-xs text-text-secondary" data-testid="mcp-changes-off">
+            Para que también proponga cambios, quien administra la tienda los enciende en «Cambios por aprobar».
+          </p>
         }
         <div class="flex items-center gap-4">
           <div class="min-w-0 flex-1">

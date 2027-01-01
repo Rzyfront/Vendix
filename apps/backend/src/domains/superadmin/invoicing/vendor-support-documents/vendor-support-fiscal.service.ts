@@ -27,6 +27,7 @@ import {
 
 import {
   VendorSupportItem,
+  assertVendorPostalCode,
   hasCompleteVendorData,
   invalidDocument,
   isResidentVendor,
@@ -900,6 +901,8 @@ export class VendorSupportFiscalService {
             'Completa los datos del proveedor antes de enviar el documento a la DIAN.',
           );
         }
+        // Uno por confirmar no se puede corregir: bloquearlo lo dejaría atrapado.
+        if (outcome !== 'uncertain') assertVendorPostalCode(doc);
 
         const document_number: string =
           existing?.document_number ??

@@ -5,6 +5,7 @@ import { catchError, map, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
+import { isUnknownOutcome } from '../../../../../../core/utils/request-outcome.util';
 import { hospitalityErrorMessage } from '../../shared/hospitality-errors';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import type { SplitFinancialAccount } from '../../../restaurant-ops/tables/interfaces';
@@ -131,8 +132,8 @@ export class LodgingReservationsService {
 
   /**
    * H3.2 — check-in that opens the folio. A dirty room is not an error but a
-   * warning the desk confirms; any other failure rejects with text like the
-   * rest of the calls.
+   * warning the desk confirms, and a missing holder is a step to complete
+   * (QUI-1544); any other failure rejects with text like the rest of the calls.
    */
   checkIn(id: number, request: CheckInRequest): Observable<CheckInResult> {
     return this.http
@@ -141,9 +142,13 @@ export class LodgingReservationsService {
         map((res): CheckInResult => ({ reservation: res.data })),
         catchError((error: unknown) => {
           const parsed = parseApiError(error);
-          return parsed.errorCode === 'LODGING_CHECKIN_DIRTY_001'
-            ? of<CheckInResult>({ dirtyWarning: parsed.userMessage })
-            : this.handleError(error);
+          if (parsed.errorCode === 'LODGING_CHECKIN_DIRTY_001') {
+            return of<CheckInResult>({ dirtyWarning: parsed.userMessage });
+          }
+          if (parsed.errorCode === 'LODGING_CHECKIN_GUESTS_001') {
+            return of<CheckInResult>({ holderMissing: true });
+          }
+          return this.handleError(error);
         }),
       );
   }
@@ -546,22 +551,40 @@ export class LodgingReservationsService {
       .pipe(map((res) => res.data), catchError(this.handleError));
   }
 
-  /** Reservas cuya salida falló aquí sin saberse si se cobró: su reintento sí saca el ticket. */
-  private readonly checkOutFailed = new Set<number>();
+  /** Reservas cuya salida falló aquí sin saberse si se cobró → cuándo se pidió: su reintento sí saca el ticket. */
+  private readonly checkOutFailed = new Map<number, number>();
 
   /** H3.7 — check-out: pays the balance, closes the folio and emits the invoice. */
   checkOut(reservationId: number, body: CheckOutRequest): Observable<CheckOutResult> {
+    const since = Date.now();
     return this.http
       .post<ApiResponse<CheckOutResult>>(`${this.baseUrl}/${reservationId}/check-out`, body)
       .pipe(
         map((res) => res.data),
         tap({
           next: (result) => {
-            const retried = this.checkOutFailed.delete(reservationId);
-            // Otro equipo ya hizo esta salida y sacó su ticket.
-            if (!result.already_checked_out || retried) this.printCheckOutTicket(result);
+            const lostSince = this.checkOutFailed.get(reservationId);
+            this.checkOutFailed.delete(reservationId);
+            if (!result.already_checked_out) this.printCheckOutTicket(result);
+            // Ya estaba hecha: la hora del cierre dice si fue el intento perdido u otro equipo.
+            else if (lostSince !== undefined) this.printCheckOutTicket(result, lostSince);
           },
-          error: () => this.checkOutFailed.add(reservationId),
+          // Un rechazo (caja cerrada, saldo) no cobró nada.
+          error: (error: unknown) => {
+            if (isUnknownOutcome(error) && !this.checkOutFailed.has(reservationId)) {
+              this.checkOutFailed.set(reservationId, since);
+            }
+            void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
+              error,
+              () =>
+                this.getFolio(reservationId).pipe(
+                  map((folio) =>
+                    folio.status === 'closed' ? { orderIds: [checkOutOrder(folio)], doneAt: folio.closed_at } : null,
+                  ),
+                ),
+              { since },
+            );
+          },
         }),
         finishInBackground(),
         catchError(this.handleError),
@@ -612,6 +635,7 @@ export class LodgingReservationsService {
     accountId: number,
     body: SplitPaymentRequest,
   ): Observable<SplitResult> {
+    const since = Date.now();
     return this.http
       .post<ApiResponse<SplitResult>>(
         `${this.baseUrl}/${reservationId}/folio/split/accounts/${accountId}/pay`,
@@ -619,7 +643,21 @@ export class LodgingReservationsService {
       )
       .pipe(
         map((res) => res.data),
-        tap((split) => this.printSplitTicket(split, accountId)),
+        tap({
+          next: (split) => this.printSplitTicket(split, accountId),
+          error: (error: unknown) =>
+            void this.injector.get(SplitAccountTicketService).recoverCharge(
+              error,
+              accountId,
+              // Misma forma que la división de una mesa (ver `printSplitTicket`).
+              () =>
+                this.getFolioSplit(reservationId) as unknown as Observable<{
+                  source_order_id: number;
+                  accounts: SplitFinancialAccount[];
+                } | null>,
+              since,
+            ),
+        }),
         finishInBackground(),
         catchError(this.handleError),
       );
@@ -630,9 +668,12 @@ export class LodgingReservationsService {
    * (al salir o antes). No si quedó a crédito ni si todo lo pagó el huésped en
    * línea. Dividida: cada cuenta ya sacó el suyo al cobrarse.
    */
-  private printCheckOutTicket({ folio, invoices }: CheckOutResult): void {
-    if (invoices || folio.balance > 0 || !folio.payments.some((p) => !p.collected_online)) return;
-    void this.injector.get(SaleTicketAutoPrintService).afterCharge(folio.order_id);
+  private printCheckOutTicket({ folio, invoices }: CheckOutResult, since?: number): void {
+    const orderId = invoices ? null : checkOutOrder(folio);
+    if (!orderId) return;
+    const ticket = this.injector.get(SaleTicketAutoPrintService);
+    if (since === undefined) void ticket.afterCharge(orderId);
+    else void ticket.afterCharge(orderId, { uncertain: true, since, doneAt: folio.closed_at });
   }
 
   /** La cuenta llega con la misma forma que la división de una mesa (mismo servicio del backend). */
@@ -648,6 +689,11 @@ export class LodgingReservationsService {
   private handleError(error: unknown): Observable<never> {
     return throwError((): string => hospitalityErrorMessage(error));
   }
+}
+
+/** La orden del folio, si quedó pagada y el personal recibió dinero. */
+function checkOutOrder(folio: FolioDetail): number | null {
+  return folio.balance <= 0 && folio.payments.some((p) => !p.collected_online) ? folio.order_id : null;
 }
 
 /** Query object → HttpParams, skipping empty values. */

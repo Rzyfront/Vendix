@@ -1,19 +1,22 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { map, Observable } from 'rxjs';
+import { map, Observable, of, switchMap } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   PaymentRequest,
   PaymentRequestDetail,
   PaymentRequestPage,
   PaymentRequestStatus,
+  rentalBookingId,
 } from '../interfaces/payment-request.interface';
+import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
+import { ReservationsService } from '../../reservations/services/reservations.service';
 
 type Envelope<T> = { data?: T } | T;
 
 /** La orden que paga la solicitud, cuando paga una: su pago se registra después de responder. */
 export interface PaymentRequestConfirmation {
-  data?: { order_id?: number; await_payment?: boolean };
+  data?: { order_id?: number; await_payment?: boolean; invoice?: boolean };
 }
 
 /**
@@ -23,6 +26,7 @@ export interface PaymentRequestConfirmation {
 @Injectable({ providedIn: 'root' })
 export class PaymentRequestsService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly base = `${environment.apiUrl}/store/payment-requests`;
 
   private unwrap<T>(response: Envelope<T>): T {
@@ -40,6 +44,26 @@ export class PaymentRequestsService {
 
   confirm(id: number): Observable<PaymentRequestConfirmation> {
     return this.http.post<PaymentRequestConfirmation>(`${this.base}/${id}/confirm`, {});
+  }
+
+  /**
+   * Falló la confirmación, pero pudo quedar hecha: saca el ticket de la orden de esa reserva.
+   * `since`: cuándo se pidió; si otro equipo la confirmó antes, no se repite su ticket.
+   */
+  recoverTicket(id: number, error: unknown, since?: number): void {
+    void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
+      error,
+      () =>
+        this.get(id).pipe(
+          switchMap(({ status, purpose }) => {
+            const bookingId = rentalBookingId(purpose);
+            return status === 'paid' && bookingId
+              ? this.injector.get(ReservationsService).prepaidOrder(bookingId)
+              : of(null);
+          }),
+        ),
+      { awaitPayment: true, ...(since !== undefined && { since }) },
+    );
   }
 
   reject(id: number, reason: string): Observable<unknown> {

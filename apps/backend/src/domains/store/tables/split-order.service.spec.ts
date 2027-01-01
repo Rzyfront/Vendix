@@ -715,6 +715,7 @@ describe('SplitOrderService financial ledger', () => {
       amount: '10.00',
       state: 'succeeded',
       created_at: new Date('2026-10-01T10:00:00Z'),
+      paid_at: new Date('2026-10-01T10:05:00Z'),
       store_payment_method: { display_name: 'Efectivo' },
     });
     const read = (await service.getSplit(100))!;
@@ -730,6 +731,7 @@ describe('SplitOrderService financial ledger', () => {
     expect(read.accounts[0].payments[0]).toMatchObject({
       payment_method_name: 'Efectivo',
       created_at: '2026-10-01T10:00:00.000Z',
+      paid_at: '2026-10-01T10:05:00.000Z',
     });
     expect(read.accounts[0].lines.length).toBeGreaterThan(0);
     expect(read.accounts[0].lines[0]).toMatchObject({

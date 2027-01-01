@@ -9,7 +9,7 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
-import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
+import { importRowFixText, importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
   importRowErrorCode,
   importRowLocation,
@@ -179,6 +179,8 @@ export class ImportReportsService {
             row.reverts.push(item.revert_status);
             // Items of one row carry the same normalized row: the first value of a column is kept.
             for (const [column, value] of Object.entries(entry.data)) {
+              // What the importer writes for itself («__measure») is of nobody else.
+              if (column.startsWith('__')) continue;
               if (!(column in row.data)) row.data[column] = value;
               if (!bucket.seen.has(column)) {
                 bucket.seen.add(column);
@@ -276,7 +278,8 @@ export class ImportReportsService {
               textCell(importRowErrorCode(issue.code)),
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
-              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : null),
+              // What to do, as the result on screen says it (QUI-1469).
+              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : withoutStock || staged.excluded ? null : importRowFixText(String(issue.code ?? ''), !!field) || null),
               textCell(withoutStock ? 'Creado sin inventario' : staged.excluded ? 'Excluida' : 'Con error'),
             ]);
           }

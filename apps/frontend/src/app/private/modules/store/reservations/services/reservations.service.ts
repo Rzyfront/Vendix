@@ -28,7 +28,7 @@ import {
   CreateRescheduleRequestDto,
   DecideRescheduleRequestDto,
 } from '../interfaces/reservation.interface';
-import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
+import { type LostCharge, SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
 import { AvailableProviderUser, BulkProviderServicesResult, FreeProvidersAtTime, ProviderConflictsAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
 
 // Re-export so consumers (reschedule-requests-page, reschedule-requests-panel)
@@ -340,20 +340,40 @@ export class ReservationsService {
   }
 
   /** "Registrar pago": the prepay collected in person (cash, card, transfer); errors are STATION_BOOKING_015/016 and the cash gate. */
-  registerPrepayPayment(id: number, body: RegisterPrepayPaymentInput): Observable<{ paid_amount: number; fully_paid: boolean }> {
+  registerPrepayPayment(id: number, body: RegisterPrepayPaymentInput): Observable<{ paid_amount: number; fully_paid: boolean; order_id?: number; invoice?: boolean }> {
+    const since = Date.now();
     return this.http
       .post<any>(`${this.apiUrl}/${id}/prepay-payment`, body)
       .pipe(
         map((response) => response.data || response),
-        tap((result) => this.printPrepaidOrderTicket(id, result?.order_id)),
+        tap({
+          next: (result) => this.printPrepaidOrderTicket(id, result?.order_id, result?.invoice),
+          error: (error: unknown) =>
+            void this.injector.get(SaleTicketAutoPrintService).recoverCharge(error, () => this.prepaidOrder(id), { since }),
+        }),
         finishInBackground(),
       );
   }
 
+  /** La orden que paga el cobro de una reserva. Antes de la visita, ese cobro no factura. */
+  prepaidOrder(bookingId: number): Observable<LostCharge | null> {
+    return this.getReservation(bookingId).pipe(
+      map(({ order_id, status }) =>
+        order_id
+          ? {
+              orderIds: [order_id],
+              ...(['pending', 'confirmed', 'arriving'].includes(status) && { invoice: false }),
+            }
+          : null,
+      ),
+    );
+  }
+
   /** Un cobro repetido responde sin la orden: se relee la reserva y, si falla, se avisa. */
-  private printPrepaidOrderTicket(bookingId: number, orderId?: number): void {
+  private printPrepaidOrderTicket(bookingId: number, orderId?: number, invoice?: boolean): void {
     const ticket = this.injector.get(SaleTicketAutoPrintService);
-    if (orderId) return void ticket.afterCharge(orderId);
+    // Antes de la visita este cobro no factura: no se espera la factura.
+    if (orderId) return void ticket.afterCharge(orderId, invoice === false ? { invoice } : {});
     const reread = async () => ticket.afterCharge((await firstValueFrom(this.getReservation(bookingId))).order_id);
     reread().catch(() =>
       ticket.offer('Ticket de venta', 'El cobro quedó registrado, pero el ticket no se imprimió.', reread),
@@ -375,8 +395,30 @@ export class ReservationsService {
   }
 
   completeReservation(id: number): Observable<Booking> {
+    const since = Date.now();
     return this.http.patch<any>(`${this.apiUrl}/${id}/complete`, {}).pipe(
       map((response) => response.data || response),
+      // Solo viene si el anticipo recibido en caja pagó la orden.
+      tap({
+        next: (booking) => {
+          if (booking?.deposit_order_id) {
+            void this.injector.get(SaleTicketAutoPrintService).afterCharge(booking.deposit_order_id);
+          }
+        },
+        error: (error: unknown) =>
+          void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
+            error,
+            () =>
+              this.getReservation(id).pipe(
+                // El anticipo pudo recibirse otro día: cuenta cuándo se completó.
+                map(({ status, order_id, updated_at }) =>
+                  status === 'completed' ? { orderIds: [order_id], doneAt: updated_at } : null,
+                ),
+              ),
+            { deskDeposit: true, since },
+          ),
+      }),
+      finishInBackground(),
     );
   }
 

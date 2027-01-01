@@ -1,7 +1,7 @@
 import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
 import { Injectable, Injector, inject } from '@angular/core';
 import { Observable, map, tap } from 'rxjs';
-import { printChargeTicket } from '../../../../../core/utils/charge-ticket.util';
+import { printChargeTicket, recoverChargeTicket } from '../../../../../core/utils/charge-ticket.util';
 import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import { environment } from '../../../../../../environments/environment';
 import {
@@ -353,7 +353,10 @@ export class WorkflowsApiService {
       .pipe(
         map((res) => res.data),
         // Si la llamada aprobada cobró, sale el ticket aunque se salga de la pantalla.
-        tap((data) => void printChargeTicket(this.injector, data)),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
         finishInBackground(),
       );
   }

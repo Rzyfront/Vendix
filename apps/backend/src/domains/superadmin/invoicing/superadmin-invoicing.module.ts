@@ -4,6 +4,7 @@ import { PrismaModule } from '../../../prisma/prisma.module';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { S3Module } from '../../../common/services/s3.module';
 import { PlatformOrgService } from '../../../common/services/platform-org.service';
+import { InvoicingModule } from '../../store/invoicing/invoicing.module';
 import { DianDirectModule } from '../../store/invoicing/providers/dian-direct/dian-direct.module';
 
 import { VendorSupportDocumentsController } from './vendor-support-documents/vendor-support-documents.controller';
@@ -15,7 +16,7 @@ import { VendorSupportAdjustmentsService } from './vendor-support-documents/vend
 import { VendorSupportFiscalListener } from './vendor-support-documents/vendor-support-fiscal.listener';
 
 @Module({
-  imports: [PrismaModule, ResponseModule, S3Module, DianDirectModule],
+  imports: [PrismaModule, ResponseModule, S3Module, DianDirectModule, InvoicingModule],
   controllers: [VendorSupportDocumentsController],
   providers: [
     VendorSupportDocumentsService,

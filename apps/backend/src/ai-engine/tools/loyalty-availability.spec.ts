@@ -124,6 +124,7 @@ describe('una IA externa', () => {
       { takeDay: async () => true } as never,
       { record } as never,
       {} as never,
+      { registry: { getAll: () => [] } } as never,
     );
     const { isError } = await service.callTool(
       {

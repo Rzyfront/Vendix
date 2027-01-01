@@ -200,7 +200,7 @@ export type TablePaymentConfirmation =
       payment_confirmation_applied?: false;
     }
   /** QUI-1488 — transferencia que sigue sin cobrarse hasta verificarla en Pagos. */
-  | { state: 'pending'; payment_id: number; awaiting_transfer: true };
+  | { state: 'pending'; payment_id: number; order_id: number; awaiting_transfer: true };
 
 /** QUI-1488 — Pagos comprobó en el banco un pago por QR que esperaba. */
 export interface BankVerifiedConfirmation {
@@ -5169,7 +5169,7 @@ export class TableSessionsService {
         this.eventEmitter.emit('payment.awaiting_transfer', { store_id: storeId, payment_id: result.payment_id });
         this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: result.orderId });
       }
-      return { state: 'pending', payment_id: result.payment_id, awaiting_transfer: true };
+      return { state: 'pending', payment_id: result.payment_id, order_id: result.orderId, awaiting_transfer: true };
     }
 
     // The payment and order balance are committed before B.1 opens its own
@@ -5293,6 +5293,8 @@ export class TableSessionsService {
     if (projectionError) {
       throw new VendixHttpException(
         ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001,
+        undefined,
+        result.noop ? undefined : { payment_applied: true, order_id: result.orderId },
       );
     }
 
