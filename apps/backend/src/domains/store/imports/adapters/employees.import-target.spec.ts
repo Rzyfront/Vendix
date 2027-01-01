@@ -196,7 +196,7 @@ describe('EmployeesImportTarget · validateRows', () => {
   it('the same document twice in the file marks both rows', async () => {
     const out = await withContext(() =>
       build().validateRows(
-        [staging(1, employeeRow()), staging(2, employeeRow({ document_type: 'cc' }))],
+        [staging(1, employeeRow()), staging(2, employeeRow({ document_type: 'Cédula de ciudadanía' }))],
         { table_id: '1' },
       ),
     );
