@@ -1070,6 +1070,7 @@
 **/super-admin/subscriptions/pages/rewards/rewards.component.spec.ts
 **/super-admin/tenants/pages/subscription/tenant-subscription.component.spec.ts
 **/super-admin/workflows-ops/**/*.spec.ts
+**/support-document-assist/support-document-ai-panel.component.spec.ts
 **/support-document/platform-support-document.component.spec.ts
 **/support/components/create-ticket-modal/create-ticket-modal.component.spec.ts
 **/taxes/components/tax-form-modal/tax-form-modal.component.spec.ts
@@ -1079,6 +1080,7 @@
 **/templates/email/lib/utils/email-base-templates.spec.ts
 **/templates/email/lib/utils/email-designer-blocks.spec.ts
 **/vendix-landing/vendix-landing.navigation.spec.ts
+**/vendor-support-document-form-modal/vendor-support-document-form-modal.component.spec.ts
 **/vexi-dock/vexi-tool-trace.component.spec.ts
 **/whatsapp-signup-bridge/whatsapp-signup-bridge.routes.spec.ts
 **/workflow-public-form/workflow-public-form.component.spec.ts

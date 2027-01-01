@@ -13,6 +13,19 @@
       <app-alert-banner variant="danger">{{ message }}</app-alert-banner>
     }
 
+    @if (!document()) {
+      <app-support-document-ai-panel
+        [path]="scanPath"
+        [disabled]="saving()"
+        (scanned)="onScanned($event)"
+      ></app-support-document-ai-panel>
+    }
+    @if (!correcting()) {
+      <app-support-document-guide
+        [steps]="guideSteps()"
+      ></app-support-document-guide>
+    }
+
     <section class="space-y-3">
       <h4 class="text-sm font-semibold text-text-primary">Proveedor</h4>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -263,6 +276,25 @@
         [rows]="2"
       ></app-textarea>
 
+      @if (scannedFile(); as attached) {
+      <div
+        class="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm"
+      >
+        <app-icon name="file-text" [size]="16"></app-icon>
+        <span class="min-w-0 flex-1 truncate"
+          >Se adjunta como soporte: {{ attached.name }}</span
+        >
+        <app-button
+          variant="ghost"
+          size="sm"
+          [ariaLabel]="'Quitar ' + attached.name"
+          [disabled]="saving()"
+          (clicked)="removeScannedFile()"
+        >
+          <app-icon slot="icon" name="x" [size]="14"></app-icon>
+        </app-button>
+      </div>
+      } @else {
       <app-file-upload-dropzone
         label="Adjuntar PDF del proveedor"
         [helperText]="document()?.has_pdf ? 'Reemplaza el PDF actual' : ''"
@@ -271,6 +303,7 @@
         (fileSelected)="onFile($event)"
         (fileRemoved)="file.set(null)"
       ></app-file-upload-dropzone>
+      }
     </section>
 
     <dl class="ml-auto w-full space-y-1 text-sm sm:max-w-xs">
@@ -296,7 +329,12 @@
   </form>
   }
 
-  <div slot="footer" class="flex justify-end gap-2">
+  <div slot="footer" class="flex flex-wrap items-center justify-end gap-2">
+    @if (!correcting() && missingHint()) {
+      <p class="min-w-0 flex-1 basis-full text-xs text-text-secondary sm:basis-0" role="status">
+        {{ missingHint() }}
+      </p>
+    }
     <app-button
       variant="outline"
       [disabled]="saving()"

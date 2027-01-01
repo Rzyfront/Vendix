@@ -291,6 +291,8 @@ export class SupplierFormModalComponent {
   private currencyHttpService = inject(CurrencyService);
   readonly isOpen = input(false);
   readonly supplier = input<Supplier | null>(null);
+  /** Datos iniciales de un proveedor NUEVO (p. ej. leídos con IA, QUI-1548). */
+  readonly prefill = input<Partial<Supplier> | null>(null);
 
   /**
    * Un archivado se puede editar (corregir datos) pero su estado no se toca
@@ -309,7 +311,7 @@ export class SupplierFormModalComponent {
 
   /** Dirección del proveedor en edición, en la forma que consume el formulario compartido. */
   readonly initialAddress = computed<AddressPayload | null>(() => {
-    const a = this.supplier()?.addresses;
+    const a = (this.supplier() ?? this.prefill())?.addresses;
     if (!a) return null;
     return {
       address_line1: a.address_line1 ?? null,
@@ -368,12 +370,14 @@ export class SupplierFormModalComponent {
     effect(() => {
       const sup = this.supplier();
       const isOpen = this.isOpen();
+      const prefill = this.prefill();
       this.currentAddress.set(null);
       if (sup) {
         this.patchForm(sup);
       } else if (isOpen && !sup) {
         this.form.reset({ is_active: true, is_self_withholder: false });
         this.syncVerificationDigit(null);
+        if (prefill) this.patchForm({ ...prefill, state: 'active' } as Supplier);
       }
     });
   }

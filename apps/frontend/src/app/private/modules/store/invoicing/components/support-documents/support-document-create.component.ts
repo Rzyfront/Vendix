@@ -63,6 +63,17 @@ import {
   ToastService,
 } from '../../../../../../shared/components/index';
 import type { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
+import { SupportDocumentAiPanelComponent } from '../../../../../../shared/components/support-document-assist/support-document-ai-panel.component';
+import {
+  SupportDocumentGuideComponent,
+  missingSummary,
+  type SupportDocumentGuideStep,
+} from '../../../../../../shared/components/support-document-assist/support-document-guide.component';
+import {
+  SUPPORT_SCAN_STORE_PATH,
+  type SupportDocumentScanOutcome,
+  type SupportScanVendor,
+} from '../../../../../../shared/components/support-document-assist/support-document-scan.service';
 import { formatDateOnlyUTC, toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { absorbInclusiveLine, dianLineExtension } from '@money-kernel/dian-money';
@@ -193,6 +204,8 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
     IconComponent,
     CurrencyPipe,
     SupplierFormModalComponent,
+    SupportDocumentAiPanelComponent,
+    SupportDocumentGuideComponent,
   ],
   template: `
     <app-modal
@@ -246,6 +259,16 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
             </div>
           }
         } @else {
+        @if (canFillWithAi()) {
+          <app-support-document-ai-panel
+            [path]="scanPath"
+            [disabled]="submitting()"
+            (scanned)="onScanned($event)"
+          ></app-support-document-ai-panel>
+        }
+        @if (showGuide()) {
+          <app-support-document-guide [steps]="guideSteps()"></app-support-document-guide>
+        }
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           @if (!editing() && !adjustmentOf()) {
             <app-selector
@@ -276,6 +299,20 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
           </div>
         } @else if (supplierOptions().length === 0) {
           <p class="text-sm text-text-secondary" role="note">No hay proveedores disponibles.</p>
+        }
+        @if (newVendor(); as vendor) {
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info/30 bg-info-light p-3 text-sm text-text-primary" role="note" data-testid="new-vendor">
+            <span>
+              {{ vendor.name || 'El proveedor del documento' }}{{ vendor.document_number ? ' (' + vendor.document_number + ')' : '' }}
+              no está en tus proveedores. Créalo con los datos leídos o elige otro.
+            </span>
+            <app-button variant="outline" size="sm" [disabled]="submitting()" (clicked)="createVendor()">Crear proveedor</app-button>
+          </div>
+        } @else if (canCreateSupplier()) {
+          <app-button variant="outline" size="sm" [disabled]="submitting()" (clicked)="createVendor()">
+            <app-icon slot="icon" name="plus" [size]="14"></app-icon>
+            Crear proveedor
+          </app-button>
         }
         }
 
@@ -608,7 +645,15 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
           [rows]="3"
         ></app-textarea>
 
-        @if (!isPoMode() && !isAdjustment()) {
+        @if (scannedFile(); as attached) {
+          <div class="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm" data-testid="scanned-file">
+            <app-icon name="file-text" [size]="16"></app-icon>
+            <span class="min-w-0 flex-1 truncate">Se adjunta como soporte: {{ attached.name }}</span>
+            <app-button variant="ghost" size="sm" [ariaLabel]="'Quitar ' + attached.name" [disabled]="submitting()" (clicked)="removeScannedFile()">
+              <app-icon slot="icon" name="x" [size]="14"></app-icon>
+            </app-button>
+          </div>
+        } @else if (!isPoMode() && !isAdjustment()) {
           <app-file-upload-dropzone
             label="Adjuntar soporte del proveedor"
             [helperText]="editing()?.supplier_attachment_key ? 'Reemplaza el soporte actual. PDF, JPG o PNG' : 'PDF, JPG o PNG'"
@@ -656,6 +701,9 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
       </form>
 
       <div slot="footer">
+        @if (footerHint(); as hint) {
+          <p class="mb-2 text-xs text-text-secondary sm:text-right" role="status" data-testid="footer-hint">{{ hint }}</p>
+        }
         <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
           <app-button customClasses="w-full sm:w-auto" variant="outline" [disabled]="submitting()" (clicked)="onClose()">
             {{ emissionResult() ? 'Cerrar' : 'Cancelar' }}
@@ -665,7 +713,7 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
               customClasses="w-full sm:w-auto"
               variant="primary"
               (clicked)="onSubmit()"
-              [disabled]="submitDisabled()"
+              [disabled]="submitBlocked()"
               [loading]="submitting()"
             >
               {{ submitLabel() }}
@@ -678,6 +726,7 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
     <app-supplier-form-modal
       [isOpen]="supplierModalOpen()"
       [supplier]="supplierForModal()"
+      [prefill]="supplierPrefill()"
       [isSubmitting]="supplierSaving()"
       (cancel)="closeSupplierModal()"
       (save)="onSaveSupplier($event)"
@@ -750,6 +799,17 @@ export class SupportDocumentCreateComponent {
   readonly closedDeclarations = signal<SupportClosedDeclaration[]>([]);
   readonly file = signal<File | null>(null);
   private readonly withholdingIds = signal<number[]>([]);
+
+  // ── Llenar con IA (QUI-1548) ─────────────────────────────
+  readonly scanPath = SUPPORT_SCAN_STORE_PATH;
+  /** Lo llenó la IA: se crea en borrador aunque la tienda envíe sola. */
+  readonly filledWithAi = signal(false);
+  /** Proveedor leído que todavía no existe en la tienda. */
+  readonly newVendor = signal<SupportScanVendor | null>(null);
+  /** El archivo leído, que también queda como soporte. */
+  readonly scannedFile = signal<File | null>(null);
+  readonly supplierPrefill = signal<Partial<Supplier> | null>(null);
+
   private issueDate = '';
   private optionsRequest?: Subscription;
   private readinessRequest?: Subscription;
@@ -845,9 +905,101 @@ export class SupportDocumentCreateComponent {
     );
   });
 
+  /** Solo el alta: al editar o ajustar los datos ya existen. */
+  readonly canFillWithAi = computed(
+    () =>
+      this.isOpen() &&
+      !this.isPoMode() &&
+      !this.editing() &&
+      !this.isAdjustment() &&
+      !this.emissionResult(),
+  );
+  readonly canCreateSupplier = computed(() => {
+    this.formTick();
+    return (
+      !this.isPoMode() &&
+      !this.isAdjustment() &&
+      !this.supplierLocked() &&
+      !this.suppliersLoading() &&
+      !this.form.controls['supplier_id'].value
+    );
+  });
+  readonly showGuide = computed(
+    () => !this.isPoMode() && !this.isAdjustment() && !this.emissionResult(),
+  );
+
+  /** Lo que falta en cada paso, en vivo. */
+  readonly guideSteps = computed<SupportDocumentGuideStep[]>(() => {
+    this.formTick();
+    const v = this.form.getRawValue() as Record<string, any>;
+    const items = v['items'] as Record<string, unknown>[];
+    const supplier = !v['supplier_id']
+      ? ['elegir o crear el proveedor']
+      : this.supplierMissing().length > 0
+        ? ['completar la ficha del proveedor']
+        : [];
+
+    const purchase: string[] = [];
+    if (this.isAdjustment() && !(Number(v['related_invoice_id']) > 0)) {
+      purchase.push('el documento soporte original');
+    }
+    if (!v['issue_date']) purchase.push('la fecha de emisión');
+    if (items.length === 0) {
+      purchase.push('agregar al menos un ítem');
+    } else {
+      if (items.some((it) => String(it['description'] ?? '').trim().length < 2)) {
+        purchase.push('la descripción de cada ítem');
+      }
+      if (items.some((it) => !(Number(it['quantity']) > 0))) {
+        purchase.push('la cantidad');
+      }
+      if (
+        items.some((it) => it['unit_price'] == null || it['unit_price'] === '') ||
+        items.every((it) => !(Number(it['unit_price']) > 0))
+      ) {
+        purchase.push('el precio');
+      }
+    }
+
+    const payment: string[] = [];
+    if (!this.isAdjustment()) {
+      if (!v['payment_form']) payment.push('la forma de pago');
+      if (!v['payment_means_code']) payment.push('el medio de pago');
+      if (v['payment_form'] === PAYMENT_FORM_CREDIT && !v['due_date']) {
+        payment.push('la fecha de vencimiento');
+      }
+    }
+    return [
+      { title: 'Proveedor', missing: supplier },
+      { title: 'Compra', missing: purchase },
+      { title: 'Pago', missing: payment },
+    ];
+  });
+
+  /**
+   * El botón solo se apaga mientras algo carga: con datos pendientes se deja
+   * pulsar y el aviso dice cuáles son. Desde una orden sigue como siempre.
+   */
+  readonly submitBlocked = computed(() =>
+    this.isPoMode()
+      ? this.submitDisabled()
+      : this.submitting() || this.optionsLoading() || this.readinessLoading(),
+  );
+
+  readonly footerHint = computed(() => {
+    if (this.isPoMode() || this.emissionResult()) return '';
+    return (
+      missingSummary(this.guideSteps()) ||
+      (this.filledWithAi()
+        ? 'Queda en borrador. Lo envías a la DIAN desde su detalle.'
+        : '')
+    );
+  });
+
   readonly submitLabel = computed(() => {
     if (this.isPoMode()) return 'Generar documento soporte';
     if (this.editing()) return 'Guardar';
+    if (this.filledWithAi() && !this.isAdjustment()) return 'Crear borrador';
     const name = this.isAdjustment() ? 'nota de ajuste' : 'documento soporte';
     return this.formOptions()?.auto_emit ? 'Crear y enviar a la DIAN' : `Crear ${name}`;
   });
@@ -1082,6 +1234,7 @@ export class SupportDocumentCreateComponent {
         if (value != null && value !== initial) {
           this.supplierTouchedByUser.set(true);
         }
+        if (value != null) this.newVendor.set(null);
         this.loadReadiness();
       });
 
@@ -1300,8 +1453,12 @@ export class SupportDocumentCreateComponent {
   // ── Submit ──────────────────────────────────────────────
   onSubmit(): void {
     if (this.submitting()) return;
-    if (this.form.invalid || this.itemsArray.length === 0) {
+    const pending = this.isPoMode() ? '' : missingSummary(this.guideSteps());
+    if (pending || this.form.invalid || this.itemsArray.length === 0) {
       this.form.markAllAsTouched();
+      if (!this.isPoMode()) {
+        this.submitError.set(pending || 'Revisa los campos marcados en rojo.');
+      }
       return;
     }
     if (this.isPoMode()) {
@@ -1371,7 +1528,10 @@ export class SupportDocumentCreateComponent {
         ? { related_invoice_id: Number(raw.related_invoice_id) }
         : this.purchasePayload()),
       client_request_id: this.clientRequestId ?? undefined,
-      ...(this.formOptions()?.auto_emit ? { emit_immediately: true } : {}),
+      // Lo que propuso la IA lo confirma una persona antes de ir a la DIAN.
+      ...(this.formOptions()?.auto_emit && (is_note || !this.filledWithAi())
+        ? { emit_immediately: true }
+        : {}),
     };
   }
 
@@ -1661,6 +1821,130 @@ export class SupportDocumentCreateComponent {
     this.withholdingIds.update((ids) => ids.filter((other) => other !== id));
   }
 
+  // ── Llenar con IA (QUI-1548) ────────────────────────────
+  /** Vuelca la propuesta al formulario. Nada se crea hasta que la persona lo pida. */
+  onScanned({ result, files }: SupportDocumentScanOutcome): void {
+    this.attachScannedFile(files);
+    if (!result.readable) return;
+    const { vendor, document, account, lines } = result;
+    this.filledWithAi.set(true);
+    this.submitError.set(null);
+
+    const existing = vendor.existing_supplier;
+    const controls = this.form.controls;
+    if (existing) {
+      this.newVendor.set(null);
+      this.offerSupplier(existing.id, existing.name, vendor.document_number);
+      controls['supplier_id'].setValue(existing.id);
+    } else if (vendor.name || vendor.document_number) {
+      // El que estaba elegido no es el del documento.
+      controls['supplier_id'].setValue(null);
+      this.newVendor.set(vendor);
+    }
+
+    this.form.patchValue({
+      // Sin fecha legible se pide: la de hoy no es un dato del documento.
+      issue_date: document.issue_date ?? '',
+      payment_form: document.payment_form ?? PAYMENT_FORM_CASH,
+      due_date: document.due_date ?? '',
+      expense_account_code: account?.code ?? '',
+      notes: document.reference ? `Soporte del proveedor: ${document.reference}` : '',
+    });
+    this.itemsArray.clear();
+    for (const line of lines) {
+      const group = this.buildItemGroup({
+        description: line.description ?? '',
+        quantity: line.quantity,
+      });
+      group.patchValue({ unit_price: line.unit_price, tax_rate: line.tax_rate });
+      this.itemsArray.push(group);
+    }
+  }
+
+  private attachScannedFile(files: File[]): void {
+    const attachable = files.find((file) => !supportAttachmentProblem(file)) ?? null;
+    if (attachable) {
+      this.scannedFile.set(attachable);
+      this.file.set(attachable);
+      return;
+    }
+    // Otra lectura: el archivo de la anterior ya no es el soporte.
+    if (this.scannedFile()) this.removeScannedFile();
+    if (files.length > 0) {
+      this.toast.warning(
+        'Leímos el archivo, pero ese formato no se puede adjuntar. Adjunta un PDF, JPG o PNG.',
+      );
+    }
+  }
+
+  removeScannedFile(): void {
+    this.scannedFile.set(null);
+    this.file.set(null);
+  }
+
+  /** La lista trae hasta 200: el elegido puede no estar. */
+  private offerSupplier(id: number, name: string, tax_id?: string | null): void {
+    this.supplierOptions.update((options) =>
+      options.some((option) => option.value === id)
+        ? options
+        : [...options, { value: id, label: tax_id ? `${name} (${tax_id})` : name }],
+    );
+  }
+
+  /** Ficha nueva, con lo que la IA leyó si lo hay. */
+  createVendor(): void {
+    if (this.submitting()) return;
+    const vendor = this.newVendor();
+    this.supplierForModal.set(null);
+    this.supplierPrefill.set(
+      vendor && {
+        code: vendor.document_number ? `PROV-${vendor.document_number}` : '',
+        name: vendor.name ?? '',
+        email: vendor.email ?? '',
+        phone: vendor.phone ?? '',
+        tax_id: vendor.document_number ?? '',
+        document_type: vendor.document_type,
+        verification_digit: vendor.verification_digit,
+        person_type: vendor.person_type ?? '',
+        addresses:
+          vendor.address || vendor.city_name
+            ? {
+                address_line1: vendor.address ?? '',
+                city: vendor.city_name ?? '',
+                state_province: vendor.department_name,
+                country_code: 'CO',
+                municipality_code: vendor.municipality_code,
+              }
+            : null,
+      },
+    );
+    this.supplierModalOpen.set(true);
+  }
+
+  private createSupplier(data: CreateSupplierDto): void {
+    this.supplierSaving.set(true);
+    this.suppliersService
+      .createSupplier(data)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data: supplier }) => {
+          this.supplierSaving.set(false);
+          this.closeSupplierModal();
+          if (!supplier) return;
+          this.newVendor.set(null);
+          this.offerSupplier(supplier.id, supplier.name, supplier.tax_id);
+          this.form.controls['supplier_id'].setValue(supplier.id);
+          this.toast.success('Proveedor creado correctamente');
+        },
+        error: (error: unknown) => {
+          this.supplierSaving.set(false);
+          this.toast.error(
+            describeApiFailure(error).message ?? 'No se pudo crear el proveedor.',
+          );
+        },
+      });
+  }
+
   onFile(file: File): void {
     const problem = supportAttachmentProblem(file);
     this.file.set(problem ? null : file);
@@ -1809,12 +2093,16 @@ export class SupportDocumentCreateComponent {
   closeSupplierModal(): void {
     this.supplierModalOpen.set(false);
     this.supplierForModal.set(null);
+    this.supplierPrefill.set(null);
   }
 
   onSaveSupplier(data: CreateSupplierDto | UpdateSupplierDto): void {
     const supplier = this.supplierForModal();
     const poId = this.purchaseOrderId();
-    if (!supplier) return;
+    if (!supplier) {
+      this.createSupplier(data as CreateSupplierDto);
+      return;
+    }
     this.supplierSaving.set(true);
     this.suppliersService
       .updateSupplier(supplier.id, data as UpdateSupplierDto)
@@ -1966,6 +2254,9 @@ export class SupportDocumentCreateComponent {
     this.readinessError.set(null);
     this.closedDeclarations.set([]);
     this.file.set(null);
+    this.scannedFile.set(null);
+    this.filledWithAi.set(false);
+    this.newVendor.set(null);
     this.withholdingIds.set([]);
     this.itemsArray.clear();
     this.draft.set(null);

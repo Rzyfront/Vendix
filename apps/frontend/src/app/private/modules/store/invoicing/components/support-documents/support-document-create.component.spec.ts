@@ -7,6 +7,10 @@ import { SupportDocumentCreateComponent } from './support-document-create.compon
 import { SupportDocumentService } from '../../services/support-document.service';
 import { SuppliersService } from '../../../inventory/services/suppliers.service';
 import { SupplierFormModalComponent } from '../../../inventory/suppliers/components/supplier-form-modal.component';
+import {
+  SupportDocumentScanService,
+  type SupportDocumentScanResult,
+} from '../../../../../../shared/components/support-document-assist/support-document-scan.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import type {
@@ -22,6 +26,7 @@ import type {
 class SupplierFormModalStub {
   readonly isOpen = input(false);
   readonly supplier = input<unknown>(null);
+  readonly prefill = input<unknown>(null);
   readonly isSubmitting = input(false);
   readonly isOpenChange = output<boolean>();
   readonly cancel = output<void>();
@@ -100,7 +105,12 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     getClosedDeclarations: jasmine.Spy;
     getById: jasmine.Spy;
   };
-  let suppliers: { getSuppliers: jasmine.Spy; getSupplierById: jasmine.Spy; updateSupplier: jasmine.Spy };
+  let suppliers: {
+    getSuppliers: jasmine.Spy;
+    getSupplierById: jasmine.Spy;
+    updateSupplier: jasmine.Spy;
+    createSupplier: jasmine.Spy;
+  };
 
   const setup = (
     draft: PurchaseOrderSupportDraft | null,
@@ -141,6 +151,9 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
       getSuppliers: jasmine.createSpy('getSuppliers').and.returnValue(of({ data: [] })),
       getSupplierById: jasmine.createSpy('getSupplierById').and.returnValue(of({ data: { id: 5 } })),
       updateSupplier: jasmine.createSpy('updateSupplier').and.returnValue(of({ data: { id: 5 } })),
+      createSupplier: jasmine
+        .createSpy('createSupplier')
+        .and.returnValue(of({ data: { id: 44, name: 'Juana Pérez', tax_id: '1020304050' } })),
     };
 
     TestBed.configureTestingModule({
@@ -149,6 +162,7 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
         provideZonelessChangeDetection(),
         { provide: SupportDocumentService, useValue: service },
         { provide: SuppliersService, useValue: suppliers },
+        { provide: SupportDocumentScanService, useValue: { resume: () => null } },
         {
           provide: ToastService,
           useValue: {
@@ -957,5 +971,140 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     expect(dto.related_invoice_id).toBe(100);
     expect(dto.withholding_concept_ids).toBeUndefined();
     expect(dto.withholding_amount).toBeUndefined();
+  });
+
+  describe('llenar con IA (QUI-1548)', () => {
+    const scan = (
+      overrides: Partial<SupportDocumentScanResult> = {},
+      vendor: Partial<SupportDocumentScanResult['vendor']> = {},
+    ): SupportDocumentScanResult => ({
+      readable: true,
+      vendor: {
+        document_type: '31',
+        document_number: '1020304050',
+        verification_digit: '1',
+        name: 'Juana Pérez',
+        person_type: 'NATURAL',
+        email: null,
+        phone: null,
+        address: 'Calle 10',
+        municipality_code: '11001',
+        city_name: 'Bogotá',
+        department_name: 'Bogotá',
+        existing_supplier: null,
+        ...vendor,
+      },
+      document: {
+        reference: 'CC-012',
+        issue_date: '2026-12-01',
+        due_date: null,
+        payment_form: null,
+      },
+      account: { code: '513595', name: 'Otros servicios' },
+      lines: [{ description: 'Fachada', quantity: 2, unit_price: 400000, tax_rate: 19 }],
+      missing: [],
+      warnings: [],
+      ...overrides,
+    });
+    const pdf = new File(['x'], 'cuenta.pdf', { type: 'application/pdf' });
+
+    it('llena el formulario, adjunta el archivo y crea en borrador aunque la tienda envíe sola', async () => {
+      const f = setup(null, null, { options: { auto_emit: true } });
+      const c = f.componentInstance;
+      c.onScanned({
+        result: scan({}, { existing_supplier: { id: 7, name: 'Juana' } }),
+        files: [pdf],
+      });
+      f.detectChanges();
+
+      expect(c.supplierOptions().map((o) => o.value)).toEqual([7]);
+      expect(c.submitLabel()).toBe('Crear borrador');
+      expect(c.footerHint()).toContain('Queda en borrador');
+      expect(text(f)).toContain('cuenta.pdf');
+      c.onSubmit();
+      await flush();
+
+      const [dto] = service.create.calls.mostRecent().args;
+      expect(dto).toEqual(
+        jasmine.objectContaining({
+          supplier_id: 7,
+          issue_date: '2026-12-01',
+          expense_account_code: '513595',
+          notes: 'Soporte del proveedor: CC-012',
+        }),
+      );
+      expect(dto.emit_immediately).toBeUndefined();
+      expect(dto.items[0]).toEqual(
+        jasmine.objectContaining({ description: 'Fachada', quantity: 2, unit_price: 400000 }),
+      );
+      expect(service.uploadAttachment).toHaveBeenCalledWith(2, pdf);
+    });
+
+    it('un proveedor nuevo se crea con lo leído y queda elegido', () => {
+      const f = setup(null, null);
+      const c = f.componentInstance;
+      c.onScanned({ result: scan(), files: [] });
+      f.detectChanges();
+      expect(text(f)).toContain('no está en tus proveedores');
+
+      c.createVendor();
+      expect(c.supplierPrefill()).toEqual(
+        jasmine.objectContaining({
+          code: 'PROV-1020304050',
+          name: 'Juana Pérez',
+          document_type: '31',
+        }),
+      );
+      c.onSaveSupplier({ name: 'Juana Pérez', code: 'PROV-1020304050' });
+      expect(suppliers.createSupplier).toHaveBeenCalledTimes(1);
+      expect(suppliers.updateSupplier).not.toHaveBeenCalled();
+      expect(c.form.controls['supplier_id'].value).toBe(44);
+      expect(c.newVendor()).toBeNull();
+    });
+
+    it('lo que no se leyó queda vacío y se pide al crear', () => {
+      const f = setup(null, null);
+      const c = f.componentInstance;
+      c.onScanned({
+        result: scan(
+          {
+            document: { reference: null, issue_date: null, due_date: null, payment_form: null },
+            lines: [{ description: 'Fachada', quantity: 1, unit_price: null, tax_rate: 0 }],
+          },
+          { existing_supplier: { id: 7, name: 'Juana' } },
+        ),
+        files: [],
+      });
+      c.onSubmit();
+      f.detectChanges();
+      expect(service.create).not.toHaveBeenCalled();
+      expect(c.submitError()).toBe('Falta: la fecha de emisión, el precio.');
+    });
+
+    it('un archivo que no se entendió no toca lo escrito', () => {
+      const c = setup(null, null).componentInstance;
+      fill(c);
+      c.onScanned({ result: scan({ readable: false, lines: [] }), files: [] });
+      expect(c.itemsArray.length).toBe(1);
+      expect(c.form.controls['supplier_id'].value).toBe(5);
+      expect(c.filledWithAi()).toBeFalse();
+    });
+  });
+
+  it('la ventana manual dice qué falta en cada paso y al crear (QUI-1548)', () => {
+    const f = setup(null, null);
+    const c = f.componentInstance;
+    expect(c.submitBlocked()).toBeFalse();
+    c.onSubmit();
+    f.detectChanges();
+    expect(c.submitError()).toBe(
+      'Falta: elegir o crear el proveedor, agregar al menos un ítem.',
+    );
+    expect(service.create).not.toHaveBeenCalled();
+
+    fill(c);
+    f.detectChanges();
+    expect(c.guideSteps().every((step) => step.missing.length === 0)).toBeTrue();
+    expect(c.footerHint()).toBe('');
   });
 });
