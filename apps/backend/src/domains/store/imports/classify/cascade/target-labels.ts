@@ -175,6 +175,10 @@ export const IMPORT_CASCADE_NOTICES = {
   remembered: 'imports.notice.remembered',
   /** «Formato dudoso» on a column nobody resolved (D20). */
   doubtfulFormat: 'imports.notice.doubtful_format',
+  /** «Valor total»: it may be of the whole row, not of a unit. */
+  priceTotal: 'imports.notice.price_total',
+  /** «Precio con IVA»: it is kept as written, whatever the tax of the store says. */
+  priceTax: 'imports.notice.price_tax',
 } as const;
 
 /** Fields of a non-inventory target that move stock: `column_movement` card (§5.3.2 b). */

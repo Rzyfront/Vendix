@@ -1893,12 +1893,13 @@ export class ImportStagingService {
     layout: CompiledLayout,
   ): Promise<unknown[]> {
     const key = IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded;
+    const prices: readonly unknown[] = [IMPORT_CASCADE_NOTICES.priceTotal, IMPORT_CASCADE_NOTICES.priceTax];
     const stored = record(table.decided_by).notices;
     const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format' && decisionColumn(d.suggested) !== MEASURE_CARD);
     const settled = formats.length > 0 && formats.every((d) => d.status !== 'open');
     const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter(
       // What a target said of its table goes with it to no other module.
-      (n) => record(n).key !== key && !(target !== table.target_key && isTargetNotice(n)) && !(settled && record(n).key === IMPORT_CASCADE_NOTICES.doubtfulFormat),
+      (n) => record(n).key !== key && !(target !== table.target_key && (isTargetNotice(n) || prices.includes(record(n).key))) && !(settled && record(n).key === IMPORT_CASCADE_NOTICES.doubtfulFormat),
     );
     const refs = target && isImportTargetKey(target) && isProductTarget(target) ? columns.filter((c) => !c.field && isSupplierDataHeader(c.header)).map((c) => c.ref) : [];
     if (!refs.length) return rest;

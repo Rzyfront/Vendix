@@ -55,6 +55,7 @@ import {
   type RuleOutcome,
   stockHistoryKind,
 } from './rule-level';
+import { priceTitleDoubt, type PriceTitleDoubt } from './price-titles';
 import { saleLineTables } from './sale-lines';
 import {
   SETTLED_PAYROLL,
@@ -114,6 +115,8 @@ interface ColumnState {
   confidence: number | null;
   /** Pre-decided outside the target (supplier columns of products, empty columns). */
   fixed?: boolean;
+  /** R's synonym is not enough: its title may be of a total, or with the tax ({@link priceTitleDoubt}). */
+  ask?: PriceTitleDoubt;
 }
 
 /** Working state of one classified table while it walks the levels. */
@@ -588,6 +591,7 @@ export class ImportCascadeService {
           field: field === IMPORT_IGNORE_COLUMN ? null : field,
           decided_by: 'rule',
           confidence: rule.exact.has(index) ? 1 : RULE_SYNONYM_CONFIDENCE,
+          ...(rule.exact.has(index) || rule.profile ? {} : this.askPrice(w, index, field, rule.target, specs)),
         });
       }
     }
@@ -595,6 +599,13 @@ export class ImportCascadeService {
     const resolvedByRule = new Set(w.formatOps.map((op) => op.column_index));
     w.doubts = w.doubts.filter((d) => !resolvedByRule.has(d.index));
     return w;
+  }
+
+  /** The doubt of the title of a column R takes for a price or a cost, if any. */
+  private askPrice(w: WorkTable, index: number, field: string, target: ImportTargetKey, specs: readonly CascadeTargetSpec[]): { ask?: PriceTitleDoubt } {
+    const spec = specs.find((s) => s.key === target)?.fields.find((f) => f.key === field);
+    const ask = priceTitleDoubt(w.columns.find((c) => c.index === index)?.header ?? '', spec, target);
+    return ask ? { ask } : {};
   }
 
   private setTarget(
@@ -942,6 +953,7 @@ export class ImportCascadeService {
             field,
             decided_by: 'rule',
             confidence: candidate!.exact.has(index) ? 1 : RULE_SYNONYM_CONFIDENCE,
+            ...(candidate!.exact.has(index) ? {} : this.askPrice(w, index, field, suggestion.key, specs)),
           });
         }
       } else {
@@ -1041,11 +1053,11 @@ export class ImportCascadeService {
     for (const column of w.columns) {
       const at = { column: column.header, column_index: column.index };
       const current = w.state.get(column.index);
-      if (current) {
+      if (current && !current.ask) {
         columnMap.push({ ...at, field: current.field, confidence: current.confidence, decided_by: current.decided_by });
         continue;
       }
-      const k = w.kColumns.get(column.index);
+      const k = current ? undefined : w.kColumns.get(column.index);
       const kField = k?.kind === 'choice' ? k.value : null;
       const ignore = kField === IMPORT_IGNORE_COLUMN;
       // «No importar esta columna» is a suggestion like any field: same
@@ -1214,6 +1226,10 @@ export class ImportCascadeService {
     if (suppliers.length) {
       notices.push({ key: IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded });
       result.supplier_columns = suppliers;
+    }
+    for (const [key, doubt] of [[IMPORT_CASCADE_NOTICES.priceTotal, 'total'], [IMPORT_CASCADE_NOTICES.priceTax, 'tax']] as const) {
+      const titles = w.columns.filter((c) => w.state.get(c.index)?.ask === doubt).map((c) => `«${c.header}»`);
+      if (titles.length) notices.push({ key, params: { columns: titles.join(', ') } });
     }
     result.notices = notices;
     return result;

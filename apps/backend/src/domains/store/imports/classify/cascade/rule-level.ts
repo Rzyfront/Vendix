@@ -43,6 +43,7 @@ import {
   mayBeList,
   mentionsSupplier,
   namesAnotherRecord,
+  namesMoney,
   namesGoods,
   namesRecord,
   isCrewFile,
@@ -403,6 +404,20 @@ const PARTY_SHEET_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
 const PARTY_OWN_FIELDS: Partial<Record<ImportTargetKey, string>> = { suppliers: 'code', customers: 'last_name' };
 
 /**
+ * «Clientes: Nombre, Cédula, Teléfono» fits employees as well: the sheet says
+ * which list it is, unless it names somebody else too or a column is of the
+ * staff («Cargo»). Only against employees: any other tie is not about persons.
+ * `names[0]` is the sheet; the rest, its headers.
+ */
+function partyInSheetName([sheet, ...headers]: readonly string[], live: readonly RuleCandidate[], best: RuleCandidate): RuleCandidate | null {
+  const tied = live.filter((c) => !PARTY_SHEET_NAMES[c.key] && isStrongCandidate(c) && best.score - c.score < RULE_MIN_MARGIN);
+  if (tied.length === 0 || tied.some((c) => c.key !== 'employees') || isListOfOthers(sheet) || hasStaffColumn(headers)) return null;
+  const named = (Object.keys(PARTY_SHEET_NAMES) as ImportTargetKey[]).filter((key) => PARTY_SHEET_NAMES[key]!.test(headerKey(sheet)));
+  if (named.length !== 1 || headers.some((h) => Object.entries(PARTY_SHEET_NAMES).some(([key, party]) => key !== named[0] && party!.test(headerKey(h))))) return null;
+  return live.find((c) => c.key === named[0] && isStrongCandidate(c)) ?? null;
+}
+
+/**
  * Customers or suppliers: both are a name and a NIT, and suppliers know more
  * optional columns, so the score alone does not tell them apart. The name of
  * the sheet or a header that names one («Nombre cliente») does; without them,
@@ -414,6 +429,8 @@ const PARTY_OWN_FIELDS: Partial<Record<ImportTargetKey, string>> = { suppliers: 
 function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: readonly string[], files: readonly string[]): RuleCandidate | null | undefined {
   if (!PARTY_SHEET_NAMES[best.key]) return undefined;
   if (best.key === 'customers' && (isListOfOthers(names[0]) || files.some(isFileOfOthers)) && !names.some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name)))) return null;
+  const byTitle = partyInSheetName(names, live, best);
+  if (byTitle) return byTitle;
   const rival = live.find((c) => c.key !== best.key && PARTY_SHEET_NAMES[c.key]);
   if (!rival) return undefined;
   // Another module explains it as well: that tie is not about the party.
@@ -722,7 +739,9 @@ const LOOSE_TARGETS: ReadonlySet<ImportTargetKey> = new Set(['suppliers', 'custo
 function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
   const rule = ruleByColumns(input, options);
   if (rule.kind !== 'target' || !rule.target || rule.profile || !LOOSE_TARGETS.has(rule.target) || !input.table) return rule;
-  if (!namesAnotherRecord(tableName(input), input.table.columns.map((c) => c.header))) return rule;
+  const named = [tableName(input), input.table.columns.map((c) => c.header)] as const;
+  // «Préstamos: Nombre, Cédula» are still persons; only goods come out of a sheet of money.
+  if (!namesAnotherRecord(...named) && !(!PARTY_SHEET_NAMES[rule.target] && namesMoney(...named))) return rule;
   return { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates: rule.candidates, undecided: true };
 }
 

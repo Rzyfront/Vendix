@@ -610,6 +610,22 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(notices[1]).toContain('Se leyeron las primeras 200 columnas. Las demás quedan en tu archivo guardado');
   });
 
+  it('avisos de la tabla: un precio que puede ser el total de la fila o traer el impuesto', async () => {
+    await open({
+      tables: [
+        importTableFixture({
+          notices: [
+            { key: 'imports.notice.price_total', params: { columns: '«Valor total»' } },
+            { key: 'imports.notice.price_tax', params: { columns: '«Precio con IVA»' } },
+          ],
+        }),
+      ],
+    });
+    const notices = Array.from(el().querySelectorAll('[data-testid="notice"]')).map((line) => line.textContent?.trim());
+    expect(notices[0]).toContain('«Valor total» puede ser el total de la fila');
+    expect(notices[1]).toContain('«Precio con IVA»: el precio se guarda tal como está escrito');
+  });
+
   it('balance de apertura: los totales, la diferencia y la línea que agrega Vendix, antes de cargar', async () => {
     server.columns['10'] = importColumnsFixture({
       columns: [

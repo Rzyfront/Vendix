@@ -13,6 +13,7 @@ import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../te
 import { ImportAnalyzeProcessor } from '../analysis/import-analyze.processor';
 import { ImportArchiveQueryService } from '../archive/import-archive-query.service';
 import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
+import { IMPORT_IGNORE_COLUMN } from '../classify/cascade/target-labels';
 import { ReconciliationService } from '../reports/migration-reconciliation/reconciliation.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
@@ -140,6 +141,7 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
   const w = new ImportWorld();
   const get = <T>(token: any): T => w.app.get(token, { strict: false });
   let store: WorldStore;
+  let runs = 0;
   let run: Row;
   let view: Row;
   const book = business();
@@ -156,7 +158,7 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
     for (const [name, rows] of Object.entries(sheets)) XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), name);
     const body = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
-    run = await w.db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: 1, status: 'uploaded' } });
+    run = await w.db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++runs, status: 'uploaded' } });
     const s3_key = `imports/${store.organization_id}/${store.store_id}/${run.public_id}/${sha(body)}`;
     objects.set(s3_key, body);
     await w.db().import_sources.create({
@@ -292,5 +294,29 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
     view = await as(() => report.saveTotal(run.public_id, 'customers', '5'));
     expect(view.status).toBe('review');
     expect(view.lines.find(({ key }) => key === 'customers')).toMatchObject({ status: 'review', difference: '-1' });
+  });
+
+  it('un libro sencillo entra igual: inventario con «Valor total» y clientes con nombre, cédula y teléfono', async () => {
+    await analyze({
+      Inventario: [
+        ['Código', 'Producto', 'Cantidad', 'Precio unitario', 'Valor total'],
+        ['SIM-1', 'Martillo', 10, 3000, 30000],
+        ['SIM-2', 'Puntilla', 4, 500, 2000],
+      ],
+      Clientes: [['Nombre', 'Cédula', 'Teléfono'], ['Ana Prueba', '52100091', '3005550191'], ['Beto Prueba', '52100092', '3005550192']],
+    });
+    expect(Object.fromEntries(view.tables.map((t: Row) => [t.locator, t.target]))).toEqual({ Inventario: 'products', Clientes: 'customers' });
+    // «Valor total» is of the row, not of a unit: the person says it does not load.
+    const answers: Record<string, string> = { '4': IMPORT_IGNORE_COLUMN, '2': 'initial_stock' };
+    expect(view.decisions.filter((d: Row) => d.status === 'open').map((d: Row) => d.column).sort()).toEqual(Object.keys(answers).sort());
+    for (const [column, value] of Object.entries(answers)) {
+      const card = view.decisions.find((d: Row) => d.status === 'open' && d.column === column);
+      await as(() => get<ImportStagingService>(ImportStagingService).decide(run.public_id, BigInt(card.id), { revision: view.revision, value }));
+      await review();
+    }
+    await load();
+    expect(run).toMatchObject({ status: 'completed', counters: { created: 4, errors: 0 } });
+    const products = await w.db().products.findMany({ where: { ...mine, sku: { startsWith: 'SIM-' } }, include: { stock_levels: true }, orderBy: { sku: 'asc' } });
+    expect(products.map((p: Row) => [p.sku, Number(p.base_price), Number(p.stock_levels[0].quantity_on_hand)])).toEqual([['SIM-1', 3000, 10], ['SIM-2', 500, 4]]);
   });
 });

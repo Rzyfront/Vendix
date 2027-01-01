@@ -271,6 +271,10 @@ export const IMPORT_REVIEW_COPY = {
     `Se leyeron las primeras ${max} columnas. Las demás quedan en tu archivo guardado`,
   supplierColumn:
     'Columna «Proveedor»: Para crear proveedores, sube una hoja con su NIT o código. El dato queda en tu archivo guardado',
+  priceTotal: (columns: string): string =>
+    `${columns} puede ser el total de la fila. Impórtala como precio o costo solo si es de una unidad; si no, elige «No importar esta columna»`,
+  priceTax: (columns: string): string =>
+    `${columns}: el precio se guarda tal como está escrito. Revisa en Impuestos si el tuyo ya va incluido en el precio; si no coincide con el archivo, se cobrará de más o de menos`,
   bringsTarget: (module: string): string => `Este archivo trae ${module}`,
   remembered: (when: string): string => `Recordado de tu importación del ${when}`,
   openingTotals: (debits: string, credits: string, difference: string): string =>

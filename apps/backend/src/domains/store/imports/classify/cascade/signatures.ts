@@ -965,6 +965,9 @@ const LIST_SHEET_NAME =
 /** Sheets of accounts, expenses, balances or orders: their rows are never a product, a person or stock. */
 const BOOKKEEPING_SHEET_NAME =
   /\b(plan(es)? (unico )?de cuentas?|puc|cuentas|gastos?|egresos|cartera|cuentas? por (cobrar|pagar)|cxc|cxp|pedidos|balances?( general)?|saldos( iniciales)?|bancos?)\b/;
+/** Sheets of what was sold, billed, owed or taxed: «Impuestos: Nombre, Valor» is no catalogue, unless it also carries the stock. */
+const MONEY_SHEET_NAME =
+  /\b(impuestos?|ingresos|ventas|facturas?|facturacion|compras|pagos|recibos|abonos|recaudos|prestamos?|deudas?|deudores|acreedores|creditos?|anticipos?|por (cobrar|pagar)|nominas?|comisiones|devoluciones|notas? (de )?(credito|debito)|separes?|apartados)\b/;
 /** Sheets that list something of the products, or who sells: with a code or a price of their own they may be the products. */
 const AUXILIARY_SHEET_NAME = /^(listado de |lista de )?(las |los )?(marcas?|categorias?|subcategorias?|lineas|grupos|familias|vendedor(es|as)|asesor(es|as))( (de|del) (los |las |la )?(productos?|articulos?|tienda|inventario))?( \d{1,4})?$/;
 
@@ -981,6 +984,18 @@ export function namesAnotherRecord(sheetName: string, headers: readonly string[]
   const coded = h.has('sku', 'existencia', 'existencias', 'stock');
   if (BOOKKEEPING_SHEET_NAME.test(sheet)) return !((coded || namesGoods(sheet)) && /\b(balances?|saldos)\b/.test(sheet));
   return AUXILIARY_SHEET_NAME.test(sheet) && !identifiesProduct(h);
+}
+
+/**
+ * The sheet is of what was sold, billed, owed or taxed, and its columns do not
+ * say they are a catalogue (a code with its price, or the stock): «Ventas
+ * enero: Producto, Valor» creates no products.
+ */
+export function namesMoney(sheetName: string, headers: readonly string[]): boolean {
+  const sheet = headerKey(sheetName);
+  if (LIST_SHEET_NAME.test(sheet) || !MONEY_SHEET_NAME.test(sheet)) return false;
+  const h = new HeaderSet(headers);
+  return !h.has('existencia', 'existencias', 'stock') && !(identifiesProduct(h) && h.has('precio'));
 }
 
 /** The sheet (or the file, when it has no sheets) is called as a list: «Productos», «Inventario». */

@@ -128,6 +128,8 @@ export const IMPORT_TARGET_SIGNAL_NAMES: Partial<Record<ImportTargetKey, RegExp>
   rooms: /\b(habitacion(es)?|cuartos?|rooms?)\b/,
   // «Sede» and «Sucursal» already name the warehouse of a count of one store.
   org_inventory_adjustments: /\b(tiendas?|puntos? de venta|stores?)\b/,
+  // «Producto · Cantidad · Precio unitario · Valor total» is any stock list: a plan says so, or whose it is or what was paid.
+  layaway_opening: /\b(plan(es)?|separes?|separad[oa]s?|apartad[oa]s?|layaway|abon(os?|ad[oa]s?)|pagad[oa]s?|cuotas?|clientes?|compradora?|titular|tercero|cedula)\b/,
 };
 
 /**

@@ -1767,6 +1767,12 @@ export class ReviewStepComponent {
         case 'imports.notice.supplier_column_not_loaded':
           lines.push({ icon: 'info', text: this.copy.supplierColumn });
           break;
+        case 'imports.notice.price_total':
+          if (params?.['columns']) lines.push({ icon: 'alert-triangle', text: this.copy.priceTotal(params['columns']) });
+          break;
+        case 'imports.notice.price_tax':
+          if (params?.['columns']) lines.push({ icon: 'alert-triangle', text: this.copy.priceTax(params['columns']) });
+          break;
         case 'imports.notice.file_brings_target': {
           const target = params?.['target'];
           const module = isImportTargetKey(target) ? IMPORT_TARGET_LABELS[target] : target;
