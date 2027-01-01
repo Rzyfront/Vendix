@@ -469,6 +469,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Oe, monte el periodo del segundo semestre, con nombre que no exista',
     'Cree el periodo fiscal para poder contabilizar, del 1 al 31',
   ],
+  create_support_document: [
+    'hazme un documento soporte para Juan por 300 mil de aseo',
+    'le pagué a un señor que no factura, sácame el documento soporte',
+    'tengo una cuenta de cobro del plomero, regístrala como documento soporte',
+    'necesito el documento soporte de la compra a ese proveedor sin factura',
+    'crea un soporte de compra a no obligado a facturar por el transporte',
+    'pásame esta cuenta de cobro a documento soporte, pero déjala en borrador',
+    'quiero soportar el pago al contador que me pasó cuenta de cobro',
+    'genera el documento soporte de la cotización que aceptamos',
+  ],
   create_invoice_from_order: [
     'Tengo un pedido listo, sáqueme la factura de una vez',
     'Oe, del pedido que hice ayer genere el borrador de la factura',

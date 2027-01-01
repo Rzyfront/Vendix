@@ -86,6 +86,7 @@ src/ai-engine/tools/domains/stock-control.helper.spec.ts
 src/ai-engine/tools/domains/store-list.factory.spec.ts
 src/ai-engine/tools/domains/store-lists.tools.spec.ts
 src/ai-engine/tools/domains/workflow-definition-diff.spec.ts
+src/ai-engine/tools/domains/support-document.tool.spec.ts
 src/ai-engine/tools/domains/workflows.tools.spec.ts
 src/ai-engine/tools/domains/write-readback.spec.ts
 src/ai-engine/tools/domains/writes.tools.spec.ts
@@ -388,6 +389,8 @@ src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
 src/domains/store/invoicing/providers/fiscal-production-readiness.service.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
 src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
+src/domains/store/invoicing/support-document-scan/support-document-scan-files.util.spec.ts
+src/domains/store/invoicing/support-document-scan/support-document-scanner.service.spec.ts
 src/domains/store/invoicing/utils/cross-tenant-numbering-guard.util.spec.ts
 src/domains/store/invoicing/utils/current-fiscal-entity.util.spec.ts
 src/domains/store/invoicing/utils/establishment-address.util.spec.ts

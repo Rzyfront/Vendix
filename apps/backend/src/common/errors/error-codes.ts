@@ -8595,6 +8595,40 @@ export const ErrorCodes = {
       'The platform invoice draft scan requires a super-admin context without store',
   },
 
+  // QUI-1548 — lectura con IA del soporte de una compra (documento soporte).
+  SUPPORT_DOCUMENT_SCAN_NO_INPUT: {
+    code: 'SUPPORT_DOCUMENT_SCAN_NO_INPUT',
+    httpStatus: 400,
+    devMessage: 'No file or text provided for the support document scan',
+  },
+  SUPPORT_DOCUMENT_SCAN_TOO_MANY_FILES: {
+    code: 'SUPPORT_DOCUMENT_SCAN_TOO_MANY_FILES',
+    httpStatus: 400,
+    devMessage: 'Too many files — the support document scanner accepts up to 3',
+  },
+  SUPPORT_DOCUMENT_SCAN_UNSUPPORTED_TYPE: {
+    code: 'SUPPORT_DOCUMENT_SCAN_UNSUPPORTED_TYPE',
+    httpStatus: 400,
+    devMessage: 'Unsupported file type — only JPEG, PNG, WebP and PDF are accepted',
+  },
+  SUPPORT_DOCUMENT_SCAN_AI_FAILED: {
+    code: 'SUPPORT_DOCUMENT_SCAN_AI_FAILED',
+    httpStatus: 502,
+    devMessage: 'AI support document extraction failed',
+  },
+  SUPPORT_DOCUMENT_SCAN_NOT_READY: {
+    code: 'SUPPORT_DOCUMENT_SCAN_NOT_READY',
+    httpStatus: 409,
+    devMessage:
+      'The support document AI application is missing, inactive or has no vision model linked',
+  },
+  SUPPORT_DOCUMENT_SCAN_PLATFORM_FORBIDDEN: {
+    code: 'SUPPORT_DOCUMENT_SCAN_PLATFORM_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'The platform support document scan requires a super-admin context without store',
+  },
+
   // Monitoring
   MON_CW_001: {
     code: 'MON_CW_001',

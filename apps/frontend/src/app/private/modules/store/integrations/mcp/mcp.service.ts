@@ -97,6 +97,16 @@ export class McpService {
     );
   }
 
+  /** `password` is needed only to let it propose changes. */
+  setMode(id: number, can_propose: boolean, password?: string): Observable<McpConnection> {
+    return this.data(
+      this.http.put<{ data: McpConnection }>(`${this.url}/connections/${id}/mode`, {
+        can_propose,
+        ...(password ? { password } : {}),
+      }),
+    );
+  }
+
   disconnect(id: number): Observable<unknown> {
     return this.http.delete(`${this.url}/connections/${id}`);
   }

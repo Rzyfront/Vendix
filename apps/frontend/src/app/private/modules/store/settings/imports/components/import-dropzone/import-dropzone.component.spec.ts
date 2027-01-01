@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 
+import { ICON_REGISTRY } from '../../../../../../../shared/components/icon/icons.registry';
 import { ImportDropzoneComponent, importFormatsLine } from './import-dropzone.component';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
 
@@ -12,9 +13,11 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
     return { fixture, emitted, el: fixture.nativeElement as HTMLElement };
   };
 
+  const zone = (el: HTMLElement): HTMLElement => el.querySelector('[data-testid="zone"]')!;
+
   const capture = () => new File([new Uint8Array([137, 80, 78, 71])], 'captura.png', { type: 'image/png' });
 
-  it('la raíz es un botón con aria-describedby a la línea de formatos', () => {
+  it('«Elegir archivo» es un botón con aria-describedby a la línea de formatos', () => {
     const { el } = setup();
     const button = el.querySelector('button')!;
     expect(button.getAttribute('type')).toBe('button');
@@ -23,6 +26,35 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
     const input = el.querySelector('input[type="file"]') as HTMLInputElement;
     expect(input.multiple).toBeTrue();
     expect(button.contains(input)).toBeFalse();
+    expect(button.textContent).toContain('Elegir archivo');
+  });
+
+  it('grande al empezar: Vex, los formatos y los límites a la vista; con archivos queda una fila corta', () => {
+    const { fixture, el } = setup();
+    expect(el.querySelector('app-import-vex')).not.toBeNull();
+    expect(el.textContent).toContain('Suelta aquí tu Excel');
+    const chips = Array.from(el.querySelectorAll('li')).map((chip) => chip.textContent!.trim());
+    expect(chips).toEqual(['Excel', 'CSV', 'Texto con columnas', 'Hasta 10 archivos', 'Hasta 10.000 registros']);
+    fixture.componentRef.setInput('compact', true);
+    fixture.detectChanges();
+    expect(el.querySelector('app-import-vex')).toBeNull();
+    expect(el.querySelectorAll('li').length).toBe(0);
+    expect(el.querySelector('button')!.textContent).toContain('Agregar archivo');
+    for (const icon of ['upload-cloud', 'plus']) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
+  });
+
+  it('tocar cualquier parte de la caja abre el selector una sola vez, también desde el botón', () => {
+    const { fixture, el } = setup();
+    const opened = spyOn(el.querySelector<HTMLInputElement>('input[type="file"]')!, 'click');
+    zone(el).click();
+    expect(opened).toHaveBeenCalledTimes(1);
+    el.querySelector('button')!.click();
+    expect(opened).toHaveBeenCalledTimes(2);
+    fixture.componentRef.setInput('disabled', true);
+    fixture.detectChanges();
+    zone(el).click();
+    el.querySelector('button')!.click();
+    expect(opened).toHaveBeenCalledTimes(2);
   });
 
   it('la línea de formatos sale del alcance encendido, sin PDF ni fotos', () => {
@@ -66,18 +98,18 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
 
   it('soltar archivos los emite y muestra «Suelta para subir» al arrastrar', () => {
     const { fixture, emitted, el } = setup();
-    const button = el.querySelector('button')!;
+    const box = zone(el);
     const data = new DataTransfer();
     data.items.add(new File(['a,b'], 'a.csv', { type: 'text/csv' }));
     data.items.add(new File(['x'], 'b.pdf', { type: 'application/pdf' }));
-    button.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
+    box.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
     fixture.detectChanges();
-    expect(button.textContent).toContain('Suelta para subir');
-    expect(button.className).toContain('bg-primary/10');
-    button.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    expect(box.textContent).toContain('Suelta para subir');
+    expect(box.classList).toContain('bg-primary/10');
+    box.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
     fixture.detectChanges();
     expect(emitted[0].map((file) => file.name)).toEqual(['a.csv', 'b.pdf']);
-    expect(button.textContent).not.toContain('Suelta para subir');
+    expect(box.textContent).not.toContain('Suelta para subir');
   });
 
   it('mientras se crea la importación, soltar no emite y el navegador no abre el archivo', () => {

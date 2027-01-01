@@ -119,11 +119,12 @@ describe('invoicing.tools · contrato canónico T4', () => {
       'send_invoice_dian',
       'accept_invoice',
       'create_invoice_from_order',
+      'create_support_document',
       'promote_dian_to_production',
       'upload_dian_certificate',
     ];
 
-    it('expone los 11 tools de facturación (4 reads P0 + 1 read P1 + 6 writes)', () => {
+    it('expone los 12 tools de facturación (4 reads P0 + 1 read P1 + 7 writes)', () => {
       const { tools } = buildTools();
       expect(tools.map((tool) => tool.name)).toEqual([
         'get_invoice_status',
@@ -134,6 +135,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
         'send_invoice_dian',
         'accept_invoice',
         'create_invoice_from_order',
+        'create_support_document',
         'get_production_readiness',
         'promote_dian_to_production',
         'upload_dian_certificate',

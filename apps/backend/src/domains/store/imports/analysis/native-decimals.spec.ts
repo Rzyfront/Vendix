@@ -4,7 +4,7 @@ import { XlsxWorkerExtractor } from '../extract/tabular/xlsx.extractor';
 import { collect } from '../extract/tabular/tabular.fixtures-spec';
 import type { NormalizedColumn, NormalizedRow } from '../normalize/normalize.types';
 import { TableNormalizer } from '../normalize/table-normalizer';
-import { compileLayout, fieldReadings, layoutRow, rowData, writtenTexts } from '../staging/staging-layout';
+import { compileLayout, fieldReadings, isFileNumber, layoutRow, rowData, writtenTexts } from '../staging/staging-layout';
 import { stagedRow } from './staged-cells';
 
 /**
@@ -114,6 +114,18 @@ describe('cifras con decimales de Excel', () => {
     }));
     expect(Number(dataOf(table, 10).cost)).toBe(1010);
     expect(Number(dataOf(table, LATE).cost)).toBe(1234.57);
+  });
+
+  it('1500 con formato de miles se ve «1,500» y queda guardado como número, también junto a «7,5» escrito', async () => {
+    const list = rows.slice(0, 20).map((r) => [...r]);
+    list[3][2] = 1500;
+    list[4][2] = '7,5';
+    const table = await read(book(list, (sheet) => (sheet['C5'].z = '#,##0')));
+    const ref = columnOf(table, 'Cantidad').index;
+    const raw = stagedRow(table.rows[3], table.columns);
+    expect([raw.cells[ref], raw.file?.[ref]]).toEqual(['1500', '1,500']);
+    const isNumber = (edits?: Record<string, string>) => isFileNumber({ ...raw, edits }, String(ref), compileLayout([]));
+    expect([isNumber(), isNumber({ [ref]: '1,500' })]).toEqual([true, false]);
   });
 
   it('columna mezclada: lo escrito «5.000» se pregunta, y ninguna respuesta cambia los números de Excel', async () => {

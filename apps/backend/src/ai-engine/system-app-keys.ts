@@ -34,6 +34,7 @@ export const SYSTEM_AI_APP_KEYS: ReadonlySet<string> = new Set([
   'invoice_ocr_ingredient',
   'invoice_ocr_revalidate',
   'invoice_draft_ocr',
+  'support_document_ocr',
   'payment_receipt_ocr',
   // QUI-1197 F4 — IA opcional en la validación de pagos.
   'payment_receipt_vision',

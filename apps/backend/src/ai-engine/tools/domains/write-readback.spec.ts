@@ -541,6 +541,31 @@ const CASES: Case[] = [
     saved: { ...INVOICE, total_amount: 777 },
     truth: '777',
   },
+  {
+    name: 'create_support_document',
+    args: {
+      supplier_id: 3,
+      issue_date: new Date().toISOString().slice(0, 10),
+      items: [{ description: 'Aseo', quantity: 1, unit_price: 1 }],
+    },
+    build: (read) =>
+      createInvoicingTools({
+        invoicingService: {
+          findOne: read,
+          createIdempotently: jest.fn().mockResolvedValue({ invoice: { ...INVOICE, total_amount: 1 } }),
+        },
+        supportDocuments: {
+          supplierReadiness: jest.fn().mockResolvedValue({
+            ready: true,
+            missing: [],
+            supplier: { name: 'Juana', tax_id: null, verification_digit: null },
+          }),
+        },
+      } as any),
+    before: [],
+    saved: { ...INVOICE, total_amount: 777 },
+    truth: '777',
+  },
   ...CATALOG_CASES,
   ...STOCK_CASES,
   ...CRM_CASES,

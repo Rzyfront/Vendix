@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import { getQueueToken } from '@nestjs/bullmq';
 import { Global, Module } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
+import AdmZip = require('adm-zip');
 import * as XLSX from 'xlsx';
 import { ClassifierClientService } from '../../../../ai-engine/classifier/classifier-client.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -324,7 +325,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
           s3_key,
           sha256,
           file_name,
-          mime: file_name.endsWith('.csv') ? 'text/csv' : XLSX_MIME,
+          mime: file_name.endsWith('.csv') ? 'text/csv' : file_name.endsWith('.zip') ? 'application/zip' : XLSX_MIME,
           size_bytes: body.length,
           storage_status: 'stored',
         },
@@ -1385,6 +1386,45 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
       expect(first).toMatchObject({ status: 'ready', can_confirm: true });
       expect(second).toMatchObject({ status: 'ready', can_confirm: false, split: { part: 2, blocked_by_part: 1 } });
     }, 400_000);
+  });
+
+  it('QUI-1469 · el libro real de un negocio: 10 tablas reconocidas sin preguntar qué datos tienen, y el título de cada tabla cuenta', async () => {
+    const run = await analyzed(a, { 'negocio-completo.xlsx': fs.readFileSync(path.resolve(__dirname, '../classify/cascade/testing/negocio-completo.xlsx')) });
+    expect((await tablesOf(run)).map((t) => [t.locator, t.target_key ?? t.deferred_kind ?? t.unsupported_kind])).toEqual([
+      ['Productos', 'products'],
+      ['Hoja2', 'customers'],
+      ['Proveedores', 'suppliers'],
+      ['Ventas 2026', 'historical_sales'],
+      ['Gastos', 'expenses'],
+      ['Asientos', 'journal_entries'],
+      ['PUC', 'chart_of_accounts'],
+      ['Cartera', 'receivables_opening'],
+      ['tabla 1 de Todo junto', 'products'],
+      ['tabla 2 de Todo junto', 'customers'],
+    ]);
+    const asked = await db().import_decisions.findMany({ where: { run_id: run.id, status: 'open', kind: { in: ['target', 'format'] } } });
+    expect(asked).toEqual([]);
+  });
+
+  describe('QUI-1469 · el nombre del archivo frena la regla de Clientes, no decide', () => {
+    // ZIP opens in a later phase.
+    useImportScope({ formats: ['csv', 'zip'] }, []);
+    const people = csv([['Nombre', 'Cédula', 'Celular'], ['Ana Prueba', '1090000900', '3005550090'], ['Luis Prueba', '52123456', '3005550091']]);
+    const zipOf = (name: string) => {
+      const zip = new AdmZip();
+      zip.addFile(name, people);
+      return zip.toBuffer();
+    };
+
+    it.each<[string, string, Buffer, boolean]>([
+      ['un CSV con el nombre del negocio', 'ferreteria-el-tornillo.csv', people, true],
+      ['un CSV de empleados', 'empleados.csv', people, false],
+      ['el mismo CSV del negocio dentro de un ZIP', 'datos.zip', zipOf('ferreteria-el-tornillo.csv'), true],
+      ['un CSV de empleados dentro de un ZIP', 'datos.zip', zipOf('empleados.csv'), false],
+    ])('%s', async (_what, name, body, customers) => {
+      const run = await analyzed(a, { [name]: body });
+      expect((await tablesOf(run)).map((t) => t.target_key)).toEqual([customers ? 'customers' : null]);
+    });
   });
 
   it('B1 · un archivo solo con Ventas se confirma con «Guardar archivo»; la otra tienda no lo ve', async () => {

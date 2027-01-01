@@ -37,6 +37,7 @@ import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/impor
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
+import { quantityDecimals, withQuantityDecimals } from '../staging/quantity-decimals';
 import { readColumnMap } from '../staging/staging-layout';
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
@@ -785,6 +786,15 @@ export class ImportSplitService implements ImportSplitStage {
         })) as Array<Record<string, unknown> & { id: bigint; source_id: number }>;
         const mirrorOf = new Map<string, bigint>();
         for (const t of full) {
+          // Both parts read their quantities as the whole column told (u5-55).
+          const decimals = await quantityDecimals(tx, t as unknown as Parameters<typeof quantityDecimals>[1]);
+          if (decimals) {
+            t.decided_by = withQuantityDecimals(t.decided_by, decimals);
+            await tx.import_tables.updateMany({
+              where: { id: t.id, run_id: run.id, store_id: storeId },
+              data: { decided_by: t.decided_by as Prisma.InputJsonValue },
+            });
+          }
           const mirror = (await tx.import_tables.create({
             data: {
               run_id: sibling.id,

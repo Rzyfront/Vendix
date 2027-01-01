@@ -15,7 +15,6 @@ import type {
  */
 
 export const IMPORT_COMMON_COPY = {
-  moduleTitle: 'Importación inteligente',
   tabNew: 'Nueva importación',
   tabNewShort: 'Nueva',
   tabHistory: 'Historial',
@@ -25,6 +24,9 @@ export const IMPORT_COMMON_COPY = {
   pageTitleHistory: 'Historial de importaciones - Vendix',
   steps: ['Subir', 'Revisar', 'Cargar', 'Listo'] as const,
   stepsAriaLabel: 'Pasos de la importación',
+  stepOf: (n: number, total: number): string => `Paso ${n} de ${total}`,
+  stepDone: '(hecho)',
+  stepPending: 'Con pendientes',
   discard: 'Descartar importación',
   discardConfirmTitle: '¿Descartar esta importación?',
   discardConfirmMessage: 'Se borran el borrador y sus archivos. La IA usada no se devuelve.',
@@ -134,9 +136,24 @@ export const IMPORT_UPLOAD_COPY = {
   title: 'Trae tus datos',
   contextHint: (module: string): string => `Desde: ${module}`,
   removeContextHint: (module: string): string => `Quitar la pista Desde: ${module}`,
-  dropDesktop: 'Arrastra tus archivos, pégalos o elige desde tu equipo',
-  dropMobile: 'Toca para elegir archivos',
+  dropDesktop: 'Suelta aquí tu Excel',
+  dropMobile: 'Elige tu Excel',
+  dropLead: 'Yo organizo las columnas y tú confirmas antes de guardar',
+  dropMore: 'Suelta o pega aquí otro archivo',
   dropOver: 'Suelta para subir',
+  pick: 'Elegir archivo',
+  pickMore: 'Agregar archivo',
+  filesTitle: (n: number): string => (n === 1 ? 'Tu archivo' : 'Tus archivos'),
+  bringTitle: '¿Qué puedes traer?',
+  /** What each module takes from the file, in the words of the person; shown only while it loads. */
+  bring: [
+    { target: 'products', text: 'Precio, costo, categoría y cantidad' },
+    { target: 'customers', text: 'Nombre, documento y contacto' },
+    { target: 'suppliers', text: 'NIT, nombre y contacto' },
+  ] as const,
+  noFileTitle: '¿No tienes un archivo?',
+  noFileBody: 'Baja la plantilla y llénala en Excel.',
+  maxRecords: (n: string): string => `hasta ${n} registros`,
   maxFiles: (n: number): string => `hasta ${n} archivos`,
   /** Each example shows only while the importer reads its format (`IMPORT_ENABLED_SCOPE`). */
   examples: [

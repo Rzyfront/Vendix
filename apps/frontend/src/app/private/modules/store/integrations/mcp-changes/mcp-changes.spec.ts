@@ -81,6 +81,16 @@ describe('Cambios propuestos por una IA', () => {
     expect(button('approve')).toBeNull();
   });
 
+  it('un texto largo va completo en su recuadro, con sus párrafos', async () => {
+    const long = `• Texto: ${'Términos de la tienda. '.repeat(60)}\nFin del texto`;
+    api.get.and.returnValue(of({ ...CHANGE, lines: ['• Título: Términos', long] }));
+    const { el } = await detail();
+    const boxes = el.querySelectorAll('[data-testid="mcp-change-long"]');
+    expect(boxes.length).toBe(1);
+    expect(boxes[0].textContent).toBe(long);
+    expect(el.textContent).toContain('• Título: Términos');
+  });
+
   it('descartar no aprueba', async () => {
     api.answer.and.returnValue(of({ ...CHANGE, status: 'cancelled' }));
     const { fixture, el, button } = await detail();

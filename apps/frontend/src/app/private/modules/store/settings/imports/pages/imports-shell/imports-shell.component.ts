@@ -3,13 +3,12 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterOutlet, type UrlTree } from '@angular/router';
 import { filter, map } from 'rxjs';
 
-import {
-  StickyHeaderComponent,
-  type StickyHeaderTab,
-} from '../../../../../../../shared/components/sticky-header/sticky-header.component';
+import type { StickyHeaderTab } from '../../../../../../../shared/components/sticky-header/sticky-header.component';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { IMPORT_PERMISSIONS } from '../../../../../../../shared/constants/imports-contract';
 import { importStatusBadge } from '../../components/import-status-badge/import-status-badge';
+import { ImportsHeaderComponent } from '../../components/imports-header/imports-header.component';
 import { IMPORT_COMMON_COPY } from '../../constants/copy/common';
 import {
   IMPORTS_BASE_ROUTE,
@@ -18,7 +17,7 @@ import {
   type ImportReturnTarget,
   parseImportReturn,
 } from '../../constants/import-return';
-import { IMPORT_CLOSING_STATUSES } from '../../state/import-run-screen';
+import { IMPORT_CLOSING_STATUSES, type ImportScreenInfo, importScreenFor } from '../../state/import-run-screen';
 import { ImportRunStore } from '../../state/import-run.store';
 
 /** Where the person is inside the importer. */
@@ -61,48 +60,48 @@ export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree
 /**
  * Shell of «Importación inteligente» (ODD §14.2; replaces the F0
  * `app-module-tabs-shell`, which fixed title, icon and back arrow from the
- * route and marked the first tab when none matched). Header with the status
- * badge, the active tab by state and the back arrow to the `return` list,
- * split into route + query params; without a valid return, the history.
+ * route and marked the first tab when none matched). One compact header with
+ * the steps, the status badge, the active tab by state and the back arrow to
+ * the `return` list, split into route + query params; without a valid return,
+ * the history.
  * Provides the import state, so it survives `new` → `:public_id`.
  */
 @Component({
   selector: 'app-imports-shell',
   standalone: true,
-  imports: [RouterOutlet, StickyHeaderComponent],
+  imports: [RouterOutlet, ImportsHeaderComponent],
   providers: [ImportRunStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block w-full' },
   template: `
-    <section class="flex min-h-full w-full flex-col gap-4">
-      <app-sticky-header
-        [title]="copy.moduleTitle"
-        icon="upload-cloud"
-        variant="glass"
-        [showBackButton]="true"
-        [backRoute]="back().route"
-        [backQueryParams]="back().queryParams"
-        [backExplicit]="backExplicit()"
+    <section class="flex min-h-full w-full flex-col">
+      <app-imports-header
+        class="md:-mx-4"
+        [screen]="screen()"
+        [badge]="badge()"
         [tabs]="tabs()"
         [activeTab]="activeTab()"
-        [tabsAriaLabel]="copy.tabsAriaLabel"
-        [badgeText]="badge()?.label ?? ''"
-        [badgeVariant]="badge()?.variant ?? null"
-        [badgeIcon]="badge()?.icon ?? ''"
-        [badgeOnMobile]="true"
+        (back)="goBack()"
       />
-      <div class="w-full px-1 pb-4 md:px-0">
+      <div class="flex w-full flex-1 flex-col px-2 pt-3 md:px-0 md:pt-5">
         <router-outlet />
       </div>
     </section>
+  `,
+  // The header is lower than the standard one with tabs: what sticks under it (Historial) follows.
+  styles: `
+    :host {
+      --sticky-header-tabs-offset: 3.5rem;
+      --sticky-header-tabs-search-offset: calc(3.5rem + var(--ui-stats-h, 99px));
+    }
   `,
 })
 export class ImportsShellComponent {
   private readonly router = inject(Router);
   private readonly auth = inject(AuthFacade);
+  private readonly panelHistory = inject(PanelHistoryService);
   readonly store = inject(ImportRunStore);
 
-  readonly copy = IMPORT_COMMON_COPY;
   /**
    * Reads the history and cannot import (`store:imports:read` or
    * `store:bulk_uploads:read` without `store:imports:use`): no «Nueva
@@ -150,6 +149,13 @@ export class ImportsShellComponent {
     return view ? importStatusBadge(view) : null;
   });
 
+  /** Where the person is: «Subir» before the import exists; no steps in the history nor while it loads. */
+  readonly screen = computed<ImportScreenInfo | null>(() => {
+    if (this.section() === 'new') return importScreenFor({ status: 'uploaded', needs_input_reason: null });
+    const view = this.view();
+    return view ? importScreenFor(view) : null;
+  });
+
   /**
    * `return` of the URL, else the one this visit kept; invalid → history.
    * On «Historial» itself the fallback is the settings page, so the arrow
@@ -172,6 +178,11 @@ export class ImportsShellComponent {
    * (the steps `new` → `:public_id` are different screens of the path).
    */
   readonly backExplicit = computed(() => this.returnTarget() !== null);
+
+  goBack(): void {
+    const { route, queryParams } = this.back();
+    this.panelHistory.back(route, { queryParams, explicit: this.backExplicit() });
+  }
 
   constructor() {
     effect(() => {

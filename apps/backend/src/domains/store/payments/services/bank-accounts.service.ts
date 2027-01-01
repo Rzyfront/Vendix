@@ -124,7 +124,9 @@ export class BankAccountsService {
    *   de la decisión). Si ya existe en la organización pero no está asignada
    *   a esta tienda → `BANK_ACCOUNT_NOT_ASSIGNED_TO_STORE` (no se duplica).
    * - Una cuenta `closed` que se vuelve a dar de alta se REACTIVA (si quien
-   *   da de alta puede modificarla), para no quemar el número.
+   *   da de alta puede modificarla), para no quemar el número, y queda con los
+   *   datos del alta: con los de antes se cobraría a la llave vieja (QUI-1550).
+   *   Lo que el alta no trae se conserva.
    */
   async create(dto: CreateBankAccountDto): Promise<BankAccountOptionDto> {
     const storeId = this.getContextStoreId();
@@ -167,6 +169,16 @@ export class BankAccountsService {
           where: { id: existing.id },
           data: {
             status: 'active',
+            name: dto.name,
+            bank_name: dto.bank_name,
+            // El código es del banco: si cambia el banco, el de antes no sirve.
+            ...((dto.bank_code !== undefined ||
+              dto.bank_name !== existing.bank_name) && {
+              bank_code: dto.bank_code ?? null,
+            }),
+            ...(dto.bre_b_key !== undefined && {
+              bre_b_key: dto.bre_b_key?.trim() || null,
+            }),
             // El alta puede traer imagen nueva; si no la trae, se conserva la
             // que la cuenta ya tenía antes de cerrarse.
             ...(dto.image_s3_key !== undefined && {

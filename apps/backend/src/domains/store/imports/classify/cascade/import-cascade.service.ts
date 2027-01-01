@@ -15,6 +15,7 @@ import { importMovementEnabled } from '../../contracts/import-decisions';
 import { IMPORT_CLASSIFIER_PROFILE } from '../../ai/import-ai.constants';
 import { ImportClassifierQuotaService } from '../../ai/import-classifier-quota.service';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
+import { isUnitColumn } from '../../normalize/unit-columns';
 import { MappingCacheService, type MappingCacheHit } from '../mapping-cache.service';
 import { buildClassifierPayload, classifierPayloadSha256, serializeClassifierPayload } from '../payload-builder';
 import type {
@@ -44,6 +45,7 @@ import {
   RULE_MIN_COVERAGE,
   RULE_SYNONYM_CONFIDENCE,
   VENDIX_TEMPLATE_SYSTEM,
+  columnCells,
   defaultMovement,
   forcedTargetRule,
   isProductTarget,
@@ -334,7 +336,7 @@ export class ImportCascadeService {
       if (w.rule.undecided) continue;
       // A settled table still looks: a confirmed choice beats R's synonym guesses.
       const guessed = [...w.state.values()].some((c) => c.decided_by === 'rule' && c.confidence !== null && c.confidence < 1);
-      if (this.isSettled(w) && !guessed) continue;
+      if (this.isSettled(w) && !guessed && !w.rule.deduced) continue;
       await this.applyCache(w, input, specs);
     }
 
@@ -550,6 +552,12 @@ export class ImportCascadeService {
       for (const index of w.supplierColumns) {
         w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
       }
+      // The unit of each row goes with its quantity (u5-55): it is no field, and nobody is asked for one.
+      for (const column of w.columns) {
+        if (!w.state.has(column.index) && !w.rule.columns.has(column.index) && isUnitColumn(column.header, columnCells(column.index, w.rows))) {
+          w.state.set(column.index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
+        }
+      }
     }
   }
 
@@ -575,13 +583,23 @@ export class ImportCascadeService {
     });
     if (!hit) return;
     // R decided another target: R wins, the remembered mapping does not apply.
-    if (w.target && w.target !== hit.target_key) return;
+    // Unless R only deduced it because nothing said otherwise (QUI-1469): the
+    // person already did, for these same headers.
+    const overrules = !!w.target && w.target !== hit.target_key;
+    if (overrules && !w.rule.deduced) return;
     const spec = specs.find((s) => s.key === hit.target_key);
     // Remembered while its target was on: today it does not load (§5.6).
     if (!spec || this.deferredKinds[spec.key]) return;
     // Deciding the target needs the same coverage R asks for: one or two
     // generic remembered headers («Nombre») never pick the module alone.
-    if (!w.target && hit.columns.size < Math.max(1, w.dataColumns.length) * RULE_MIN_COVERAGE) return;
+    if ((!w.target || overrules) && hit.columns.size < Math.max(1, w.dataColumns.length) * RULE_MIN_COVERAGE) return;
+    if (overrules) {
+      // Nothing R mapped was for this module.
+      for (const [index, column] of w.state) if (!column.fixed) w.state.delete(index);
+      w.movement = null;
+      w.movementBy = null;
+      w.target = null;
+    }
     if (!w.target) this.setTarget(w, hit.target_key, 'cache', 1, specs);
     // The remembered movement beats R's default (never a profile's own).
     const remembered = hit.movement && spec.movements.includes(hit.movement) ? hit.movement : null;

@@ -105,6 +105,21 @@ export class PayrollRulesService {
   }
 
   /**
+   * Floor that `getRulesForYear` applies to the minimum wage and the transport
+   * subsidy: a lower figure can be saved but is never used. 0 = no legal figure.
+   */
+  async getLegalMinimums(
+    year: number,
+  ): Promise<Pick<PayrollRules, 'minimum_wage' | 'transport_subsidy'>> {
+    const { minimum_wage, transport_subsidy } = resolveSettlementLegalValues(
+      year,
+      { minimum_wage: 0, transport_subsidy: 0 },
+      await this.getPublishedLegalValues(year),
+    );
+    return { minimum_wage, transport_subsidy };
+  }
+
+  /**
    * UVT (COP) of a fiscal year for the payroll entity: its own override, the
    * organization's, the official one, or the previous year's (QUI-1207).
    * Returns null only when there is no value at all.

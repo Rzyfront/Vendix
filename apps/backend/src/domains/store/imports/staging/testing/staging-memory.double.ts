@@ -255,6 +255,7 @@ export function memoryPrisma(db: MemoryDb): any {
         throw error;
       }
     },
+    withoutScope: () => prisma,
     import_runs: delegate(db, 'import_runs'),
     import_sources: delegate(db, 'import_sources'),
     import_tables: delegate(db, 'import_tables'),

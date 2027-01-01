@@ -27,6 +27,9 @@ import { DianHabilitationScannerService } from './dian-config/dian-habilitation-
 import { FiscalScanHandlersRegistrar } from './fiscal-scan-handlers.registrar';
 import { InvoiceDraftScannerService } from './invoice-draft-scan/invoice-draft-scanner.service';
 import { InvoiceDraftScanController } from './invoice-draft-scan/invoice-draft-scan.controller';
+import { SupportDocumentScannerService } from './support-document-scan/support-document-scanner.service';
+import { SupportDocumentScanController } from './support-document-scan/support-document-scan.controller';
+import { PlatformOrgService } from '../../../common/services/platform-org.service';
 import { SettingsModule } from '../settings/settings.module';
 import { InvoiceNumberGenerator } from './utils/invoice-number-generator';
 import { InvoiceCalculatorService } from './services/invoice-calculator.service';
@@ -130,6 +133,8 @@ import { StoreDocumentReceptionConnectionsController } from '../../received-docu
     // `store/invoicing/scan-draft/async` ANTES de `InvoicingController`, que
     // monta `@Post(':id/...')` sobre el mismo prefijo.
     InvoiceDraftScanController,
+    // QUI-1548: `store/invoicing/scan-support-document/async`, mismo motivo.
+    SupportDocumentScanController,
     // `store/orders/bulk/invoice`: prefijo propio, sin choque con `InvoicingController`.
     OrdersBulkInvoicingController,
     InvoicingController,
@@ -158,6 +163,10 @@ import { StoreDocumentReceptionConnectionsController } from '../../received-docu
     ResolutionScannerService,
     DianHabilitationScannerService,
     InvoiceDraftScannerService,
+    // QUI-1548: lee la cuenta de cobro o cotización; en la plataforma usa el
+    // plan de cuentas de Vendix (`PlatformOrgService`, sin estado de tienda).
+    SupportDocumentScannerService,
+    PlatformOrgService,
     FiscalScanHandlersRegistrar,
     InvoiceNumberGenerator,
     // Motor aritmético único del documento, puerta de identidad fiscal del
@@ -225,6 +234,8 @@ import { StoreDocumentReceptionConnectionsController } from '../../received-docu
     // (`superadmin/subscriptions/fiscal/sales-invoices/scan-draft/async`) llama
     // `assertReady()` antes de encolar el mismo kind `invoice_draft`.
     InvoiceDraftScannerService,
+    // QUI-1548: lo mismo para el documento soporte de la plataforma.
+    SupportDocumentScannerService,
     // `/api/v1/invoices` (Vendix Factura API) emits a just-created invoice with
     // the same validate + send steps as the panel's «emitir de una vez».
     ManualInvoiceEmissionService,
@@ -242,6 +253,8 @@ export class InvoicingModule implements OnModuleInit {
     private readonly s3Service: S3Service,
     // FV0 · TV0.5: plan lock in the N3 previews (@Global SubscriptionsModule).
     @Optional() private readonly planEmissionGate?: PlanEmissionGateService,
+    // QUI-1548: crear documentos soporte en borrador desde Vex.
+    @Optional() private readonly supportDocuments?: SupportDocumentsService,
   ) {}
 
   /**
@@ -263,6 +276,7 @@ export class InvoicingModule implements OnModuleInit {
         certificateAdapter: this.certificateAdapter,
         s3Service: this.s3Service,
         planEmissionGate: this.planEmissionGate,
+        supportDocuments: this.supportDocuments,
       }),
     );
   }

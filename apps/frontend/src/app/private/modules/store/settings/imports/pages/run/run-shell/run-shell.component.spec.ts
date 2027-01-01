@@ -63,14 +63,9 @@ const EXPECTED: Record<string, { step: number | null; pending: boolean; selector
   expired: { step: null, pending: false, selector: 'app-empty-state', badge: 'Vencida', primary: 'Subir de nuevo' },
 };
 
-/** `app-button` sólidos visibles (sin `variant` = `primary`, el valor por defecto). */
+/** Botones sólidos, por cómo se pintan: también los que reciben su `variant` por enlace. */
 const solidButtons = (scope: ParentNode): HTMLButtonElement[] =>
-  Array.from(scope.querySelectorAll('app-button'))
-    .filter((host) => {
-      const variant = host.getAttribute('variant');
-      return variant === null || ['primary', 'danger', 'ai'].includes(variant);
-    })
-    .map((host) => host.querySelector('button') as HTMLButtonElement);
+  Array.from(scope.querySelectorAll<HTMLButtonElement>('button.vx-btn--solid'));
 
 const positionOf = (node: ImportRunNode): { status: ImportRunStatus; needs_input_reason: NeedsInputReason | null } =>
   node.startsWith('needs_input:')
@@ -136,8 +131,8 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
       const view = importRunViewFixture({ ...position, public_id: `imp_${++n}`, failure_code: position.status === 'failed' ? 'file_unreadable' : null });
       await open(view);
       expect(shell().querySelector(expected.selector)).withContext(node).not.toBeNull();
-      expect(!!shell().querySelector('app-steps-line')).withContext(node).toBe(expected.step !== null);
-      expect(root().querySelector('app-sticky-header')!.textContent).withContext(node).toContain(expected.badge);
+      expect(!!root().querySelector('app-imports-header [data-step]')).withContext(node).toBe(expected.step !== null);
+      expect(root().querySelector('app-imports-header')!.textContent).withContext(node).toContain(expected.badge);
       const solids = solidButtons(shell());
       expect(solids.length).withContext(`sólidos en ${node}`).toBeLessThanOrEqual(1);
       for (const button of solids) expect(button.disabled).withContext(node).toBeFalse();
@@ -179,7 +174,7 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
       expect(empty.textContent).toContain(IMPORT_FAILURE_COPY[code].text);
       const action = IMPORT_FAILURE_COPY[code].action === 'history' ? 'Ver historial' : 'Subir de nuevo';
       expect(buttonByText(action, empty)).withContext(code).toBeDefined();
-      expect(shell().querySelector('app-steps-line')).toBeNull();
+      expect(root().querySelector('[data-step]')).toBeNull();
       expect(shell().querySelector('h1')!.classList).toContain('sr-only');
     });
   }

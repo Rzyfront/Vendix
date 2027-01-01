@@ -30,7 +30,7 @@ const PERSONAL_KEY = new RegExp(
     'emergency|emergencia|next_of_kin',
     'health|salud|medicine|medicina|dependents|(^|_)(eps|arl|afp|disability|incapacidad|diagnosis|diagnostico|allerg\\w*|alergia\\w*|blood\\w*)($|_)',
     'salary|salario|sueldo|wage|net_pay|neto_a_pagar|devengad|earnings|(^|_)ibc($|_)',
-    'account_number|account_holder|numero_cuenta|titular_cuenta|bank_account|cuenta_bancaria|payment_instructions|instrucciones_pago',
+    '(^|_)bre_?b(_?key)?($|_)|account_number|account_holder|numero_cuenta|titular_cuenta|bank_account|cuenta_bancaria|payment_instructions|instrucciones_pago',
     '(^|_)(plate|placa|license_number|licencia)($|_)',
     'signature|firma($|_)',
   ].join('|'),
@@ -39,9 +39,9 @@ const PERSONAL_KEY = new RegExp(
 /** La suscripción de Vendix no sale por aquí: se ve en «Mi suscripción». */
 const LEFT_OUT_KEY = 'subscription_state';
 
-/** Parecen personales por el nombre y no lo son: `by_age` es la cartera por edades. */
+/** Parecen personales por el nombre y no lo son: `by_age` es la cartera por edades y el salario mínimo es de ley. */
 const NOT_PERSONAL_KEY =
-  /^(has|is|tiene|requires|show|include)_|_(count|enabled|required|total_count|sales|orders|ventas|ordenes)$|^(average|avg)_age$|^(open_)?by_age$|^age_range$|^(ip_)?address_id$|email_verified|document_type/;
+  /^(has|is|tiene|requires|show|include)_|_(count|enabled|required|total_count|sales|orders|ventas|ordenes)$|^(average|avg)_age$|^(open_)?by_age$|^age_range$|^(ip_)?address_id$|email_verified|document_type|^minimum_wage$|^health_(employee|employer)_rate$/;
 
 /**
  * «Documento» es la cédula en una persona y la factura en una cuenta. Solo se
