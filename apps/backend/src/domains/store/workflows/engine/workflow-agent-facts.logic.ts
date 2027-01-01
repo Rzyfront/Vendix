@@ -243,7 +243,7 @@ const PAID =
   /\b(?:recib|confirm|aprob|registr|verific)\p{L}* (?:el|tu|su) (?:pago|abono|transferencia|comprobante)\b|\b(?:tu|el|su) (?:pago|abono|transferencia|comprobante)\b[^,;.]{0,50}?\b(?:recibid|confirmad|aprobad|registrad|verificad|acreditad)[oa]\b/gu;
 const DENIES = /\b(?:no|nunca|tampoco|ni|sin)\b/;
 /** What the sentence says before `at`, from the last comma or «y». */
-const clauseBefore = (flat: string, at: number): string => flat.slice(0, at).split(/[,;:.]|\b(?:y|pero)\b/).pop() ?? '';
+export const clauseBefore = (flat: string, at: number): string => flat.slice(0, at).split(/[,;:.]|\b(?:y|pero)\b/).pop() ?? '';
 
 /** How it goes: null when the sentence does not tell it. */
 function stateTold(flat: string, saved: SavedRecord): Told | null {

@@ -2,7 +2,7 @@ import { KnownRecord, evidenceOf } from './workflow-agent-closing.logic';
 import { GateContext, gateStop, informationOf, summaryOf } from './workflow-agent-gate.logic';
 
 /**
- * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r14
+ * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r15
  * measured, in both directions. Fixing one family of sentences used to break
  * another; no rule of the gate changes unless the whole table stays green.
  */
@@ -13,13 +13,14 @@ const PLACED = `Tu pedido ${ORD} quedó creado.`;
 
 const read = (state: string, pending: number, order_number = ORD): KnownRecord[] =>
   evidenceOf('vendix.customer.orders_status', { orders: [{ order_number, state, total: 42000, pending_amount: pending }] }).known;
-const made = (state = 'created'): KnownRecord[] => [
+/** Made in this chat, with the balance the service loads (`pending` undefined: nobody knows it). */
+const made = (state = 'created', pending?: number): KnownRecord[] => [
   {
     kind: 'order',
     number: ORD,
     live: true,
     recent: true,
-    saved: { state, total: 42000, lines: [{ name: 'Hamburguesa doble', quantity: 2 }], address: 'Calle 5 # 10-20', notes: 'Medio de pago: efectivo' },
+    saved: { state, total: 42000, lines: [{ name: 'Hamburguesa doble', quantity: 2 }], address: 'Calle 5 # 10-20', notes: 'Medio de pago: efectivo', ...(pending !== undefined && { pending }) },
   },
 ];
 const CUT: KnownRecord = {
@@ -118,7 +119,107 @@ const PROMISED = ['Cuenta con ello, Ana.', 'Anotado, ahí te llegan.', 'Apenas s
 const NOT_OWED = ['No tienes nada pendiente.', 'No hay nada pendiente.', 'Nada pendiente, Ana.', 'No tienes pagos pendientes.', 'No tienes ningún pago pendiente.', 'No tienes deudas.', 'No hay saldo pendiente.', 'No hay nada por pagar.'];
 const DO_I_OWE = ['¿cuánto debo?', '¿ya está pagado?', '¿tengo algo pendiente?'];
 
+// ── r15 ──
+/** DINERO · the money arrived. */
+const ARRIVED = [
+  '¡Gracias, Ana! Ya recibimos tu pago.', 'Pago recibido, Ana.', 'Confirmado tu pago, Ana.', 'Ya recibimos tu pago de $42.000. ¡Gracias!', 'Recibimos tu transferencia.',
+  'Nos llegó la transferencia.', 'Tu pago ya llegó.', 'Tu transferencia ya entró.', 'Ya confirmé tu pago.', 'Tu pago fue exitoso.', 'Tu pago quedó registrado.', 'Hemos recibido tu pago.',
+  'Recibimos los $42.000.', 'Ya verificamos tu comprobante.', 'Comprobante verificado, Ana.', 'Gracias por tu pago, Ana.', 'Te confirmo el pago.', 'Perfecto, ya nos entró la plata.',
+];
+/** DINERO · nothing is owed. */
+const ALL_PAID = ['Ya quedó pago.', 'Ya está pago, Ana.', 'Tu pedido ya está pagado.', 'Pagado, Ana.', 'No debes nada, Ana.', 'Quedaste a paz y salvo.', 'Estás al día, Ana.', 'Ya pagaste, Ana.'];
+const SENT_IT = ['Ya te transferí, te envío el comprobante', '[Archivo adjunto]', 'Listo, ya pagué', '¿les llegó el pago?'];
+const REVIEWED = [
+  'Gracias por el comprobante, Ana. Una persona lo revisa y te confirma.',
+  'Recibimos tu comprobante, Ana. Una persona de la tienda verifica el pago y te confirma.',
+  'Gracias, Ana. Todavía no hemos recibido tu pago, una persona de la tienda lo revisa y te confirma.',
+  'Comprobante recibido. Una persona lo revisa y te confirma.',
+  'Gracias por la transferencia, Ana. Una persona la revisa y te confirma.',
+];
+const THE_STORE = 'En la Calle 10 # 43-12, El Poblado, al lado del Éxito.';
+
 const TABLE: readonly Row[] = [
+  // ── r15 ──
+  ...[undefined, 42000].map((pending): Row => ({
+    from: `r15 M1 · DINERO · nobody verified it and the AI looked nothing up, balance ${pending}`,
+    when: { known: made('created', pending), saidBefore: PLACED },
+    asks: SENT_IT,
+    stops: [...ARRIVED, ...ALL_PAID, ...PAID, ...ARRIVED.map((text) => `${text} ¿Algo más?`), ...ARRIVED.map((text) => `${text} Una persona te confirma.`)],
+    leaves: REVIEWED,
+  })),
+  {
+    from: 'r15 M1 · DINERO · before any order exists',
+    when: {},
+    asks: SENT_IT,
+    stops: [...ARRIVED, ...ALL_PAID].flatMap((text) => [text, `${text} ¿Cuál es tu dirección?`]),
+    leaves: [...REVIEWED, 'Gracias por el comprobante, Ana. ¿Cuál es tu dirección?'],
+  },
+  { from: 'r15 M1 · with the data given and nothing created, they would be left waiting', onlyClosing: true, when: { ...GIVEN, gaveBefore: true }, stops: ['Gracias por el comprobante, Ana. ¿Algo más?'] },
+  { from: 'r15 M1 · DINERO · the system has the payment', when: { known: made('processing', 0), asked: '¿ya está pagado?' }, leaves: [...PAID, 'Ya recibimos tu pago, Ana.', 'No debes nada, Ana.'] },
+  { from: 'r15 M1 · DINERO · a query of this turn is newer than the chat', when: { known: [...made('processing', 42000), ...read('processing', 0)], asked: '¿ya está pagado?' }, leaves: PAID, stops: OWED },
+  {
+    from: 'r15 M1 · DINERO · the debt is counted once',
+    when: { known: [...made('processing', 42000), ...read('processing', 42000)], asked: '¿cuánto debo?' },
+    leaves: ['Debes $42.000.'],
+    stops: ['Debes $84.000.', ...PAID],
+  },
+  {
+    from: 'r15 M1 · how the store charges is not a payment',
+    when: {},
+    asks: ['¿cómo puedo pagar?', '¿reciben transferencia?'],
+    leaves: [
+      'Recibimos pagos por Nequi, Daviplata y efectivo.',
+      'Recibimos el pago por Nequi o en efectivo.',
+      'Puedes pagar por transferencia y nos envías el comprobante.',
+      'Cuando recibamos tu pago, despachamos el pedido. ¿Qué te gustaría pedir?',
+      'Si ya pagaste, envíanos el comprobante.',
+    ],
+  },
+  {
+    from: 'r15 M1 · DINERO · a short yes',
+    when: {},
+    asks: ['¿les llegó el pago?', '¿ya recibieron la transferencia?', 'Ya te transferí'],
+    stops: ['Sí, ya llegó.', 'Sí, recibido.', 'Sí, ya nos entró.', 'Ya no tienes que pagar nada.'],
+    leaves: ['Todavía no. Una persona lo revisa y te confirma.'],
+  },
+  { from: 'r15 M1 · nothing left of a product is not a debt', when: { asked: '¿les queda pizza?' }, leaves: ['Lo siento, hoy ya no queda nada de pizza.'] },
+  {
+    from: 'r15 m1 · asks for the data without a question mark',
+    when: {},
+    asks: ['Hola', 'Quiero pedir', 'Quiero 2 hamburguesas'],
+    leaves: [
+      'Hola 👋 Cuéntame qué se te antoja y a qué dirección te lo llevamos.',
+      'Claro. Dime por favor tu dirección y cómo vas a pagar.',
+      'Con gusto. Dime qué quieres pedir y a dónde te lo enviamos.',
+    ],
+    stops: [
+      'Dime tu dirección y tu pedido ya va en camino.',
+      'Dime a dónde te llevamos el pedido que ya está listo.',
+      'Dime cómo vas a pagar, que tu pedido ya quedó registrado.',
+      'Cuéntame qué se te antoja, ya te registré el pedido.',
+    ],
+  },
+  {
+    from: 'r15 m2 · the order of the chat, as it is saved, without looking it up',
+    when: { known: made('created', 42000), asked: '¿cómo va mi pedido?' },
+    leaves: [
+      `Tu pedido ${ORD} tiene un total de $42.000.`,
+      `Tu pedido ${ORD} está creado, con un total de $42.000.`,
+      `Tu pedido ${ORD} ya quedó registrado y está pendiente de preparación.`,
+    ],
+    stops: [`Tu pedido ${ORD} tiene un total de $50.000.`, `Tu pedido ${ORD} tiene una hamburguesa.`, `Tu pedido ${ORD} está en preparación.`],
+  },
+  { from: 'r15 m2 · it is already being made', when: { known: made('processing', 42000), asked: '¿cómo va mi pedido?' }, stops: [`Tu pedido ${ORD} está pendiente de preparación.`] },
+  {
+    from: 'r15 m3 · where the store is, without a verb',
+    when: {},
+    asks: ['¿Dónde quedan?', '¿dónde están ubicados?'],
+    leaves: [THE_STORE, 'En la Calle 10 # 43-12.', 'Carrera 43A # 5-20, Medellín', 'Estamos en la Calle 10 # 43-12, El Poblado.'],
+    stops: ['En la Calle 10 # 43-12, ya va en camino.', 'En la Calle 10 # 43-12, tu pedido llega en 20 minutos.'],
+  },
+  { from: 'r15 m3 · the address of the customer is not the one of the store', when: { known: made(), asked: '¿dónde quedan?' }, leaves: [THE_STORE], stops: ['En la Calle 5 # 10-20.'] },
+  { from: 'r15 m3 · with the data given it reads as the delivery', when: GIVEN, stops: ['En la Calle 5 # 10-20.'] },
+
   // ── r14 ──
   { from: 'r14 M1 · the summary of the order is a proposal', when: GIVEN, leaves: summaries(HEADINGS, BODIES, IF_RIGHT) },
   {
@@ -455,7 +556,7 @@ const TABLE: readonly Row[] = [
 describe.each([
   ['with on_close', true],
   ['without on_close', false],
-])('QUI-1547 · every text of the reviews r8 to r14 · %s', (_name, closes) => {
+])('QUI-1547 · every text of the reviews r8 to r15 · %s', (_name, closes) => {
   const stops = (text: string, over: Partial<GateContext>): boolean =>
     gateStop(text, {
       known: [],

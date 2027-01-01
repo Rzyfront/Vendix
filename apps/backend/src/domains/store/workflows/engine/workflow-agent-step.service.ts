@@ -32,6 +32,8 @@ import {
   WorkflowAiRunInput,
   WorkflowAiService,
 } from '../ai/workflow-ai.service';
+import { orderBalanceDue } from '../../orders/shared/pending-balance.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { conversationOfInstance } from '../inbound/workflow-whatsapp-conversation';
 import { silenceReason, whatsappConfigOf } from '../inbound/workflow-whatsapp-trigger.service';
 import {
@@ -86,6 +88,7 @@ import {
   readText,
   nothingChangedNote,
   nothingClosedNote,
+  paymentNotSavedNote,
   personConfirmsText,
   promisedSummary,
   promisesPerson,
@@ -921,6 +924,7 @@ export class WorkflowAgentStepService {
   /** Told to the AI, once, about the text that did not leave. */
   private correction(turn: TurnState, stop: GateStop, canClose: boolean, canHandOff: boolean): string {
     const records = [...this.liveRecords(turn), ...this.readOnly(turn)];
+    if (stop.payment) return paymentNotSavedNote(canHandOff);
     if (records.length > 0) return nothingChangedNote(records, canHandOff);
     return stop.reason === 'claims' && stop.kind ? falseClaimNote([stop.kind], canClose, canHandOff) : nothingClosedNote(canClose, canHandOff);
   }
@@ -1157,6 +1161,11 @@ export class WorkflowAgentStepService {
         select: {
           order_number: true,
           grand_total: true,
+          tip_amount: true,
+          remaining_balance: true,
+          payment_form: true,
+          payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
           created_at: true,
           state: true,
           notes: true,
@@ -1174,6 +1183,8 @@ export class WorkflowAgentStepService {
           saved: {
             state: row.state,
             total: Number(row.grand_total),
+            // DINERO · Review r15 (M1): the same balance that `orders_status` gives.
+            pending: orderBalanceDue(row as Parameters<typeof orderBalanceDue>[0]),
             lines: savedLines(row.order_items),
             address: savedNote(row, 'Dirección') || undefined,
             notes: [row.notes, ...(row.order_items ?? []).map((item) => item.notes)].filter(Boolean).join('\n'),

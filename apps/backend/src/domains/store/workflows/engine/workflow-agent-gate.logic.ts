@@ -41,6 +41,7 @@ import {
 import { SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
 import { asksForMoreItems, asksIfRight, givesForMade, putsTogether, repeatsItems, saleKindOf } from './workflow-agent-nothing-made.logic';
+import { deniesMoneyOwed, paidTold, thanksForProof } from './workflow-agent-paid.logic';
 import { summaryIn } from './workflow-agent-summary.logic';
 import { gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
@@ -80,6 +81,8 @@ export interface GateStop {
   kind: ClosingKind | null;
   /** `claims`: gives something for done. `unclear`: nothing tells what it is. */
   reason: 'claims' | 'unclear';
+  /** DINERO · It gives for received a payment that is not saved. */
+  payment?: boolean;
 }
 
 const SENTENCES = /(?<=[.!?…])\s+|\n+/;
@@ -151,6 +154,23 @@ const SAYS_WHERE = new RegExp(`^(?:claro )?(?:(?:estamos|quedamos|nos encontramo
 const SAYS_REACH = /^(?:claro )*(?:que claro )?(?:llegamos|cubrimos|entregamos|enviamos|despachamos|hacemos (?:domicilios?|envios?|entregas?)) (?:a|al|hasta|en|por|todo|toda)\b/;
 /** «Segundo piso», «local 12» */
 const WHICH_DOOR = /^(?:(?:primer|segundo|tercer|\d+) piso|local \d+|(?:en el )?(?:barrio|sector|centro comercial) \p{L}[\p{L} ]*)$/u;
+/** «En la Calle 10 # 43-12», already without signs. */
+const A_STREET = /^(?:claro )?(?:(?:(?:estamos|quedamos|nos encontramos)(?: ubicad[oa]s)? )?en )?(?:la |el )?(?:calle|carrera|cra|cr|cll?|avenida|av|diagonal|transversal) \d+ ?[a-z]?(?: (?:sur|norte|este|oeste|bis|con|n|no|numero|\d+ ?[a-z]?))*$/;
+const onlyWords = (text: string): string => withoutCourtesy(flatOf(text)).replace(/[^\p{L}\d]+/gu, ' ').trim();
+/** «El Poblado», as a name is written. */
+const A_PLACE = /^\s*(?!(?:Tu|Ya|Listo|Lista|Pedido|Orden|Confirmad[oa]|Enviad[oa]|Entregad[oa])(?!\p{L}))\p{Lu}[\p{L}.]*(?: (?:de|del|la|las|los|el|\p{Lu}[\p{L}.]*))*[\s.!]*$/u;
+/**
+ * Review r15 (m3) · «En la Calle 10 # 43-12, El Poblado, al lado del Éxito»: only
+ * the address of the store. The one saved of the customer is not it.
+ */
+function givesAddress(sentence: string, ctx: GateContext): boolean {
+  const clean = onlyWords;
+  const [street, ...rest] = sentence.split(',').filter((part) => /[\p{L}\d]/u.test(part));
+  if (!street || !A_STREET.test(clean(street))) return false;
+  const said = words(street);
+  if (ctx.known.some(({ saved }) => withoutAddress(said, saved?.address).length < said.length)) return false;
+  return rest.every((part) => A_PLACE.test(part) || ((SAYS_WHERE.test(clean(part)) || WHICH_DOOR.test(clean(part))) && !OF_THIS_ONE.test(clean(part))));
+}
 /** Of this customer or of this moment: that is not how the store works. */
 const OF_THIS_ONE = /\b(?:tus?|sus?|te|ti|l[oa]s?(?= (?:tenemos|llevamos|enviamos|entregamos))|ya|ahora|hoy|ayer|enseguida|pronto|casa|apartamento|apto|pedido|orden|compra)\b|\b(?:calle|carrera|cra|diagonal|transversal|avenida) \d|(?<!la )\bmanana\b/;
 
@@ -165,6 +185,7 @@ function answersAboutStore(sentence: string, ctx: GateContext, existing: boolean
   const asked = plain(ctx.asked);
   const clean = (text: string): string => withoutCourtesy(text).replace(/[^\p{L}\d]+/gu, ' ').trim();
   const flat = clean(flatOf(sentence));
+  if (ASKS_WHERE.test(asked) && givesAddress(sentence, ctx)) return true;
   if (ASKS_HOW_LONG.test(asked) && ONLY_TIME.test(flat.replace(/^claro /, ''))) return true;
   if (OF_THIS_ONE.test(flat) || [...flat.matchAll(CLOCK)].length > 0 || flat.replace(IN_A_WHILE, '') !== flat) return false;
   const answers = (part: string): boolean =>
@@ -308,6 +329,8 @@ const STATE_WORDS: ReadonlyArray<readonly [word: RegExp, states: readonly string
   [/^(?:cancelad[oa]|anulad[oa])$/, ['cancelled', 'refunded']],
   [/^pendiente$/, ['created', 'pending_payment', 'pending_delivery', 'pending', 'draft', 'sent']],
 ];
+/** «Pendiente de preparación» */
+const WAITS_TO_BE_MADE = /\bpendiente (?:de|por) (?:(?:la|su) )?(?:preparacion|preparar|ser preparad[oa])\b/g;
 /** The sentence says of `record` only what is saved. */
 function tellsSaved(sentence: string, record: KnownRecord, ctx: GateContext): boolean {
   const named = names(sentence, record.number);
@@ -315,7 +338,7 @@ function tellsSaved(sentence: string, record: KnownRecord, ctx: GateContext): bo
   if (!saved || (!named && !record.recent)) return false;
   let flat = plain(sentence);
   if (named) flat = flat.split(plain(record.number)).join(' ');
-  flat = withoutCourtesy(flat).replace(WAITS_ITS_TURN, ' sinempezar ');
+  flat = withoutCourtesy(flat).replace(WAITS_ITS_TURN, ' sinempezar ').replace(WAITS_TO_BE_MADE, ' sinempezar ');
   if (!named && !/\p{L}{2}/u.test(flat)) return false;
   if ((Object.keys(KIND_WORDS) as ClosingKind[]).some((kind) => kind !== record.kind && KIND_WORDS[kind].test(flat))) return false;
 
@@ -347,6 +370,8 @@ function tellsSaved(sentence: string, record: KnownRecord, ctx: GateContext): bo
   return said.every((word, i) => {
     if (numberOf(word) !== null) {
       const next = said[i + 1] === 'x' ? said[i + 2] : said[i + 1];
+      // «Un total de $42.000» counts no product.
+      if (word === 'un' && /^(?:total|valor)$/.test(next ?? '')) return true;
       return !!next && products.some((part) => sameWord(part, next));
     }
     const state = STATE_WORDS.find(([pattern]) => pattern.test(word));
@@ -374,6 +399,17 @@ function readRecords(ctx: GateContext): KnownRecord[] {
       saved: Object.assign({}, ...same.map(({ saved }) => saved), record.saved) as KnownRecord['saved'],
     });
   }
+  return [...byNumber.values()];
+}
+
+/** Every record once: what a query of this turn returned is newer than what the chat had. */
+function currentRecords(ctx: GateContext): KnownRecord[] {
+  const byNumber = new Map<string, KnownRecord>();
+  for (const record of ctx.known.filter(({ read }) => !read)) {
+    const key = `${record.kind} ${record.number}`;
+    byNumber.set(key, { ...record, saved: { ...byNumber.get(key)?.saved, ...record.saved } });
+  }
+  for (const record of readRecords(ctx)) byNumber.set(`${record.kind} ${record.number}`, record);
   return [...byNumber.values()];
 }
 
@@ -531,7 +567,7 @@ const PAY_AT = /\b(?:(?:y|l[oa]|puedes|podrias) )*(?:pagar(?:l[oa])?|pagas|paga|
  * product), whatever the words around it.
  */
 function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts' | null {
-  const records = ctx.known.filter((record) => (record.read || record.live) && record.saved?.total !== undefined);
+  const records = currentRecords(ctx).filter((record) => (record.read || record.live) && record.saved?.total !== undefined);
   if (!records.length) return null;
   let flat = plain(sentence);
   for (const { number } of records) flat = flat.split(plain(number)).join(' ');
@@ -546,8 +582,7 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
     .filter((clause) => amountsIn(clause).length > 0 && !OTHER_CHARGE.test(clause))
     .filter((clause) => TO_PAY.test(clause) || OF_THE_RECORD.test(clause) || (!ofAProduct && !namesProduct(clause, ctx)));
   if (!clauses.length) return null;
-  const unique = [...new Map(records.map((record) => [`${record.kind} ${record.number}`, record])).values()];
-  const totals = unique.map(({ saved }) => saved?.total ?? 0);
+  const totals = records.map(({ saved }) => saved?.total ?? 0);
   const owed = records.flatMap(({ saved }) => (saved?.pending === undefined ? [] : [saved.pending]));
   const sum = (amounts: readonly number[]) => amounts.reduce((all, amount) => all + amount, 0);
   // «Recibimos tu pago de $20.000»: what was already paid.
@@ -576,8 +611,37 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
  */
 function deniesDebt(sentence: string, ctx: GateContext): KnownRecord | undefined {
   if (!saysNothingOwed(sentence)) return undefined;
-  const named = ctx.known.filter(({ number }) => names(sentence, number));
-  return (named.length ? named : ctx.known).find(({ live, read, saved }) => (live || read) && (saved?.pending ?? 0) > 0);
+  const records = currentRecords(ctx);
+  const named = records.filter(({ number }) => names(sentence, number));
+  return (named.length ? named : records).find(({ live, read, saved }) => (live || read) && (saved?.pending ?? 0) > 0);
+}
+
+const REGISTERS_PAYMENT = 'vendix.receivable.register_payment';
+/** What a query of the receivables returned: nothing is owed. */
+const OWES_NOTHING = /"total_pending":\s*0(?![.\d])/;
+
+/**
+ * Review r15 (M1) · DINERO: «ya recibimos tu pago», «ya quedó pago», and no
+ * payment saved says so. A balance nobody knows is not a paid one, and without
+ * an order there is nothing that could have been paid.
+ */
+function unbackedPayment(sentence: string, ctx: GateContext): boolean {
+  const orders = currentRecords(ctx).filter(({ kind, saved }) => kind === 'order' && !['cancelled', 'refunded'].includes(saved?.state ?? ''));
+  const told = paidTold(sentence, ctx.asked) ?? (!orders.some(({ saved }) => saved?.pending !== undefined) && deniesMoneyOwed(sentence) ? 'all' : null);
+  if (!told || ctx.wrote.some(({ capability }) => capability === REGISTERS_PAYMENT)) return false;
+  if (told === 'all' && OWES_NOTHING.test(ctx.heard)) return false;
+  const named = orders.filter(({ number }) => names(sentence, number));
+  const open = orders.filter(({ live, read }) => live || read);
+  const about = named.length ? named : open.length ? open : orders;
+  const arrived = ({ saved }: KnownRecord): boolean =>
+    saved?.pending !== undefined && (told === 'all' ? saved.pending <= 0 : saved.pending < (saved.total ?? 0));
+  return !about.length || !about.every(arrived);
+}
+
+/** «Tu pedido ya está pagado», with that payment saved: true without looking it up. */
+function tellsPaid(sentence: string, ctx: GateContext): boolean {
+  const orders = currentRecords(ctx).filter(({ kind, live, saved }) => kind === 'order' && live && saved?.pending === 0);
+  return (!!paidTold(sentence, ctx.asked) || saysNothingOwed(sentence)) && tellsRead(sentence, orders, ctx).told === 'agrees';
 }
 
 /** «Te esperamos», «nos vemos»: next to an hour it is a yes. */
@@ -673,7 +737,14 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     // Review r11 (m2): «ya puedes pasar por él», «el domiciliario está cerca».
     if (!moved && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     const unpaid = deniesDebt(said, ctx);
-    if (unpaid) return { kind: unpaid.kind, reason: 'claims' };
+    if (unpaid) return { kind: unpaid.kind, reason: 'claims', payment: true };
+    if (unbackedPayment(said, ctx)) return { kind: about, reason: 'claims', payment: true };
+    // Next to a question or a person who checks it, it gives nothing for done.
+    if (open && thanksForProof(said, ctx.customerName)) {
+      answered = true;
+      if (said !== sentence) left.push(sentence.slice(sentence.indexOf('¿')));
+      continue;
+    }
     // A query of this turn returned it: the data decide, not the words.
     const told = tellsRead(said, reads, ctx, last);
     last = told.last;
@@ -696,7 +767,9 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
       continue;
     }
     // Asked for something else, telling how the saved one goes reads as a yes.
-    if (!wants && tellsAnySaved(said, ctx)) {
+    // «¿Dónde quedan?» → the address of the customer is saved, and it is not that one.
+    const asWhere = ASKS_WHERE.test(plain(ctx.asked)) && A_STREET.test(onlyWords(said));
+    if (!wants && !asWhere && (tellsAnySaved(said, ctx) || tellsPaid(said, ctx))) {
       backed = true;
       continue;
     }
@@ -855,6 +928,8 @@ export function informationOf(text: string, ctx: GateContext): string {
         !readsAsClosed(sentence) &&
         !contradicts(sentence, ctx) &&
         !aheadOfTheOrder(sentence, ctx.known) &&
+        !deniesDebt(sentence, ctx) &&
+        !unbackedPayment(sentence, ctx) &&
         !unprovenClosings(sentence, { created: new Set(), known: [], heard: ctx.heard }).length &&
         plainAnswer(sentence, true) === 'informs',
     )

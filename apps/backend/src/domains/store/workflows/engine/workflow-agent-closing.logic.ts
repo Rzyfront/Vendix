@@ -636,6 +636,16 @@ export function nothingClosedNote(canClose: boolean, canHandOff: boolean): strin
   );
 }
 
+/** DINERO · Told to the AI, once, when it gives for received a payment that is not saved. */
+export function paymentNotSavedNote(canHandOff: boolean): string {
+  return (
+    'Tu mensaje NO se envió: le dice al cliente que ya pagó o que no debe nada, y el sistema no tiene ese pago registrado. ' +
+    'Un comprobante o un «ya transferí» no prueban que el dinero llegó. No digas que se recibió ni que quedó pago: agradece el comprobante y di que una persona de la tienda lo revisa y le confirma' +
+    (canHandOff ? '; si no falta nada más, pasa el chat a una persona con la herramienta. ' : '. ') +
+    'Si todavía faltan datos del pedido, pídelos.'
+  );
+}
+
 /** Told to the AI, once, when its text gives for done a change that no tool made. */
 export function nothingChangedNote(records: readonly TextedRecord[], canHandOff: boolean): string {
   return (

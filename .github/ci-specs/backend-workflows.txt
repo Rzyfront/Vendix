@@ -260,6 +260,7 @@ src/domains/store/consultations/consultations.service.spec.ts
 src/domains/store/coupons/coupon-by-line.sites.spec.ts
 src/domains/store/coupons/coupon-usage.util.spec.ts
 src/domains/store/coupons/coupons.service.spec.ts
+src/domains/store/customers/crm/agent/crm-agent-state.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
 src/domains/store/customers/customers-bulk-edit.controller.spec.ts
 src/domains/store/customers/customers-bulk-edit.service.spec.ts

@@ -90,6 +90,11 @@ function requestIn(clause: string): Request | null {
 const ASKED_FOR = new RegExp(`\\b(?:${FIELD}|${DATUM}|datos|informacion)\\b`);
 /** «Dime cuál es tu dirección», «confírmanos si está bien el teléfono»: it asks, it tells nothing. */
 const INDIRECT = new RegExp(`^ (?:por favor )?(?:si|cual(?:es)?|donde|como|cuant[oa]s?|quien|(?:a |con |en |de )?que (?:${FIELD}|${DATUM}))\\b`, 'u');
+/** «Y a dónde te lo enviamos», with its accent: it asks, whatever its verb. */
+const ASKS_INSIDE = /^\s*(?:por favor )?(?:(?:a|de|con|en|para|por|desde|hasta) )?(?:qué|cuál(?:es)?|dónde|cómo|cuánt[oa]s?|cuándo|quién(?:es)?)(?!\p{L})/iu;
+/** «…tu pedido que ya está en camino»: something is told in it. */
+const TELLS_INSIDE = /\b(?:ya|quedo|salio|listo|lista|cocina|preparacion|camino|marcha|ruta|(?:pedido|orden|cita|reserva) (?:va|esta|sale|llega))\b|\b(?!(?:comid|bebid|pedid|medid)[oa])\p{L}{3,}(?:ad|id)[oa]s?\b/u;
+const asksInside = (said: string): boolean => ASKS_INSIDE.test(said) && !TELLS_INSIDE.test(plain(said));
 const ALL_THE_DATA = /\b(?:datos?|informacion|siguientes?|esto)\b/;
 /** «En un solo mensaje», «por favor», «para tu domicilio», «cuando puedas». */
 const AROUND_IT = /^(?:por favor|porfa\p{L}*|gracias|en|para|con|sin|cuando|asi|tambien|ademas|solo|todo|junto|exact[oa]|complet[oa]|si)\b/u;
@@ -159,11 +164,12 @@ function read(text: string): { listed: boolean; asked: boolean; rest: string[] }
     const request = requestIn(clause);
     if (request) {
       const what = clause.slice(request.end);
+      const whatSaid = said.slice(request.end);
       const end = pieces.findIndex((next, at) => at > i && ENDS.test(next.by));
-      const following = pieces.slice(i + 1, end < 0 ? undefined : end).some((next) => ASKED_FOR.test(next.text) && !TELLS_A_FACT.test(next.text));
+      const following = pieces.slice(i + 1, end < 0 ? undefined : end).some((next) => (ASKED_FOR.test(next.text) && !TELLS_A_FACT.test(next.text)) || asksInside(next.said));
       // «Tu dirección, compártela por aquí»
       const named = /l[oa]s?$/.test(clause.slice(request.at, request.end)) && ASKED_FOR.test(pieces.slice(0, i).map((one) => one.text).join(' '));
-      if ((ASKED_FOR.test(what) || following || named || ((listed || asked) && ALL_THE_DATA.test(what))) && (INDIRECT.test(what) || !TELLS_A_FACT.test(what))) {
+      if ((ASKED_FOR.test(what) || following || named || ((listed || asked) && ALL_THE_DATA.test(what))) && (INDIRECT.test(what) || asksInside(whatSaid) || !TELLS_A_FACT.test(what))) {
         asking = true;
         asked = true;
         const before = clause.slice(0, request.at).replace(POLITE, ' ').trim();
@@ -172,6 +178,8 @@ function read(text: string): { listed: boolean; asked: boolean; rest: string[] }
       }
     }
     if ((asking || listed) && isItem(piece)) return;
+    // «Dime tu dirección y cómo vas a pagar»
+    if (asking && asksInside(said)) return;
     if (listed && isHeading(piece)) return;
     if ((asking || listed) && AROUND_IT.test(bare(piece)) && !TELLS_A_FACT.test(bare(piece))) return;
     // «Si vas a transferir, envía el comprobante»

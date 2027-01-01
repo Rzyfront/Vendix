@@ -1473,6 +1473,24 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       await t.service.execute(row);
       return t;
     };
+
+    it('r15 M1 · DINERO: the order of the chat carries its balance, without looking it up', async () => {
+      const t = await insists('¡Gracias, Ana! Ya recibimos tu pago.', { messages: [inbound('Ya te transferí, te envío el comprobante')] });
+      expect(t.prisma.orders.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({ payments: expect.anything(), refunds: expect.anything(), remaining_balance: true, payment_form: true }),
+        }),
+      );
+      expect(sentText(t) ?? '').not.toContain('recibimos tu pago');
+      expect(t.ai.run.mock.calls[1][0].messages.at(-1).content).toContain('no tiene ese pago registrado');
+    });
+
+    it('r15 M1 · DINERO: with the payment saved it may say so', async () => {
+      const text = 'Ya recibimos tu pago, Ana.';
+      const paid = { ...SAVED_ORDER, payment_form: '1', remaining_balance: 0, payments: [{ id: 1, state: 'succeeded', amount: 36000 }], refunds: [] };
+      const t = await insists(text, { orders: [paid], messages: [inbound('¿les llegó el pago?')] });
+      expect(sentText(t)).toBe(text);
+    });
     const reachesPerson = (t: ReturnType<typeof setup>, text: string) => {
       expect(t.ai.run).toHaveBeenCalledTimes(2);
       expect(t.ai.run.mock.calls[1][0].messages.at(-1).content).toContain('NO se envió');
