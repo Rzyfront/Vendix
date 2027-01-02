@@ -54,6 +54,36 @@ const CLAIMS: readonly Claim[] = [
   { what: 'exchange', pattern: new RegExp(`\\bcambio (?:del?|de (?:la|tu|su)) ${PRODUCT}(?!\\p{L})(?<between>[^,;.!]{0,25}?) ${WAS}(?!\\p{L})`, 'gu') },
 ];
 
+const DELIVERY = '(?:domicilio|envio|flete)';
+const TO_YOU = '\\b(?:te|le) (?:l[oa]s? )?';
+const GOING_TO = '(?:vamos|voy) a ';
+/** «Un 10 % de», «otro», «importe de»: all that goes between «te hago» and «descuento». */
+const HOW_MUCH = '(?:(?:un|una|el|la|tu|su|otr[oa]|buen|pequen[oa]|gran|importe|\\d+ ?%?|%|por ciento|de|del) )*';
+/**
+ * Review r23 (m1, m2) · DINERO: nobody did it yet, but the AI commits the store
+ * to it («te hacemos el reembolso hoy», «te descuento $5.000»).
+ */
+const PROMISES: readonly Claim[] = [
+  { what: 'refund', money: true, pattern: new RegExp(`${TO_YOU}(?:devolvemos|devuelvo|devolveremos|devolvere|${GOING_TO}devolver)(?!\\p{L})(?! (?:la|una|tu) llamada)|\\b${GOING_TO}devolver(?:te|le|sel[oa]s?|tel[oa]s?)(?!\\p{L})(?! (?:la|una|tu) llamada)`, 'gu') },
+  { what: 'refund', pattern: new RegExp(`${TO_YOU}(?:reembolsamos|reembolso|reembolsaremos|reembolsare|reintegramos|reintegro|reintegraremos|reintegrare|${GOING_TO}(?:reembolsar|reintegrar))(?!\\p{L})|\\b${GOING_TO}(?:reembolsar|reintegrar)(?:te|le|tel[oa]s?)(?!\\p{L})`, 'gu') },
+  { what: 'refund', pattern: new RegExp(`${TO_YOU}(?:hacemos|hago|haremos|hare|damos|doy|realizamos|realizaremos|enviamos|enviaremos|mandamos|procesamos|procesaremos|tramitamos|aprobamos|${GOING_TO}(?:hacer|dar|realizar|enviar|procesar|tramitar)) ${OWN}${REFUND}(?!\\p{L})|\\b${GOING_TO}(?:hacer|realizar|enviar|procesar|tramitar)(?:te|le)? ${OWN}${REFUND}(?!\\p{L})`, 'gu') },
+  // «Tu reembolso será procesado hoy», «tu dinero será devuelto», «mañana recibes tu reembolso»
+  { what: 'refund', pattern: new RegExp(`\\b(?:tu|su) (?:${REFUND}(?!\\p{L})[^,;.!]{0,25}? sera (?:hech|realizad|procesad|enviad|consignad|efectuad)[oa]|${MONEY_BACK}(?!\\p{L})[^,;.!]{0,25}? sera ${BACK})(?!\\p{L})|\\b(?:recibes|recibiras|tendras) (?:tu|el) ${REFUND}(?!\\p{L})`, 'gu') },
+  // «Te mandamos otra sin costo», «te hacemos el cambio del producto»
+  { what: 'exchange', pattern: new RegExp(`${TO_YOU}(?:mandamos|mando|mandaremos|enviamos|envio|enviaremos|llevamos|damos|doy|${GOING_TO}(?:mandar|enviar|dar)) (?:otr[oa]|un[oa] nuev[oa]|(?:el|la) (?:reposicion|reemplazo))(?!\\p{L})[^,;.!]{0,30}? (?:sin (?:ningun )?(?:costo|cobro|cobrarte)|gratis|de cortesia)(?!\\p{L})`, 'gu') },
+  { what: 'exchange', pattern: new RegExp(`${TO_YOU}(?:(?:hacemos|hago|haremos|hare|${GOING_TO}hacer) ${OWN}cambio (?:del?|de (?:la|tu|su))|(?:cambiamos|cambio|cambiaremos|${GOING_TO}cambiar) (?:el|la|tu|su)) ${PRODUCT}(?!\\p{L})`, 'gu') },
+  // «Te descuento $5.000», «te hago un descuento de $4.000», «te regalo el domicilio»
+  { what: 'discount', pattern: new RegExp(`${TO_YOU}(?:descuento|descontamos|descontare|descontaremos|${GOING_TO}descontar) (?:(?:un|una|el|la|los|hasta) )*(?:importe|\\d|${DELIVERY})`, 'gu') },
+  { what: 'discount', pattern: new RegExp(`${TO_YOU}(?:hago|hacemos|hare|haremos|doy|damos|dare|daremos|aplico|aplicamos|aplicare|aplicaremos|otorgamos|${GOING_TO}(?:hacer|dar|aplicar)) ${HOW_MUCH}${DISCOUNT}(?!\\p{L})`, 'gu') },
+  { what: 'discount', pattern: new RegExp(`${TO_YOU}(?:regalo|regalamos|regalare|regalaremos|obsequio|obsequiamos|${GOING_TO}regalar) (?:(?:el|la|los|las|un|una|unos|unas) )?(?:${DELIVERY}|gaseosas?|bebidas?|limonadas?|jugos?|postres?|papas|porcion|adicional(?:es)?|salsas?)(?!\\p{L})|${TO_YOU}(?:dejo|dejamos) (?:el |la )?${DELIVERY} (?:gratis|sin costo)(?!\\p{L})`, 'gu') },
+];
+/** How the store works: «si el producto tiene garantía», «en caso de daño», «o te devolvemos el dinero». */
+const ON_CONDITION = /\b(?:en caso|siempre que|por (?:compras|pagar|cada)|en (?:compras|pedidos)|a partir|en tu (?:proxima|primera)|al (?:recibir|revisar|validar|confirmar)|(?:despues|luego) de)\b/;
+const OR_ELSE = /\bo $/;
+/** «¿Hacen devoluciones?»: they ask how it works, not for theirs. */
+const ASKS_HOW_IT_WORKS = /\b(?:hacen|aceptan|manejan|tienen|permiten|politicas?|que pasa si|como (?:funciona|es|son))\b[^.]*\b(?:devol|devuel|reembols|garantia|cambio)/;
+const OF_MINE = /\b(?:me|mi|mis)\b/;
+
 const DENIES = /\b(?:no|nunca|tampoco|ni|sin|falta|faltan|pendiente)\b/;
 /** «Será procesado», «debe ser aprobado», «queda listo en 5 días»: still to come, or how it works. */
 const NOT_YET = /\b(?:no|ni|sin|ser|sera|seran|sea|es|son|queda|quedan|quedara|estara|pendiente|falta|debe|puede|cuando|si|una vez|hasta|para|y|o)\b/;
@@ -84,6 +114,25 @@ export function givenBack(sentence: string, asked = ''): GivenBack | null {
       if (money && !OF_MONEY.test(flat) && !OF_MONEY.test(moneyOf(asked))) continue;
       const already = /\bya\b/.test(`${clause} ${match[0]}`);
       if (now && !already && (LATER.test(flat.slice(match.index + match[0].length)) || DEPENDS.test(flat.slice(0, match.index)))) continue;
+      return what;
+    }
+  }
+  return null;
+}
+
+/** What `sentence` (without its questions) commits the store to give, or null. The conditions of the store are not a promise. */
+export function promisesBack(sentence: string, asked = ''): GivenBack | null {
+  const flat = moneyOf(sentence);
+  const theirs = moneyOf(asked);
+  const ofThePolicy = ASKS_HOW_IT_WORKS.test(theirs) && !OF_MINE.test(theirs);
+  for (const { what, pattern, money } of PROMISES) {
+    if (ofThePolicy && what !== 'discount') continue;
+    for (const match of flat.matchAll(pattern)) {
+      const before = flat.slice(0, match.index);
+      const after = flat.slice(match.index + match[0].length);
+      if (DENIES.test(clauseBefore(flat, match.index)) || OR_ELSE.test(before)) continue;
+      if ([before, after].some((part) => DEPENDS.test(part) || ON_CONDITION.test(part))) continue;
+      if (money && !OF_MONEY.test(flat) && !OF_MONEY.test(theirs)) continue;
       return what;
     }
   }

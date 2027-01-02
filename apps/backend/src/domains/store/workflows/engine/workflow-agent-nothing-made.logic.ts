@@ -155,7 +155,7 @@ export function saleKindOf(text: string, asked = ''): ClosingKind {
 
 /** When it happens: with nothing created only a proposal («¿confirmas?») may give it. */
 export const WHEN =
-  /\ba las? \d|\b(?:de )?las? \d{1,2}\b(?! \p{L}{3,}s\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\b(?:hoy|(?<!la )manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b|\b(?:en|de) (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
+  /\ba las? \d|\b(?:de )?las? \d{1,2}\b(?! \p{L}{3,}s\b)(?! (?:son|suman?|valen?|cuestan?|serian)\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\b(?:hoy|(?<!la )manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b|\b(?:en|de) (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
 /** A state («confirmado», «en cocina»): the sale being put together has none. «2 empanadas» is not one. */
 const A_STATE = new RegExp(`(?<!\\b(?:\\d+|una?|dos|tres|cuatro|cinco|seis|el|la|los|las|de|con|sin|y) )(?<!\\p{L})${DONE.replace('|pag[oa]|', '|')}|\\b(?:esta|estan|estamos|quedo|quedaron|fue|fueron|sido|siendo|preparacion|proceso|camino|marcha|tuy[oa]s?|suy[oa]s?)\\b`, 'u');
 const SUBJECT = '(?:(?:tus?|sus?|el|la|los|las|cada) (?:\\p{L}+ ){1,4}?|\\d+ (?:\\p{L}+ ){1,4}?|todo )?';
@@ -358,11 +358,17 @@ const IS_READY = /(?:^|[^\p{L}\s] ?|\by )(?:(?:ya|todo) )?estan? (?:ya |todo |mu
 /** Uses «listo» or «hecho» before `withoutAgreement` strips them: «Tu pedido ya es un hecho», «Tu comida estará lista en 20 minutos». */
 const RAW_CLAIMS = new RegExp(`(?<!\\p{L})${THE} (?:nuev[oa] )?(?:${SALE}|comida) (?:(?:ya|todo) )?(?:es un hecho|estara[ns]? list[oa]s?)(?!\\p{L})`, 'u');
 const MAYBE = /\b(?:no|nunca|aun|todavia|casi|sin|si|cuando|apenas|hasta|falta|faltan|antes|despues|quede|dejar\p{L}*|pued\p{L}*|podr\p{L}*|para (?!alla)\p{L}+(?:r|rl[oa]s?|rte)|seria|quier\p{L}*|una vez)\b/u;
+/** Review r23 (m4, m5) · It sends them off: the order would be in, or there would be something to come for. */
+const IT_ENTERED = /^(?:tu|el|la)? ?(?:pedido|orden) ya (?:entro|ingreso)$/;
+const TOOK_IT = /^(?:(?:tu|el|la) )?(?:pedido|orden) (?:ya )?tomad[oa]$|^ya te l[oa] (?:tome|tomamos)$/;
+const COME_SOON = /^(?:ya )?puedes (?:pasar|venir|recoger(?:l[oa]s?)?)(?: (?:por (?:el|ella|ellas|ellos)|a (?:la tienda|recoger(?:l[oa]s?)?)))? en (?:unos )?\d+ ?(?:min\p{L}*|horas?)$|^en un (?:rato|ratico|momento|momentico) te (?:caen?|llegan?)$/u;
+const COME_TO_THE_STORE = /^te esper(?:amos|o) en (?:la tienda|el local|nuestr[oa] \p{L}+)$/u;
+const TELL_YOU_WHEN = /^te (?:l[oa] )?avis(?:amos|aremos|o|are) (?:cuando|apenas) esten?$/;
 /** They stay with it: «queda mañana a las 3», «es a las 3». */
 const SETTLES = /\b(?:queda(?:s|n|mos)?|quedo|es|sera|son|va|van|llegan?|sale|salen|nos vemos|te (?:esperamos|espero|veo|llegan?)|l[oa]s? (?:tienes|recibes))\b/g;
 /** «- 10:00 a. m. - 3:00 p. m. ¿Cuál te sirve?»: they still choose. */
 const CHOOSES = /\bcual(?:es)? (?!es\b|son\b|seria)|\bque hor(?:a|ario)\b/;
-const AN_HOUR = /\ba las? \d|\blas? \d{1,2}\b(?! \p{L}{3,}s\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\ben (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
+const AN_HOUR = /\ba las? \d|\blas? \d{1,2}\b(?! \p{L}{3,}s\b)(?! (?:son|suman?|valen?|cuestan?|serian)\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\ben (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
 const OF_AN_HOUR = /^(?:min\p{L}*|horas?|am|pm|unos|unas|aproximadamente|menos|citas?|reserva|turno|mesa|cupo|personas?|ese|esa|este|esta|dia)$/u;
 
 /** «Mañana a las 4», «2 hamburguesas para las 8», «queda mañana»: only the sale and when it is, as settled. */
@@ -394,6 +400,14 @@ export function givesForMade(sentence: string, { heard, customerName, questions,
   const whole = bare(said);
   if (!awaits && onlyOffers(whole, plain(said), { heard, asked, lacks: requests || stillLacks(questions), gave })) return false;
   if (BEFORE_MAKING_IT.test(whole) || BEFORE_GOING_ON.test(whole) || BUYS_ONLINE.test(plain(said))) return false;
+  const wantsItems = gave || (ITEMS.test(plain(asked)) && !ANOTHER_ASK.test(plain(asked)));
+  const sendsOff = (flat: string): boolean =>
+    IT_ENTERED.test(flat) ||
+    (gave && !requests && !stillLacks(questions) && TOOK_IT.test(flat)) ||
+    (wantsItems && COME_SOON.test(flat)) ||
+    (wantsItems && !questions.length && !promised && COME_TO_THE_STORE.test(flat)) ||
+    (gave && !questions.length && !promised && TELL_YOU_WHEN.test(flat));
+  if (sendsOff(whole)) return true;
   const claims = (text: string): boolean => {
     const flat = bare(text);
     if (promisesPerson(text) || assembles(flat, heard, proposed)) return false;

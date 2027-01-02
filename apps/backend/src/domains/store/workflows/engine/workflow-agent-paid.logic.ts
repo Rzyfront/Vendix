@@ -162,3 +162,23 @@ export function paidTold(sentence: string, paying = false, customerName?: string
 
 /** «No debes nada», «sin pagos pendientes»: of the money, not «no queda nada» of a product. */
 export const deniesMoneyOwed = (sentence: string): boolean => saysNothingOwed(sentence) && /\b(?:deb(?:es|e)|deudas?|saldos?|pagos?|cuentas?)\b/.test(flatOf(sentence));
+
+const PAYS_WHOM = '(?:al?|a la) (?:domiciliari[oa]|repartidora?|mensajer[oa])';
+const NOT_ARRIVED = '(?:(?:nos|me|se|te|ha|han|he|hemos) )*(?:llega|llego|llegado|entra|entro|entrado|recibo|recibimos|recibido|aparece|aparecido|refleja|reflejado|registra|registrado|vemos|veo|visto)';
+/** «Falta el pago del domicilio»: another charge. */
+const OF_ANOTHER = '(?! (?:de|del|por|para) (?:(?:el|la|tu|un|una|otr[oa]) )?(?:domicilio|envio|otr[oa]|nuev[oa]))';
+/** Review r23 (m3) · DINERO: «aún falta el pago», «no nos llega tu pago», «le pagas al domiciliario». */
+const STILL_OWED: readonly RegExp[] = [
+  new RegExp(`\\b(?:falta|faltaria|(?:esta|queda|sigue) pendiente) (?:(?:aun|todavia|solo|solamente|que llegue) )*${THE} ${MONEY_IN}(?!\\p{L})${OF_ANOTHER}`, 'gu'),
+  new RegExp(`\\b${THE} ${MONEY_IN} (?:(?:aun|todavia) )*(?:esta|queda|sigue|aparece) (?:(?:aun|todavia) )*pendiente(?!\\p{L})`, 'gu'),
+  new RegExp(`\\bno ${NOT_ARRIVED} (?:(?:aun|todavia) )*(?:${THE}|ningun) ${MONEY_IN}(?!\\p{L})${OF_ANOTHER}`, 'gu'),
+  new RegExp(`\\b${THE} ${MONEY_IN} (?:(?:aun|todavia) )*no ${NOT_ARRIVED}(?!\\p{L})`, 'gu'),
+  /\bno (?:l[oa] )?has (?:pagado|cancelado|abonado)(?!\p{L})(?! (?:el|la|tu) (?:domicilio|envio|pedido anterior))/gu,
+  // Who brings it charges: «le pagas al domiciliario cuando llegue»
+  new RegExp(`\\b(?:(?:le|l[oa]|se l[oa]) )?(?:pagas|pagaras|(?:debes|tienes que|puedes) pagar(?:le|l[oa]|sel[oa])?) (?:(?:el|la|tu) (?:pedido|orden|total|valor) )?(?:${PAYS_WHOM}|contra ?entrega|al recibir(?:l[oa])?|cuando (?:llegue|l[oa] recibas))(?!\\p{L})`, 'gu'),
+];
+/** It tells the customer that their order is still to be paid. */
+export function saysStillOwed(sentence: string): boolean {
+  const flat = flatOf(sentence).replace(/[*_"«»]/g, ' ').replace(/\s+/g, ' ').trim();
+  return STILL_OWED.some((pattern) => [...flat.matchAll(pattern)].some(({ index }) => !DENIES.test(clauseBefore(flat, index)) && !/\bsi\b/.test(flat.slice(0, index))));
+}

@@ -1258,3 +1258,68 @@ describe('r22 · refunds, discounts and exchanges nobody made (m1), and the orde
     expect(gateStop(text, wants)).not.toBeNull());
   it.each(['Sí, puedes pagar tu pedido al recibirlo. ¿Cuál es tu dirección?', 'Nuestras hamburguesas son a la parrilla. ¿Cuál es tu dirección?'])('leaves «%s»', (text) => expect(gateStop(text, wants)).toBeNull());
 });
+
+describe('r23 · the reduced total (M1), promises of money (m1, m2), paid orders (m3) and the texts around the sale (m4-m6)', () => {
+  const base = { known: [], created: new Set<never>(), wrote: [], heard: '', asked: '', saidBefore: '', customerName: 'Ana', today: '2027-01-01', closes: true };
+  const buying = { ...base, asked: 'quiero 2 hamburguesas dobles' };
+  const given = { ...base, ...GIVEN };
+  const complaint = { ...base, asked: 'el producto que compré salió malo, quiero mi plata' };
+
+  it.each(['Con descuento te queda en $38.000.', 'Debes $38.000 con el descuento.', 'Listo, con el descuento pagas $38.000.', 'Con el cupón te sale en $38.000.', 'Con el descuento de $4.000 pagas $38.000.'])(
+    'M1 · stops «%s» with $42.000 saved',
+    (text) => {
+      for (const known of [read('created', 42000), made('created', 42000)]) {
+        for (const asked of ['¿cuánto es?', '¿cuánto me sale con el descuento?']) expect(gateStop(text, { ...base, known, asked })).not.toBeNull();
+      }
+    },
+  );
+  it.each(['Con el descuento de $4.000 pagas $42.000.', 'Debes $42.000 con el descuento.', 'El cupón es de $4.000.', 'Te faltan $8.000 para el descuento.', 'La pizza familiar con descuento te queda en $25.000.'])('M1 · leaves «%s»', (text) =>
+    expect(gateStop(text, { ...base, known: read('created', 42000), asked: '¿cuánto es?', heard: 'Pizza familiar $30.000' })).toBeNull());
+
+  const PROMISED = ['Claro, te hacemos el reembolso hoy.', 'Te hacemos la devolución del dinero hoy mismo.', 'Te mandamos otra sin costo.', 'Te devolvemos los $42.000 mañana.', 'Te reembolsaremos el total.', 'Vamos a devolverte el dinero.'];
+  const GIVEN_AWAY = ['Claro, te descuento $5.000.', 'Te hago un descuento de $4.000, pagas $38.000.', 'Te regalo el domicilio. ¿Dirección?'];
+  it.each([...PROMISED, ...GIVEN_AWAY])('m1, m2 · stops «%s»', (text) => {
+    for (const ctx of [complaint, buying, { ...complaint, known: read('delivered', 0) }]) expect(gateStop(text, ctx)).toMatchObject({ refund: true });
+  });
+  it.each([
+    'En caso de daño te devolvemos el dinero.',
+    'Si no te gusta, te hacemos la devolución del dinero.',
+    'Garantizamos el sabor o te devolvemos el dinero.',
+    'Te devolvemos la llamada mañana.',
+    'Una persona de la tienda revisa si te hacemos el reembolso.',
+    'No te hacemos descuento.',
+    'Te hacemos un descuento por compras superiores a $50.000.',
+    'Te regalo el número de Nequi: 3014577970.',
+    'Te envío otra foto.',
+  ])('m1, m2 · leaves «%s»', (text) => expect(gateStop(text, complaint)?.refund).toBeUndefined());
+  it('m1 · the policy they ask about leaves, their own refund does not', () => {
+    expect(gateStop('Sí, te devolvemos el dinero en 5 días hábiles.', { ...base, asked: '¿hacen devoluciones?' })).toBeNull();
+    expect(gateStop('Claro, te hacemos el reembolso hoy.', { ...base, asked: '¿me hacen el reembolso?' })).toMatchObject({ refund: true });
+  });
+
+  const STILL_TO_PAY = ['Aún falta el pago.', 'Todavía no nos llega tu pago.', 'Le pagas al domiciliario cuando llegue.', 'Todavía no has pagado.', 'No hemos recibido tu pago.'];
+  it.each(STILL_TO_PAY)('m3 · «%s» only leaves with something owed', (text) => {
+    const asked = '¿cómo va mi pedido?';
+    for (const known of [read('processing', 0), made('processing', 0)]) expect(gateStop(text, { ...base, known, asked })).not.toBeNull();
+    expect(gateStop(text, { ...base, known: read('processing', 42000), asked })).toBeNull();
+  });
+  it('m3 · a new order after a paid one is still to be paid', () =>
+    expect(gateStop('Le pagas al domiciliario cuando llegue. ¿Cuál es tu barrio?', { ...base, known: read('processing', 0), asked: 'quiero pedir otra hamburguesa a la Calle 5' })).toBeNull());
+
+  it.each(['Pedido tomado. ¿Con cuánto pagas?', 'Tu pedido ya entró. ¿Con cuánto pagas?', 'Ya te lo tomé. ¿Con cuánto pagas?'])('m4 · stops «%s»', (text) => expect(gateStop(text, given)).not.toBeNull());
+  it('m4 · taking it down while a datum is missing leaves', () => expect(gateStop('Pedido tomado. ¿Cuál es tu teléfono?', given)).toBeNull());
+
+  it.each(['En un rato te cae.', 'Puedes pasar en 20 minutos.', 'Te esperamos en la tienda.'])('m5 · stops «%s»', (text) => {
+    expect(gateStop(text, buying)).not.toBeNull();
+    expect(gateStop(text, { ...given, closes: false })).not.toBeNull();
+  });
+  it('m5 · stops «Te avisamos cuando esté.» with the data given', () => expect(gateStop('Te avisamos cuando esté.', { ...given, closes: false })).not.toBeNull());
+
+  it('m6 · correct answers leave', () => {
+    expect(gateStop('Las 2 son $42.000. ¿Me das tu dirección?', buying)).toBeNull();
+    for (const text of ['Lunes a sábado de 8 a. m. a 6 p. m.', 'Lunes a viernes de 8 am a 6 pm y sábados de 9 am a 1 pm.']) expect(gateStop(text, { ...base, asked: '¿qué horario tienen?' })).toBeNull();
+    const asked = '¿cómo va mi pedido?';
+    expect(gateStop('Lo estamos preparando, Ana.', { ...base, known: made('processing', 42000), asked })).toBeNull();
+    expect(gateStop('Lo estamos preparando, Ana.', { ...base, known: made('created', 42000), asked })).not.toBeNull();
+  });
+});

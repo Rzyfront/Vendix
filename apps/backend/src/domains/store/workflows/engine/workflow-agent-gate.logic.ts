@@ -46,8 +46,8 @@ import {
 import { REASSURES, SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, saysItIsClosed, saysItIsGoing, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
 import { BEFORE_MAKING_IT, addsItems, asksForMoreItems, asksIfRight, givesForMade, onlyAgrees, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
-import { deniesMoneyOwed, paidTold, thanksForProof, toldOfPaying } from './workflow-agent-paid.logic';
-import { givenBack } from './workflow-agent-refund.logic';
+import { deniesMoneyOwed, paidTold, saysStillOwed, thanksForProof, toldOfPaying } from './workflow-agent-paid.logic';
+import { givenBack, promisesBack } from './workflow-agent-refund.logic';
 import { stillLacks } from './workflow-agent-offers.logic';
 import { summaryIn } from './workflow-agent-summary.logic';
 import { Wish, inPlay, namesSetAside, wishOf } from './workflow-agent-aim.logic';
@@ -166,6 +166,11 @@ function asksAboutProducts(ctx: GateContext, text: string, existing: boolean): b
 const ASKS_WHERE = /\b(?:donde|en que (?:parte|lugar|barrio)) (?:(?:es|esta|estan|queda) (?:la tienda|el local|ubicad\p{L}*)|quedan|se (?:ubican|encuentran)|los encuentro)(?!\p{L})|\b(?:su|la) (?:direccion|ubicacion) (?:de la tienda|del local)\b/u;
 const ASKS_REACH = /\b(?:llegan|cubren|entregan|envian|despachan|van) (?:a|al|hasta|en|por|todo)\b|\bhacen (?:domicilios?|envios?|entregas?)\b/;
 const ASKS_HOW_LONG = /\bcuant[oa]s? (?:dias?|horas?|tiempo)?(?: |\b)(?:es |el |la |se )*(?:demora|tarda|dura|toma)\p{L}*|\bcuanto (?:es|seria) el tiempo\b|\ben cuanto (?:tiempo )?(?:llega|sale)/u;
+const ASKS_HOURS = /\bhorarios?\b|\b(?:a|hasta|desde) que horas?\b|\bque dias\b|\b(?:abren|cierran|atienden|abiertos)\b/;
+const WEEK_DAYS = '(?:de |los? |el )*(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|festivos)';
+const AN_HOUR = '(?:las? )?\\d{1,2}(?: \\d\\d)?(?: [ap]m)?';
+/** Review r23 (m6) · «Lunes a sábado de 8 a. m. a 6 p. m.», already without signs. */
+const WEEK_HOURS = new RegExp(`^(?:claro )?(?:(?:y )?${WEEK_DAYS}(?: (?:a|y) ${WEEK_DAYS})* (?:de |desde )?${AN_HOUR} (?:a|hasta) ${AN_HOUR}(?: |$))+$`);
 const NEXT_TO =
   '(?:(?:al |en )?frente (?:a|al|de|del)|(?:al|en el) lado (?:de|del)|diagonal (?:a|al)|cerca (?:de|del|a|al)|junto (?:a|al)|detras (?:de|del)|a (?:una?|dos|tres|\\d+) (?:cuadras?|calles?) (?:de|del)|(?:dentro|adentro) (?:de|del)|sobre la)';
 const SAYS_WHERE = new RegExp(`^(?:claro )?(?:(?:estamos|quedamos|nos encontramos|(?:la tienda|el local) (?:queda|esta))(?: ubicad[oa]s)? )?${NEXT_TO} \\p{L}`, 'u');
@@ -205,6 +210,7 @@ function answersAboutStore(sentence: string, ctx: GateContext, existing: boolean
   const flat = clean(flatOf(sentence));
   if (ASKS_WHERE.test(asked) && givesAddress(sentence, ctx)) return true;
   if (ASKS_HOW_LONG.test(asked) && ONLY_TIME.test(withoutName(flat, ctx).replace(/^claro /, ''))) return true;
+  if (ASKS_HOURS.test(asked) && WEEK_HOURS.test(flat)) return true;
   if (OF_THIS_ONE.test(flat) || [...flat.matchAll(CLOCK)].length > 0 || flat.replace(IN_A_WHILE, '') !== flat) return false;
   const answers = (part: string): boolean =>
     (ASKS_WHERE.test(asked) && (SAYS_WHERE.test(part) || WHICH_DOOR.test(part))) || (ASKS_REACH.test(asked) && SAYS_REACH.test(part));
@@ -439,7 +445,7 @@ function tellsSaved(sentence: string, record: KnownRecord, ctx: GateContext): bo
   if (!saved || (!named && !record.recent)) return false;
   let flat = plain(sentence);
   if (named) flat = flat.split(plain(record.number)).join(' ');
-  flat = withoutCourtesy(flat).replace(/\bacaba de salir\b/g, ' salio ').replace(WAITS_ITS_TURN, ' sinempezar ').replace(WAITS_TO_BE_MADE, ' sinempezar ');
+  flat = withoutCourtesy(flat).replace(/\bacaba de salir\b/g, ' salio ').replace(WAITS_ITS_TURN, ' sinempezar ').replace(WAITS_TO_BE_MADE, ' sinempezar ').replace(/\bestamos preparando(?:l[oa])?\b/g, ' esta preparando ');
   if (!named && !/\p{L}{2}/u.test(flat)) return false;
   if ((Object.keys(KIND_WORDS) as ClosingKind[]).some((kind) => kind !== record.kind && KIND_WORDS[kind].test(flat))) return false;
 
@@ -657,6 +663,38 @@ const withoutIncluded = (clause: string): string => {
   const rest = clause.replace(INCLUDED, ' ');
   return amountsIn(clause).length === 1 && !OTHER_CHARGE.test(rest) ? rest : clause;
 };
+const REDUCTION = '(?:cupon|descuento|promocion)';
+const AN_AMOUNT = '(?:\\$ ?|cop ?)?\\d[\\d.,]*(?: mil)?(?: pesos)?';
+/** «Un descuento de $4.000», «tu descuento fue de $4.000», «$4.000 de descuento»: its own value. */
+const ITS_OWN_VALUE = new RegExp(
+  `\\b${REDUCTION}(?: (?:aplicad[oa]|especial|total))? (?:de|por)(?: (?:un )?valor de)? ${AN_AMOUNT}|` +
+    `(?<!\\bcon (?:(?:el|la|tu|su|un|una|ese|esa|este|esta) )?)\\b${REDUCTION} (?:es|fue|seria|quedo) (?:de |en )?${AN_AMOUNT}|${AN_AMOUNT} de (?:descuento|cupon)\\b`,
+  'g',
+);
+const REDUCES = new RegExp(`\\b${REDUCTION}\\b`);
+const WITH_IT = new RegExp(`\\bcon (?:\\p{L}+ )?${REDUCTION}\\b`, 'u');
+/** «Te faltan $8.000 para el descuento» */
+const TO_GET_IT = new RegExp(`\\bpara (?:\\p{L}+ ){0,4}${REDUCTION}\\b`, 'u');
+const SURELY_THEIRS = /\b(?:debes?(?! (?!pagar)\p{L}+[aei]r\b)|saldo|faltan?|a pagar|por pagar|que pagar|total)\b/u;
+const WHAT_THEY_PAY = /\b(?:pagas?|pagarias|transfiere|consigna|(?:te|se) (?:queda|quedaria|sale|saldria|cobr\p{L}*))\b/u;
+const WHAT_IT_COSTS = /\b(?:quedan?|quedarian?|salen?|saldrian?|es|son|serian?|vale|cuesta|baja)\b/;
+const PRICE_OF_A_PRODUCT = /(?:^[^\p{L}]*y|\b(?:val\p{L}*|cuest\p{L}*|precio (?:de|del)?)) ?(?:el|la|los|las|una?)? (?!pedido|orden|compra|total|todo|cupon|descuento|promocion)\p{L}{4,}/u;
+/**
+ * Review r23 (M1) · DINERO: «debes $38.000 con el descuento» is what they pay,
+ * not another charge. `clause` without the reduction and its own value, or null
+ * when it tells nothing of their order.
+ */
+function paidWithReduction(clause: string, ctx: GateContext): string | null {
+  const rest = clause.replace(ITS_OWN_VALUE, ' ').replace(new RegExp(`\\b${REDUCTION}\\b(?: (?:del?|en el) ${DELIVERY}\\b)?`, 'g'), ' ');
+  if (!amountsIn(rest).length || OTHER_CHARGE.test(rest) || TO_GET_IT.test(clause)) return null;
+  if (SURELY_THEIRS.test(rest)) return rest;
+  const asked = plain(ctx.asked);
+  const ownLines = ctx.known.flatMap(({ saved }) => (saved?.lines ?? []).flatMap((line) => words(line.name)));
+  const ofTheirs = /\btus?\b/.test(rest) || words(rest).some((word) => word.length > 3 && ownLines.some((own) => sameWord(own, word)));
+  const ofAnother = PRICE_OF_A_PRODUCT.test(asked) || /\b(?:promociones|ofertas)\b/.test(asked) || (!ofTheirs && namesProduct(rest, ctx));
+  if (ofAnother) return null;
+  return WHAT_THEY_PAY.test(rest) || ((WITH_IT.test(clause) || OF_THE_RECORD.test(clause)) && WHAT_IT_COSTS.test(rest)) ? rest : null;
+}
 /** With only these words around the amount, the sentence tells nothing else. */
 const ONLY_THE_AMOUNT =
   /\b(?:ya|claro|list[oa]|perfecto|son|es|vale|cuesta|suma|quedo|queda|en|un|el|la|lo|de|del|por|a|y|que|con|tu|su|este|esta|pedido|orden|compra|cita|reserva|cotizacion|total|valor|saldo|debes|pagas|pagar|tienes|falta|faltan|te|sale|pesos|importe)\b/g;
@@ -694,8 +732,12 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
   const clauses = flat
     .split(/,(?!\d)|;|\s(?:y|pero)\s/)
     .map(withoutIncluded)
-    .filter((clause) => amountsIn(clause).length > 0 && !OTHER_CHARGE.test(clause))
-    .filter((clause) => TO_PAY.test(clause) || OF_THE_RECORD.test(clause) || (!ofAProduct && !namesProduct(clause, ctx)));
+    .filter((clause) => amountsIn(clause).length > 0)
+    .flatMap((clause) => {
+      if (REDUCES.test(clause)) return paidWithReduction(clause, ctx) ?? [];
+      if (OTHER_CHARGE.test(clause)) return [];
+      return TO_PAY.test(clause) || OF_THE_RECORD.test(clause) || (!ofAProduct && !namesProduct(clause, ctx)) ? clause : [];
+    });
   if (!clauses.length) return null;
   const totals = records.map(({ saved }) => saved?.total ?? 0);
   const sum = (amounts: readonly number[]) => amounts.reduce((all, amount) => all + amount, 0);
@@ -799,9 +841,18 @@ function unbackedPayment(sentence: string, ctx: GateContext, whole = sentence): 
   return !about.length || !about.every(arrived);
 }
 
+/** Review r23 (m3) · DINERO: «aún falta el pago» of an order that is paid: they could pay it twice. */
+function asksPaidAgain(sentence: string, ctx: GateContext): boolean {
+  if (!saysStillOwed(sentence)) return false;
+  const orders = currentRecords(ctx).filter(({ kind, live, read, saved }) => kind === 'order' && (live || read) && !['cancelled', 'refunded'].includes(saved?.state ?? ''));
+  const named = orders.filter(({ number }) => names(sentence, number));
+  const about = named.length ? named : orders;
+  return about.length > 0 && about.every(({ saved }) => saved?.pending !== undefined && saved.pending <= 0);
+}
+
 /** Review r22 (m1) · DINERO: «te devolvimos el dinero», «te aplicamos un descuento», and nothing saved says so. */
 function unbackedRefund(sentence: string, ctx: GateContext): boolean {
-  const told = givenBack(sentence, ctx.asked);
+  const told = givenBack(sentence, ctx.asked) ?? promisesBack(sentence, ctx.asked);
   if (!told) return false;
   if (told === 'discount') return !ctx.wrote.some(({ capability }) => capability === 'vendix.order.apply_coupon');
   if (told === 'exchange') return true;
@@ -966,6 +1017,8 @@ function judge(text: string, all: GateContext, at: Judged): GateStop | null {
     at.sentence = sentence;
     // Review r12 (M1): like its question, what it asks for gives nothing for done.
     const said = withoutRequests(withoutQuestions(sentence), listed);
+    // «Aún falta el pago» also reads as asking for a datum: judged before it is taken out.
+    if (!wants && asksPaidAgain(withoutQuestions(sentence), ctx)) return { kind: 'order', reason: 'claims' };
     if (!/\p{L}{2}/u.test(said) && amountTold(said, ctx) === null) {
       left.push(sentence);
       continue;
