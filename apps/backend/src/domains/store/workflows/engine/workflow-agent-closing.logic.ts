@@ -594,6 +594,9 @@ const PROMISES: readonly RegExp[] = [
   new RegExp(
     `\\b(?:paso|pasare|pasamos|v(?:oy|amos) a pasar(?:te|lo|la)?|comunico|comunicare|comunicamos|transfiero|transferimos|conecto|remito|dejo|dejamos)\\b[^.!?\\n]{0,50}?\\b(?:con|a|al|en manos de)\\s+(?:${PERSON}|equipo|asesor)\\b`,
   ),
+  // «Ese cambio lo hace una persona del equipo», «ya le paso tu mensaje»
+  new RegExp(`\\bl[oa]s? (?:hace|maneja|gestiona|realiza|revisa|resuelve) ${PERSON}\\b`),
+  /\b(?:le|les) (?:paso|pasamos|pasare|comparto|dejo) (?:tu|el|la) (?:mensaje|solicitud|caso|inquietud|pregunta|comentario)\b/,
   // «Te confirmaremos», «En un momento te confirmamos»
   /\bte (?:l[oa] )?(?:confirmaremos|contactaremos|escribiremos|llamaremos|confirmare|contactare)\b/,
   /\b(?:en (?:un momento|un rato|breve|unos minutos|minutos|seguida)|enseguida|pronto|mas tarde|ahora|ya mismo)\b[^.!?\n]*\bte (?:l[oa] )?(?:confirmamos|contactamos|escribimos|llamamos|confirmo)\b/,
@@ -760,6 +763,14 @@ export function refundNotMadeNote(canHandOff: boolean): string {
   );
 }
 
+/** DINERO · Review r24 (m1): told to the AI, once, when it offers a product at another price. */
+export function wrongPriceNote(): string {
+  return (
+    'Tu mensaje NO se envió: le da al cliente un precio que no es el del catálogo, y el pedido se crea con el del catálogo. ' +
+    'Busca el producto con la herramienta del catálogo y escribe ese precio, sin rebajas; si son varios, suma esos precios. '
+  );
+}
+
 /** Told to the AI, once, when its text gives for done a change that no tool made. */
 export function nothingChangedNote(records: readonly TextedRecord[], canHandOff: boolean): string {
   return (
@@ -891,7 +902,7 @@ export function readText({ kind, number, saved }: KnownRecord): string {
     ...(state ? [`estado: ${state}`] : []),
     ...(when ? [when] : []),
     ...(saved?.total !== undefined ? [`total ${money(saved.total)}`] : []),
-    ...(saved?.pending ? [`por pagar ${money(saved.pending)}`] : []),
+    ...(saved?.pending ? [`por pagar ${money(saved.pending)}`] : kind === 'order' && saved?.pending === 0 ? ['pagado'] : []),
   ].join(', ');
 }
 

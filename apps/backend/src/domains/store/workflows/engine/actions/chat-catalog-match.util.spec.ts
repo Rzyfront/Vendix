@@ -166,6 +166,21 @@ describe('QUI-1547 · matchChatCatalog', () => {
     for (const [query, name] of [['amburguesa', 'Hamburguesa Doble'], ['hamburgesas', 'Hamburguesa Doble'], ['piza', 'Pizza Hawaiana'], ['ensalda', 'Ensalada César'], ['maltiada', 'Malteada de Fresa']]) expect(found(query)[0]).toBe(name);
   });
 
+  it('review r24 (n1): «burguer», «peluqueria» and the menu find what the store sells', () => {
+    const entry = (id: number, name: string, category: string) => chatCatalogEntry({ id, name, variants: [], categories: [category] });
+    const food = [entry(1, 'Gaseosa 400 ml', 'Bebidas'), entry(2, 'Hamburguesa Doble', 'Hamburguesas'), entry(3, 'Menú del día', 'Almuerzos')];
+    const found = (query: string, list = food) => matchChatCatalog(query, list).map((e) => e.id);
+    expect(found('burguer')).toEqual([2]);
+    for (const query of ['menu', 'Menú', 'el menú', 'me muestras la carta', 'muéstrame el catálogo']) expect(found(query).sort()).toEqual([1, 2, 3]);
+    expect(found('menu')[0]).toBe(3);
+    for (const query of ['que tienes de comer', '¿Qué tienes de comer?', 'qué hay para almorzar']) expect(found(query)).toEqual([2, 3]);
+    expect(found('que tienes de tomar')).toEqual([1]);
+    expect(found('menu del dia')).toEqual([3]);
+    const salon = [entry(1, 'Corte de cabello', 'Cabello'), entry(2, 'Manicure', 'Uñas')];
+    expect(found('peluqueria', salon)).toEqual([1]);
+    expect(found('corte de cabello', salon)).toEqual([1]);
+  });
+
   it('says nothing matches instead of inventing', () => {
     expect(names('bicicleta')).toEqual([]);
     expect(names('   ')).toEqual([]);

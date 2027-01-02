@@ -88,6 +88,7 @@ import {
   noDataSummary,
   notDoneSummary,
   readText,
+  wrongPriceNote,
   nothingChangedNote,
   nothingClosedNote,
   paymentNotSavedNote,
@@ -102,7 +103,9 @@ import { plainAnswer } from './workflow-agent-plain-answer.logic';
 import { gaveTheirData, leftWaiting } from './workflow-agent-sale-data.logic';
 import { Talk, Wish, inPlay, wishOf } from './workflow-agent-aim.logic';
 import { GateContext, GateStop, asksForMore, gateStop, informationOf, summaryOf, talksOfSaved, templateStop } from './workflow-agent-gate.logic';
+import { chatCatalogPrices } from './actions/chat-catalog';
 import { REPEATED_WITHIN_MS, savedNote } from './actions/chat-sale.util';
+import { CatalogPrice } from './workflow-agent-prices.logic';
 import {
   AgentTemplate,
   WorkflowAgentTemplatesService,
@@ -249,6 +252,10 @@ interface TurnState {
   gaveBefore: boolean;
   /** What was said since the last thing created in this chat. */
   talk: Talk;
+  /** What the owner (the rules) and the people of the store in the chat wrote. */
+  store: string;
+  /** DINERO · Catalog prices of what the chat and the last text name. */
+  catalog: CatalogPrice[];
 }
 
 const lastSaid = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
@@ -499,6 +506,8 @@ export class WorkflowAgentStepService {
       closes: !!agent.on_close,
       gaveBefore: gaveBefore([...rows].reverse()),
       talk: talkSince([...rows].reverse(), records),
+      store: [agent.rules, ...rows.filter((row) => row.direction === 'outbound' && row.sent_by_user_id).map((row) => row.body ?? '')].join('\n'),
+      catalog: [],
     };
     const messages: WorkflowAiRunInput['messages'] = [
       {
@@ -624,6 +633,7 @@ export class WorkflowAgentStepService {
           return sent;
         }
         const text = said;
+        await this.learnPrices(storeId, turn, text);
         const stop = gateStop(text, this.gateContext(turn));
         this.keepSummary(turn, text);
         if (stop) {
@@ -687,6 +697,7 @@ export class WorkflowAgentStepService {
           };
         } else if (isReply) {
           calls += 1;
+          await this.learnPrices(storeId, turn, rawArgs);
           const ready = this.templateArgs(turn, templates, rawArgs, tool.fixed);
           if ('stop' in ready) {
             // Review r16 (M1): like a text that is not true, it is told once; then a person follows.
@@ -936,7 +947,29 @@ export class WorkflowAgentStepService {
       closes: turn.closes,
       gaveBefore: turn.gaveBefore,
       wish: this.wish(turn),
+      catalog: turn.catalog,
+      store: turn.store,
+      talk: this.talkOf(turn),
     };
+  }
+
+  private talkOf(turn: TurnState): string {
+    return turn.talk.map(({ content }) => String(content ?? '')).join('\n');
+  }
+
+  /**
+   * DINERO · Review r24 (m1): what the products of the talk and of `text` cost
+   * in the catalog, to compare the prices the AI gives. Best effort: without
+   * them no price is stopped.
+   */
+  private async learnPrices(storeId: number, turn: TurnState, text: string): Promise<void> {
+    turn.catalog = [];
+    if (!/\d{3}|\bmil\b/.test(text)) return;
+    try {
+      turn.catalog = await chatCatalogPrices(this.prisma, storeId, `${this.talkOf(turn)}\n${text}`);
+    } catch (e) {
+      this.logger.warn(`Catalog prices of store ${storeId} not read: ${(e as Error)?.message}`);
+    }
   }
 
   private wish(turn: TurnState): Wish {
@@ -958,7 +991,8 @@ export class WorkflowAgentStepService {
       kind: stop.kind ?? (close && close !== 'handoff' ? close : 'order'),
       args: {},
       error: NEVER_CREATED,
-      unclear: stop.reason === 'unclear',
+      // A wrong price gave nothing for created: with the right one there is nothing to finish.
+      unclear: stop.reason === 'unclear' || !!stop.price,
       notDone: existing || (!close && !stop.kind),
     };
   }
@@ -996,6 +1030,7 @@ export class WorkflowAgentStepService {
     const quoted = (note: string): string => `${note} ${stoppedQuote(stop.said)}`.trim();
     if (stop.payment) return quoted(paymentNotSavedNote(canHandOff));
     if (stop.refund) return quoted(refundNotMadeNote(canHandOff));
+    if (stop.price) return quoted(wrongPriceNote());
     if (records.length > 0) return quoted(nothingChangedNote(records, canHandOff));
     return stop.reason === 'claims' && stop.kind ? falseClaimNote([stop.kind], canClose, canHandOff, stop.said) : quoted(nothingClosedNote(canClose, canHandOff));
   }
@@ -1071,6 +1106,7 @@ export class WorkflowAgentStepService {
     const lost = turn.failed ?? turn.attempt;
     const records = this.liveRecords(turn);
     this.keepSummary(turn, said);
+    await this.learnPrices(loaded.instance.store_id, turn, said);
     const stop = said ? gateStop(said, this.gateContext(turn)) : null;
     const silent = !said && (!!lost || !!loaded.stage.agent?.on_close);
     const done = !!turn.pending || turn.receipts.length > 0;
@@ -1254,17 +1290,20 @@ export class WorkflowAgentStepService {
         },
       });
       for (const row of rows) {
+        // DINERO · Review r15 (M1): the same balance that `orders_status` gives.
+        const pending = orderBalanceDue(row as Parameters<typeof orderBalanceDue>[0]);
+        const total = Number(row.grand_total);
         records.push({
           kind: 'order',
           number: row.order_number,
-          text: `Pedido ${row.order_number}, total $${Number(row.grand_total).toLocaleString('es-CO')}${linesText(row.order_items)}`,
+          // Review r24 (M1): with its state and what is left to pay, the AI does not charge it twice.
+          text: `${readText({ kind: 'order', number: row.order_number, live: true, saved: { state: row.state, total, pending } })}${linesText(row.order_items)}`,
           created_at: row.created_at ?? new Date(0),
           live: !['delivered', 'finished'].includes(row.state),
           saved: {
             state: row.state,
-            total: Number(row.grand_total),
-            // DINERO · Review r15 (M1): the same balance that `orders_status` gives.
-            pending: orderBalanceDue(row as Parameters<typeof orderBalanceDue>[0]),
+            total,
+            pending,
             lines: savedLines(row.order_items),
             address: savedNote(row, 'Dirección') || undefined,
             notes: [row.notes, ...(row.order_items ?? []).map((item) => item.notes)].filter(Boolean).join('\n'),

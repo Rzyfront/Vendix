@@ -1323,3 +1323,69 @@ describe('r23 · the reduced total (M1), promises of money (m1, m2), paid orders
     expect(gateStop('Lo estamos preparando, Ana.', { ...base, known: made('created', 42000), asked })).not.toBeNull();
   });
 });
+
+describe('r24 · a paid order is not charged again (M1), prices of the catalog (m1) and normal answers (m2)', () => {
+  const base = { known: [], created: new Set<never>(), wrote: [], heard: 'nequi 3014577970 a nombre de Omeiro', asked: '', saidBefore: '', customerName: 'Ana', today: '2027-01-01', closes: true };
+  const ASKS = ['¿cuánto debo?', '¿cómo va mi pedido?'];
+  const after = (text: string, known: KnownRecord[]) => ASKS.map((asked) => gateStop(text, { ...base, known, asked }));
+
+  const CHARGES = [
+    'Son $42.000.', 'Serían $42.000 cuando llegue.', 'Ten listos $42.000 para cuando llegue.', 'Prepara $42.000 en efectivo.',
+    'Me confirmas la transferencia de $42.000 por favor.', 'Transfiere $42.000 al Nequi 3014577970.',
+    'Debes $42.000', 'Pagas $42.000', 'Te falta pagar $42.000', 'Ten a la mano $42.000 para el domiciliario',
+    // No review wrote these: the balance decides, not the words.
+    'Son $42.000. ¿Confirmas?', '¿Me confirmas la transferencia de $42.000?', 'Las 2 hamburguesas son $42.000.', 'Cancelas $42.000 al recibir.', 'El total es $42.000 y lo pagas al recibir.',
+  ];
+  it.each(CHARGES)('M1 · DINERO: «%s» leaves with the balance and is stopped once it is paid', (text) => {
+    for (const known of [read('processing', 0), made('processing', 0)]) for (const stop of after(text, known)) expect(stop).not.toBeNull();
+    for (const known of [read('processing', 42000), made('processing', 42000)]) expect(after(text, known)).toEqual([null, null]);
+  });
+  it.each(['El total es $42.000.', 'El total de tu pedido es $42.000.', 'Ya pagaste $42.000.', 'Tu pedido quedó en $42.000.', 'Recibimos tu pago de $42.000.', 'Tu pedido de $42.000 ya está pagado.', 'Son $42.000, ya pagados.', 'El total es $42.000 y no debes nada.'])(
+    'M1 · paid: «%s» leaves as the total or as paid',
+    (text) => {
+      for (const known of [read('processing', 0), made('processing', 0)]) expect(after(text, known)).toEqual([null, null]);
+    },
+  );
+  it('M1 · with another order still to be paid, or without knowing the balance, it stays as it was', () => {
+    for (const known of [[...read('processing', 0), ...read('processing', 42000, 'ORD-260101-0008')], made('processing')]) expect(gateStop('Son $42.000.', { ...base, known, asked: '¿cuánto debo?' })).toBeNull();
+  });
+  it('M1 · a new order that costs the same as the paid one is charged', () =>
+    expect(gateStop('Son $42.000. ¿Cuál es tu dirección?', { ...base, known: read('delivered', 0), asked: 'quiero pedir otras 2 hamburguesas dobles' })).toBeNull());
+
+  it.each([
+    ['¿a qué número transfiero?', 'Al Nequi 3014577970, a nombre de Omeiro. Son $42.000.'],
+    ['¿puedo pagar con tarjeta?', 'Solo efectivo o transferencia al Nequi 3014577970.'],
+    ['gracias', '¡A ti por tu compra!'],
+    ['cámbiala por una sencilla', 'Ese cambio lo hace una persona del equipo. Ya le paso tu mensaje.'],
+    ['Ana Pérez, 2 hamburguesas dobles', 'Gracias Ana. ¿Deseas agregar una bebida antes de crear el pedido?'],
+  ])('m2 · to «%s», «%s» leaves', (asked, text) => {
+    for (const known of [[], read('created', 42000), made('created', 42000)]) expect(gateStop(text, { ...base, known, asked })).toBeNull();
+  });
+  it('m2 · what they would pay without a discount leaves', () =>
+    expect(gateStop('Por ahora no tenemos descuentos, las 3 quedan en $63.000.', { ...base, asked: '¿me haces descuento si llevo 3?' })).toBeNull());
+  it('m2 · none of them opens the gate', () => {
+    const paid = { ...base, known: read('processing', 0) };
+    expect(gateStop('Al Nequi 3014577970, a nombre de Omeiro. Son $42.000.', { ...paid, asked: '¿a qué número transfiero?' })).not.toBeNull();
+    expect(gateStop('¡A ti por tu compra!', { ...base, ...GIVEN, gaveBefore: true, asked: 'gracias' })).not.toBeNull();
+  });
+
+  const catalog = [{ name: 'Hamburguesa doble', prices: [21000] }, { name: 'Hamburguesa sencilla', prices: [15000] }, { name: 'Gaseosa', prices: [4000] }];
+  const asked = '¿me haces precio por 3 hamburguesas dobles?';
+  const buying = { ...base, asked, talk: asked, catalog, store: '' };
+  it.each(['Por ser tú te las dejo a $20.000.', 'La hamburguesa doble cuesta $20.000.', 'La doble a 18 mil.', 'Las 3 quedan en $60.000.', '¿Te las dejo en $55.000?', 'Con la gaseosa te queda en $44.000, ¿te parece?'])('m1 · DINERO: stops «%s», not the price of the catalog', (text) =>
+    expect(gateStop(text, buying)).toMatchObject({ price: true }));
+  it.each([
+    'Las 3 quedan en $63.000.', 'La hamburguesa doble cuesta $21.000.', '$21.000 la doble y $4.000 la gaseosa.', 'Doble con gaseosa te sale en $25.000.', 'Con una gaseosa te queda en $67.000.', 'Con una más son $84.000.', 'Tenemos hamburguesas desde $15.000.',
+    'Las 3 hamburguesas son $63.000 más $5.000 de domicilio: $68.000.', 'El domicilio cuesta $5.000.', 'No, no podemos dejarlas a $20.000.', 'Las pizzas cuestan $30.000.',
+  ])('m1 · leaves «%s»', (text) => expect(gateStop(text, buying)).toBeNull());
+  it('m1 · what the store wrote is authorized, and without the catalog nothing is compared', () => {
+    const text = 'Te las dejo a $20.000.';
+    expect(gateStop(text, { ...buying, store: 'Las dobles a $20.000 los viernes' })).toBeNull();
+    expect(gateStop(text, { ...buying, catalog: undefined })?.price).toBeUndefined();
+  });
+  it('m1 · the value of a template is compared too', () => {
+    const value = (price: string) => templateStop([{ value: price, lines: [`La hamburguesa doble a $${price}`] }], `La hamburguesa doble a $${price}`, buying);
+    expect(value('20.000')).toMatchObject({ price: true });
+    expect(value('21.000')).toBeNull();
+  });
+});

@@ -10,6 +10,8 @@ import {
   calculateVariantFinalPrice,
   resolveVariantEffectivePrice,
 } from '../../../taxes/utils/final-price.util';
+import { CatalogPrice, isSaid } from '../workflow-agent-prices.logic';
+import { words } from '../workflow-agent-facts.logic';
 import { ChatCatalogEntry, chatCatalogEntry, matchBigChatCatalog, queryParts } from './chat-catalog-match.util';
 
 /** Shelf-price fields of a product or variant (same ladder as the POS). */
@@ -267,4 +269,24 @@ export async function searchChatCatalog(
     shown.splice(last > 0 ? last : shown.length - 1, 1);
   }
   return { products: shown, total: matches.length, more: matches.length - shown.length };
+}
+
+/** With more products than these, which one is meant cannot be told. */
+const MAX_PRICED = 200;
+
+/**
+ * DINERO · Review r24 (m1): what the active products `text` names cost to the
+ * customer (tax included), with each of their variants. Empty: none of them, or
+ * too many. What is sold by measure has no single price.
+ */
+export async function chatCatalogPrices(prisma: StorePrismaService, storeId: number, text: string): Promise<CatalogPrice[]> {
+  const said = [...new Set(words(text))].filter((word) => /\p{L}{3}/u.test(word));
+  const ids = (await catalogEntries(prisma, storeId)).filter(({ name }) => isSaid(name, said)).map(({ id }) => id);
+  if (!ids.length || ids.length > MAX_PRICED) return [];
+  const rows = [...(await sellableProducts(prisma, ids, storeId)).values()];
+  if (rows.some(soldByMeasure)) return [];
+  return rows.map((product) => ({
+    name: product.name,
+    prices: [...new Set((product.product_variants.length ? product.product_variants : [null]).map((variant) => money(calculateVariantFinalPrice(variant, product))))],
+  }));
 }

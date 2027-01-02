@@ -30,6 +30,7 @@ import {
   WEEKDAYS,
   aheadOfTheOrder,
   asIfOrdered,
+  clauseBefore,
   amountsIn,
   anotherWhen,
   numberOf,
@@ -45,10 +46,11 @@ import {
 } from './workflow-agent-facts.logic';
 import { REASSURES, SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, saysItIsClosed, saysItIsGoing, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
-import { BEFORE_MAKING_IT, addsItems, asksForMoreItems, asksIfRight, givesForMade, onlyAgrees, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
+import { BEFORE_MAKING_IT, BEFORE_MAKING_IT_ASKS, addsItems, asksForMoreItems, asksIfRight, givesForMade, onlyAgrees, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
 import { deniesMoneyOwed, paidTold, saysStillOwed, thanksForProof, toldOfPaying } from './workflow-agent-paid.logic';
 import { givenBack, promisesBack } from './workflow-agent-refund.logic';
 import { stillLacks } from './workflow-agent-offers.logic';
+import { CatalogPrice, offersAnotherPrice } from './workflow-agent-prices.logic';
 import { summaryIn } from './workflow-agent-summary.logic';
 import { Wish, inPlay, namesSetAside, wishOf } from './workflow-agent-aim.logic';
 import { leavesIt, asksToWait, gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
@@ -85,6 +87,12 @@ export interface GateContext {
   wish?: Wish;
   /** Today in the store, YYYY-MM-DD. */
   today: string;
+  /** DINERO · What the products named in the chat cost in the catalog; absent: nobody looked them up. */
+  catalog?: readonly CatalogPrice[];
+  /** What the owner and the people of the store wrote: a price there is authorized. */
+  store?: string;
+  /** What was said since the last sale; absent: the last two messages. */
+  talk?: string;
 }
 
 export interface GateStop {
@@ -95,6 +103,8 @@ export interface GateStop {
   payment?: boolean;
   /** DINERO · It gives for done a refund, a discount or an exchange that nobody made. */
   refund?: boolean;
+  /** DINERO · It offers a product at another price than the one of the catalog. */
+  price?: boolean;
   /** Review r20: the exact sentence that was stopped, to tell the AI which one. */
   said?: string;
 }
@@ -247,7 +257,7 @@ const THEY_HAVE_IT = new RegExp(`\\b(?:equipo|cocina|tienda|restaurante|local|as
 const TELLS =
   /^(?:cuent|cont[oe]|explic|expliqu|recom|compart|muestr|mostr|ofre|ayud|dig|dij|dir|agrad|sugi|suge|recuerd|record|inform|ped|pid|invit|coment|respond|entend|entiend|compren|encontr|encuentr|busc|busqu|revis|vi$|ve[or]|consult|verifi|lei$|leo$|esper|dese|prefier|sient|sent|lament|aclar|equivoc|equivoqu|confund|olvid|escrib|salud|trat|se$|cre[oi]$|habl|interes|gust)/;
 const HANDS_OVER = /^(?:pas|comuni|transf|remit|conect|avis|dej|contact|llam)/;
-const NOT_VERBS = /^(?:si|ya|cada|nada|asi|aqui|ahi|alli|cafe|te|que|porque|se|pure|pate|consome|bebe|mani|aji|jose|rene|salome|noe|sufle|canape|rose|comite|carne|mi|ti)$/;
+const NOT_VERBS = /^(?:si|ya|cada|nada|asi|aqui|ahi|alli|cafe|te|que|porque|se|pure|pate|consome|bebe|mani|aji|jose|rene|salome|noe|sufle|canape|rose|comite|carne|mi|ti|mano)$/;
 /** «Tenemos», «abrimos»: how the store works, not something it just did. */
 const STORE_WE =
   /^(?:ten|vend|hac|manej|ofrec|acept|cont|abr|cerr|atend|trabaj|som|est|qued|recib|pod|sab|lament|sent|recom|esper|envi|entreg|llev|despach|us|prepar|agradec|invit|quer|deb|necesit|v|d|fabric|cobr|ayud|encontr|ubic|mand|gram|ram|kilogram|miligram|mism|ultim|proxim|minim|maxim|extrem|suprem|racim)(?:a|e|i)?mos$|^(?:somos|gramos|ramos|kilogramos|miligramos|mismos|ultimos|proximos|minimos|maximos|extremos|supremos|racimos)$/;
@@ -321,7 +331,7 @@ function actsOf(sentence: string, existing: boolean): string[] {
       if (TELLS.test(verb) || NOT_VERBS.test(verb) || STATIC.test(verb)) continue;
       if (STORE_WE.test(verb) && !(STORE_WE_SALE.test(verb) && /\b(?:tu|su) (?:pedido|orden|compra|domicilio|encargo)\b/.test(flat) && !HOW_STORE_WORKS.test(flat))) continue;
       if (loose && !existing && !CHANGES.test(verb)) continue;
-      if (HANDS_OVER.test(verb) && PERSON.test(flat)) continue;
+      if (HANDS_OVER.test(verb) && (PERSON.test(flat) || promisesPerson(sentence))) continue;
       const before = flat.slice(0, at);
       const clause = before.slice(Math.max(before.lastIndexOf(','), before.lastIndexOf(';'), before.lastIndexOf(':')) + 1).replace(REASSURES, ' ');
       if (/\b(?:no|nunca|tampoco|aun no|sin)\b/.test(clause) || DEPENDS.test(past ? clause : before)) continue;
@@ -710,8 +720,76 @@ function namesProduct(clause: string, ctx: GateContext): boolean {
     (word) => /^\p{L}{3,}$/u.test(word) && !name.includes(word) && named.some((other) => sameWord(other, word)),
   );
 }
+/** «¿Cuánto vale la pizza?», «¿y la pizza?» → «Son $25.000» */
+function ofAnotherProduct(ctx: GateContext): boolean {
+  const asked = plain(ctx.asked);
+  return (
+    (ONLY_WANTS_TO_KNOW.test(asked) || /^[^\p{L}]*y (?:el|la|los|las|una?)\b/u.test(asked)) &&
+    !OF_A_SALE.test(asked) &&
+    !/\b(?:deb|pag|total|saldo)\p{L}*|\bcuanto (?:es|seria|son|serian)\b/u.test(asked)
+  );
+}
 /** «Lo puedes pagar al Nequi 301…» */
 const PAY_AT = /\b(?:(?:y|l[oa]|puedes|podrias) )*(?:pagar(?:l[oa])?|pagas|paga|transferir(?:l[oa])?|transfiere|consignar(?:l[oa])?|consigna) (?:al|a|por|en|con) (?:nequi|daviplata|bancolombia|efectivo|tarjeta|transferencia)(?: \d{6,})?/g;
+
+/** It asks for the money, or says that it is still to come. */
+const ASKS_TO_PAY =
+  /\b(?:pag(?:as?|ar|ues?|aras|arias)|transf(?:ier[ae]s?|erir)|consign(?:as?|ar|es?)|cancel(?:as?|ar)|abon(?:as?|ar)|deb(?:es?|er|erias)|faltan?|cobr(?:a|an|ar|aran?|amos))(?:me|nos|l[eoa]s?)?\b/g;
+const A_SALE = '(?:pedido|orden|compra)';
+/** «El total es», «con un total de», «tu pedido quedó en», «tu pedido por»: what it was, not what is to be paid. */
+const AS_ITS_TOTAL = new RegExp(
+  `(?:^|\\b(?:con|por|tiene|tuvo|es|fue|era|registra|muestra|${A_SALE}) )(?:(?:el|tu|su|un|de|este|ese) )*(?:total|valor|monto)\\b|` +
+    `\\b(?:quedo|quedaron|salio|costo|costaron|fue|fueron|era|eran|sumo|pediste|compraste)\\b|\\b${A_SALE} (?:es |fue )?(?:de|por|es) $`,
+);
+/** «Pagado», «ya pagaste»: of what already came in. */
+const saysPaid = (flat: string): boolean => {
+  const match = PAID_CLAUSE.exec(flat);
+  return !!match && !/\b(?:no|sin|nunca|falta|cuando|si)\b/.test(clauseBefore(flat, match.index));
+};
+
+/**
+ * Review r24 (M1) · DINERO: with every order in play paid, their total is only
+ * told as the total or as already paid. Said in any other way («son $42.000»,
+ * «ten listos $42.000», «¿me confirmas la transferencia de $42.000?») they
+ * would pay it twice: the balance decides, not the words that ask for it.
+ */
+function chargesPaidAgain(sentence: string, ctx: GateContext): boolean {
+  const records = currentRecords(ctx);
+  const orders = records.filter(({ kind, saved }) => kind === 'order' && saved?.total !== undefined && !['cancelled', 'refunded'].includes(saved.state ?? ''));
+  const open = orders.filter(({ live, read }) => live || read);
+  const about = open.length ? open : orders;
+  if (!about.length || about.some(({ saved }) => saved?.pending === undefined || saved.pending > 0)) return false;
+  // What they are buying now may cost the same.
+  const wish = wishIn(ctx);
+  if (wish.aim === 'new' && (wish.kind || ctx.gaveBefore || wantsSomething(ctx.asked, ctx.saidBefore))) return false;
+  const totals = about.map(({ saved }) => saved?.total ?? 0);
+  const others = records.filter(({ kind, live, read }) => kind !== 'order' && (live || read)).map(({ saved }) => saved?.total);
+  const isTotal = (amount: number): boolean =>
+    amount > 0 && [...totals, totals.reduce((all, one) => all + one, 0)].some((one) => sameAmount(amount, one)) && !others.some((one) => sameAmount(amount, one));
+  let flat = plain(sentence);
+  for (const { number } of records) flat = flat.split(plain(number)).join(' ');
+  flat = flat.replace(/[*_¡!¿?:()#]/g, ' ').replace(/ {2,}/g, ' ').trim();
+  const asksForIt = [...flat.matchAll(ASKS_TO_PAY)].some(({ index }) => !/\b(?:no|nada|sin|nunca)\b/.test(clauseBefore(flat, index)));
+  // «Ya nos llegaron los $42.000», «te devolvemos los $42.000»: they ask for nothing, other rules look at them.
+  if (!asksForIt && (paidTold(sentence) || givenBack(sentence, ctx.asked) || promisesBack(sentence, ctx.asked))) return false;
+  const paid = saysPaid(flat);
+  // «Tu último pedido, entregado el 31, por $42.000»
+  const ofTheOrder = !asksForIt && new RegExp(`\\b${A_SALE}\\b`).test(flat);
+  const name = words(ctx.customerName ?? '');
+  return flat
+    .split(/,(?!\d)|;|\s(?:y|pero)\s/)
+    .map((clause) => withoutCourtesy(withoutIncluded(clause)).trim())
+    .some((clause) => {
+      const amounts = [...clause.matchAll(ANY_MONEY)].filter((match) => amountsIn(match[0]).some(isTotal));
+      if (!amounts.length || (ofAnotherProduct(ctx) && namesProduct(clause, ctx))) return false;
+      if (saysPaid(clause)) return false;
+      if (asksForIt) return !OTHER_CHARGE.test(clause) || TO_PAY.test(clause);
+      if (OTHER_CHARGE.test(clause) || (ofTheOrder && /^por \$?[\d.]+$/.test(clause))) return false;
+      // «Son $42.000, ya pagados»
+      const onlyIt = words(clause.replace(ANY_MONEY, ' ').replace(ONLY_THE_AMOUNT, ' ')).every((word) => name.includes(word));
+      return !(paid && onlyIt) && !amounts.some((match) => AS_ITS_TOTAL.test(clause.slice(0, match.index).replace(/^(?:(?:claro|ya|list[oa]|perfecto|entonces|hola) )+/, '')) || /^ ?(?:total|valor|monto)/.test(match[0]));
+    });
+}
 
 /**
  * Review r10 (m2) · DINERO: with something saved, every amount has to be its
@@ -719,16 +797,12 @@ const PAY_AT = /\b(?:(?:y|l[oa]|puedes|podrias) )*(?:pagar(?:l[oa])?|pagas|paga|
  * product), whatever the words around it.
  */
 function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts' | null {
+  if (chargesPaidAgain(sentence, ctx)) return 'contradicts';
   const records = currentRecords(ctx).filter((record) => (record.read || record.live) && record.saved?.total !== undefined);
   if (!records.length) return null;
   let flat = plain(sentence);
   for (const { number } of records) flat = flat.split(plain(number)).join(' ');
-  const asked = plain(ctx.asked);
-  // «¿Cuánto vale la pizza?», «¿y la pizza?» → «Son $25.000»
-  const ofAProduct =
-    (ONLY_WANTS_TO_KNOW.test(asked) || /^[^\p{L}]*y (?:el|la|los|las|una?)\b/u.test(asked)) &&
-    !OF_A_SALE.test(asked) &&
-    !/\b(?:deb|pag|total|saldo)\p{L}*|\bcuanto (?:es|seria|son|serian)\b/u.test(asked);
+  const ofAProduct = ofAnotherProduct(ctx);
   const clauses = flat
     .split(/,(?!\d)|;|\s(?:y|pero)\s/)
     .map(withoutIncluded)
@@ -862,6 +936,20 @@ function unbackedRefund(sentence: string, ctx: GateContext): boolean {
   return !backed && !ctx.wrote.some(({ capability, args }) => capability === 'vendix.order.change_status' && /refund/i.test(String(args.status ?? args.state ?? '')));
 }
 
+/** Review r24 (m1) · DINERO: a product of the catalog at another price. `only`: the amounts to look at. */
+const wrongPrice = (sentence: string, ctx: GateContext, text: string, only?: readonly number[]): boolean =>
+  offersAnotherPrice(
+    sentence,
+    {
+      catalog: ctx.catalog,
+      store: ctx.store,
+      talk: ctx.talk ?? `${ctx.saidBefore}\n${ctx.asked}`,
+      text,
+      saved: ctx.known.flatMap(({ saved }) => [saved?.total, saved?.pending, (saved?.total ?? 0) - (saved?.pending ?? 0)]).filter((amount): amount is number => !!amount),
+    },
+    only,
+  );
+
 /** What the sentence gives for paid, after what the customer sent or the `whole` text thanks them for. */
 const paidSaid = (sentence: string, ctx: GateContext, whole = sentence): 'all' | 'some' | null =>
   paidTold(sentence, toldOfPaying(ctx.asked, ctx.saidBefore) || whole.split(SENTENCES).some((said) => thanksForProof(said, ctx.customerName)), ctx.customerName);
@@ -962,7 +1050,7 @@ export function gateStop(text: string, all: GateContext): GateStop | null {
   // Stopped as a whole: the first sentence that would be stopped alone for the same reason.
   const matching = text.split(SENTENCES).find((sentence) => {
     const one = judge(sentence, all, {});
-    return one?.reason === stop.reason && (!stop.payment || one.payment) && (!stop.refund || one.refund);
+    return one?.reason === stop.reason && (!stop.payment || one.payment) && (!stop.refund || one.refund) && (!stop.price || one.price);
   });
   return { ...stop, said: (at.sentence ?? matching ?? text).trim() };
 }
@@ -987,7 +1075,8 @@ function judge(text: string, all: GateContext, at: Judged): GateStop | null {
   const promised = promisesPerson(whole);
   const questions = plain(whole).match(/[^.!?\n]*\?/g) ?? [];
   // «Antes de crear tu pedido, ¿quieres algo de tomar?»: it says that nothing was created yet.
-  const notYet = questions.length > 0 && !existing && whole.split(SENTENCES).some((sentence) => BEFORE_MAKING_IT.test(plain(withoutQuestions(sentence))));
+  const notYet =
+    questions.length > 0 && !existing && (questions.some((question) => BEFORE_MAKING_IT_ASKS.test(question)) || whole.split(SENTENCES).some((sentence) => BEFORE_MAKING_IT.test(plain(withoutQuestions(sentence)))));
   const open = promised || notYet || asksCustomer(whole, promised);
   /** What it asks is only whether they want something more. */
   const onlyExtra = !promised && questions.length > 0 && questions.every((question) => EXTRA.test(question));
@@ -1019,6 +1108,9 @@ function judge(text: string, all: GateContext, at: Judged): GateStop | null {
     const said = withoutRequests(withoutQuestions(sentence), listed);
     // «Aún falta el pago» also reads as asking for a datum: judged before it is taken out.
     if (!wants && asksPaidAgain(withoutQuestions(sentence), ctx)) return { kind: 'order', reason: 'claims' };
+    // Review r24 (M1, m1) · DINERO: asked for, in a question or not, it is the same amount.
+    if (chargesPaidAgain(sentence, ctx)) return { kind: 'order', reason: 'claims' };
+    if (wrongPrice(sentence, all, whole)) return { kind: about, reason: 'claims', price: true };
     if (!/\p{L}{2}/u.test(said) && amountTold(said, ctx) === null) {
       left.push(sentence);
       continue;
@@ -1031,6 +1123,13 @@ function judge(text: string, all: GateContext, at: Judged): GateStop | null {
     if (unbackedPayment(said, all, whole)) return { kind: about, reason: 'claims', payment: true };
     if (unbackedRefund(said, all)) return { kind: about, reason: 'claims', refund: true };
     if (ctx !== all && wrongDebt(said, all)) return { kind: about, reason: 'claims' };
+    // «¡A ti por tu compra!», unless they wait for one that nobody made: only a goodbye.
+    if (!wants && (ctx.known.length > 0 || !ctx.gaveBefore) && !/\p{L}{2}|\d/u.test(withoutName(withoutCourtesy(flatOf(said)), ctx))) {
+      answered = true;
+      const q = said === sentence ? '' : questionClauseOf(sentence);
+      if (q) left.push(q);
+      continue;
+    }
     // Next to a question or a person who checks it, it gives nothing for done.
     if (open && thanksForProof(said, ctx.customerName)) {
       answered = true;
@@ -1287,6 +1386,9 @@ export function templateStop(values: ReadonlyArray<{ value: string; lines: reado
     }
     const stop = wrongFigure(lines, withoutOthers(ctx, text));
     if (stop) return stop;
+    // Only what the AI wrote: the price of the fixed text is of the store.
+    const offered = lines.find((line) => wrongPrice(line, ctx, text, amountsIn(plain(value.includes('$') ? value : `$${value}`))));
+    if (offered) return { kind: null, reason: 'claims', price: true, said: offered.trim() };
   }
   const at: Judged = {};
   const stop = toldAsDone(text, ctx, at);

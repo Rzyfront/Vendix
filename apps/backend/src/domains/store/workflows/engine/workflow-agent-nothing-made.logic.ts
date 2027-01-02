@@ -155,7 +155,7 @@ export function saleKindOf(text: string, asked = ''): ClosingKind {
 
 /** When it happens: with nothing created only a proposal («¿confirmas?») may give it. */
 export const WHEN =
-  /\ba las? \d|\b(?:de )?las? \d{1,2}\b(?! \p{L}{3,}s\b)(?! (?:son|suman?|valen?|cuestan?|serian)\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\b(?:hoy|(?<!la )manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b|\b(?:en|de) (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
+  /\ba las? \d|\b(?:de )?las? \d{1,2}\b(?! \p{L}{3,}s\b)(?! (?:son|suman?|valen?|cuestan?|serian|(?:te )?(?:quedan|salen|quedarian|saldrian) (?:en|a|por)(?! [a-z]))\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\b(?:hoy|(?<!la )manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b|\b(?:en|de) (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
 /** A state («confirmado», «en cocina»): the sale being put together has none. «2 empanadas» is not one. */
 const A_STATE = new RegExp(`(?<!\\b(?:\\d+|una?|dos|tres|cuatro|cinco|seis|el|la|los|las|de|con|sin|y) )(?<!\\p{L})${DONE.replace('|pag[oa]|', '|')}|\\b(?:esta|estan|estamos|quedo|quedaron|fue|fueron|sido|siendo|preparacion|proceso|camino|marcha|tuy[oa]s?|suy[oa]s?)\\b`, 'u');
 const SUBJECT = '(?:(?:tus?|sus?|el|la|los|las|cada) (?:\\p{L}+ ){1,4}?|\\d+ (?:\\p{L}+ ){1,4}?|todo )?';
@@ -183,6 +183,8 @@ const ITS_CONTENT: readonly RegExp[] = [
 ];
 /** «Antes de crear tu pedido»: it says itself that nothing was created yet. */
 export const BEFORE_MAKING_IT = new RegExp(`^[^\\p{L}]*(?:(?:list[oa]|perfecto|claro|ok|gracias|\\p{L}+),? )*antes de (?:crear|registrar|confirmar|enviar|montar|pasar|hacer|terminar|finalizar|cerrar|agendar|reservar|completar|procesar) ${THE} ${SALE}[^\\p{L}]*$`, 'u');
+/** «¿Deseas agregar una bebida antes de crear el pedido?»: the question says it. */
+export const BEFORE_MAKING_IT_ASKS = new RegExp(`\\bantes de (?:crear|registrar|confirmar|montar|hacer|terminar|finalizar|cerrar|agendar|reservar|completar)(?:l[oa])? ${THE} ${SALE}`, 'u');
 /** Review r19 (m1) · «Antes de continuar, ¿me confirmas tu dirección?» */
 const BEFORE_GOING_ON = /^(?:\p{L}+ )?antes de (?:continuar|seguir|avanzar|empezar|terminar|finalizar)$/u;
 /** What the AI does to put it together, and what it still needs. */
@@ -368,7 +370,7 @@ const TELL_YOU_WHEN = /^te (?:l[oa] )?avis(?:amos|aremos|o|are) (?:cuando|apenas
 const SETTLES = /\b(?:queda(?:s|n|mos)?|quedo|es|sera|son|va|van|llegan?|sale|salen|nos vemos|te (?:esperamos|espero|veo|llegan?)|l[oa]s? (?:tienes|recibes))\b/g;
 /** «- 10:00 a. m. - 3:00 p. m. ¿Cuál te sirve?»: they still choose. */
 const CHOOSES = /\bcual(?:es)? (?!es\b|son\b|seria)|\bque hor(?:a|ario)\b/;
-const AN_HOUR = /\ba las? \d|\blas? \d{1,2}\b(?! \p{L}{3,}s\b)(?! (?:son|suman?|valen?|cuestan?|serian)\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\ben (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
+const AN_HOUR = /\ba las? \d|\blas? \d{1,2}\b(?! \p{L}{3,}s\b)(?! (?:son|suman?|valen?|cuestan?|serian|(?:te )?(?:quedan|salen|quedarian|saldrian) (?:en|a|por)(?! [a-z]))\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\ben (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
 const OF_AN_HOUR = /^(?:min\p{L}*|horas?|am|pm|unos|unas|aproximadamente|menos|citas?|reserva|turno|mesa|cupo|personas?|ese|esa|este|esta|dia)$/u;
 
 /** «Mañana a las 4», «2 hamburguesas para las 8», «queda mañana»: only the sale and when it is, as settled. */

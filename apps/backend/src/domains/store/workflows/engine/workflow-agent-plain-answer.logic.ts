@@ -90,7 +90,7 @@ const IN_GENERAL =
 /** Said when the sale is over: it wishes something, it tells nothing. */
 const FAREWELLS =
   'buen provecho|(?:que )?(?:l[oa]s? )?disfrut(?:es?|en|al[oa]s?)(?: mucho)?(?: (?:de )?(?:tu|su|la|el) (?:comida|almuerzo|cena|desayuno|compra|dia|tarde|noche))?|' +
-  'a (?:ti|usted|ustedes)(?: por (?:preferir|elegir|escoger|escribir|confiar|comprar|contactar|visitar)\\p{L}*)?(?=[^\\p{L}\\d]*(?:$|[,.;!]))';
+  'a (?:ti|usted|ustedes)(?: por (?:(?:preferir|elegir|escoger|escribir|confiar|comprar|contactar|visitar)\\p{L}*|(?:tu|su) (?:compra|pedido|preferencia|confianza|visita|mensaje)))?(?=[^\\p{L}\\d]*(?:$|[,.;!]))';
 const FAREWELL = new RegExp(`(?<!\\p{L})(?:${FAREWELLS})(?!\\p{L})`, 'gu');
 
 const COURTESIES = new RegExp(
@@ -128,6 +128,9 @@ const YOU_CAN = /\b(?:pued\p{L}*|podrias?|podemos)\b/u;
 const WRITE_US = /^[^\p{L}]*(?:escribe|envia|cuenta(?! con (?:ello|eso)\b)|dime|dinos|manda|haz|visita|entra|elige|escoge|avisa|llama|mira|consulta)/u;
 /** «Transfiere 42 mil al Nequi 301…»: where the money goes. */
 const PAY_HERE = /^[^\p{L}]*(?:paga|transfiere|consigna)\b.*\b(?:nequi|daviplata|bancolombia|cuenta|llave|pse)\b|^[^\p{L}]*(?:al?|por|en) (?:la )?(?:nequi|daviplata|bancolombia|cuenta|llave)\b[^\p{L}\d]*\d{6,}[^\p{L}\d]*$/u;
+/** «Solo efectivo o transferencia al Nequi», «al Nequi 301…, a nombre de Omeiro»: how the store is paid, and no other word. */
+const PAID_BY =
+  /^[^\p{L}]*(?:(?:solo|solamente|unicamente|por ahora|en|con|por|al?|la|el|o|y|e|cuenta|llave|pago|contra ?entrega|contraentrega|numero|\d{6,}) ?[^\p{L}\d]*)*(?:efectivo|transferencias?|nequi|daviplata|bancolombia|pse|tarjetas?|datafono)\b(?:[^\p{L}\d]*(?:efectivo|transferencias?|consignacion|nequi|daviplata|bancolombia|pse|tarjetas?|datafono|credito|debito|ahorros|corriente|en|con|por|al?|la|el|o|y|e|cuenta|llave|numero|\d{6,})(?![\p{L}\d]))*(?:[^\p{L}\d]*a nombre de (?:\p{L}+[ .]*){1,5})?[^\p{L}\d]*$/u;
 const I_TELL_YOU = /\b(?:te (?:ayud|cuent|explic|recomiend|recomend|compart)\p{L}*|ayudarte|te dejo (?:el|la|los|las|nuestr\p{L}*))\b/u;
 export const SAVED = new RegExp(
   `(?:registr|anot|guard|actualiz|recib|tom)\\p{L}*\\s+(?:tus?|el|la|los)\\s+(?:${DATUM}|datos|mensaje|pregunta|solicitud)\\b`,
@@ -187,7 +190,7 @@ function sentenceSays(lower: string, item: boolean, existing: boolean): PlainAns
   const denies = SAYS_NO.test(rest) && !(existing && /\bya no\b|\bcancelad|\b(?:sin|no lleva|no va)\b/.test(rest));
   if (
     denies ||
-    [PRICED, OF_THE_STORE, YOU_CAN, WRITE_US, PAY_HERE, I_TELL_YOU, SAVED, ACCOUNT, DEPENDS].some((pattern) => pattern.test(rest)) ||
+    [PRICED, OF_THE_STORE, YOU_CAN, WRITE_US, PAY_HERE, PAID_BY, I_TELL_YOU, SAVED, ACCOUNT, DEPENDS].some((pattern) => pattern.test(rest)) ||
     IN_GENERAL.test(rest) ||
     (itself.test(rest) && !agrees && !OF_THIS_MOMENT.test(rest.replace(/\bcada manana\b/g, ' ')))
   ) {

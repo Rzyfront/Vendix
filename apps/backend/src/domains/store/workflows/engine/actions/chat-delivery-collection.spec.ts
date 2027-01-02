@@ -136,7 +136,6 @@ describe('QUI-1547 · from the chat to the route sheet: who delivers has to coll
   const toDispatch = (over: Record<string, unknown> = {}): Record<string, any> => ({
     ...saved,
     state: 'processing',
-    shipping_address_snapshot: { address_line1: 'Calle 5 # 10-20', city: 'Medellín' },
     addresses_orders_shipping_address_idToaddresses: null,
     customer_id: 9,
     users: { first_name: 'Ana', last_name: 'Pérez', document_number: '123' },
@@ -161,6 +160,8 @@ describe('QUI-1547 · from the chat to the route sheet: who delivers has to coll
     await actions.handlers['vendix.order.create']!(ctx(DELIVERY));
     expect(saved).toMatchObject({ delivery_type: 'home_delivery', channel: 'whatsapp', grand_total: 42000, total_paid: 0, remaining_balance: 42000 });
 
+    // Review r24 (m3): the address is the one the chat saved, nobody types it again.
+    expect(saved.shipping_address_snapshot).toEqual({ address_line1: 'Calle 5 # 10-20, barrio Centro' });
     const order = toDispatch();
     await dispatch(order);
     expect(noteData.needs_collection).toBe(true);
@@ -178,6 +179,7 @@ describe('QUI-1547 · from the chat to the route sheet: who delivers has to coll
   it('an order to pick up keeps being born as before', async () => {
     await actions.handlers['vendix.order.create']!(ctx({ ...DELIVERY, delivery_type: 'pickup', delivery_address: undefined }));
     expect(saved).toMatchObject({ delivery_type: 'pickup', grand_total: 42000, remaining_balance: 0 });
+    expect(saved.shipping_address_snapshot).toBeUndefined();
   });
 
   it('review r21 (M4): a fixed-product WhatsApp delivery still sets unpaid_delivery and keeps address/payment/contact', async () => {

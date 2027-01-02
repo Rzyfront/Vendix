@@ -939,6 +939,11 @@ export class OrdersService {
        * remisión y la ruta lo daban por pagado y el repartidor no lo cobraba.
        */
       unpaid_delivery?: boolean;
+      /**
+       * QUI-1547 — dirección que el cliente escribió en un chat, tal cual. No hay
+       * fila en `addresses`: sin esto la remisión rechaza el domicilio.
+       */
+      delivery_address?: string;
     } = {},
   ) {
     // Enforce store context
@@ -1317,6 +1322,9 @@ export class OrdersService {
               (await this.settingsService.getStoreCurrency()),
             billing_address_id: createOrderDto.billing_address_id,
             shipping_address_id: createOrderDto.shipping_address_id,
+            ...(options.delivery_address
+              ? { shipping_address_snapshot: { address_line1: options.delivery_address } }
+              : {}),
             internal_notes: createOrderDto.internal_notes,
             notes: createOrderDto.notes,
             updated_at: new Date(),
@@ -4312,6 +4320,11 @@ export class OrdersService {
         where: { id },
         data: {
           ...data,
+          // QUI-1547 — la remisión prefiere el snapshot: si solo había la dirección
+          // escrita en el chat y la tienda asigna una, manda la de la tienda.
+          ...(updateOrderDto.shipping_address_id != null && order.shipping_address_id == null
+            ? { shipping_address_snapshot: Prisma.DbNull }
+            : {}),
           ...(order.service_session_id && shippingChanged
             ? { service_version: { increment: 1 } }
             : {}),
@@ -8032,6 +8045,10 @@ export class OrdersService {
             dtoDropsShipment || resolvedDeliveryType === order_delivery_type_enum.pickup
               ? null
               : dto.shipping_address_id ?? existingOrder.shipping_address_id,
+          // Igual que en `update`: la dirección que asigna la tienda reemplaza la escrita en el chat.
+          ...(dto.shipping_address_id != null && existingOrder.shipping_address_id == null
+            ? { shipping_address_snapshot: Prisma.DbNull }
+            : {}),
           shipping_method_id: dtoDropsShipment
             ? null
             : dto.shipping_method_id ?? existingOrder.shipping_method_id,

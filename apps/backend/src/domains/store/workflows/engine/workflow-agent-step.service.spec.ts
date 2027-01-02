@@ -73,6 +73,8 @@ function setup(opts: {
   /** Review r6: orders and bookings already made in this chat, as the database has them. */
   orders?: Array<Record<string, unknown>>;
   bookings?: Array<Record<string, unknown>>;
+  /** Review r24: the active products of the store. */
+  products?: Array<Record<string, unknown>>;
 }) {
   const stage = opts.stage ?? makeStage();
   const chat =
@@ -111,6 +113,9 @@ function setup(opts: {
     withoutScope: () => ({ stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) } }),
     orders: { findMany: jest.fn().mockResolvedValue(opts.orders ?? []) },
     bookings: { findMany: jest.fn().mockResolvedValue(opts.bookings ?? []) },
+    products: {
+      findMany: jest.fn(async ({ where }: any) => (opts.products ?? []).filter((p: any) => (where.id.in ? where.id.in.includes(p.id) : p.id > where.id.gt))),
+    },
     store_settings: {
       findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
     },
@@ -1491,6 +1496,33 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       const paid = { ...SAVED_ORDER, payment_form: '1', remaining_balance: 0, payments: [{ id: 1, state: 'succeeded', amount: 36000 }], refunds: [] };
       const t = await insists(text, { orders: [paid], messages: [inbound('¿les llegó el pago?')] });
       expect(sentText(t)).toBe(text);
+    });
+
+    it('r24 M1 · DINERO: the AI reads the state and what is left to pay, and a paid order is not charged again', async () => {
+      const owed = { ...SAVED_ORDER, payment_form: '2', remaining_balance: 36000, payments: [], refunds: [] };
+      const paid = { ...SAVED_ORDER, payment_form: '1', remaining_balance: 0, payments: [{ id: 1, state: 'succeeded', amount: 36000 }], refunds: [] };
+      const prompt = (t: ReturnType<typeof setup>) => JSON.stringify(t.ai.run.mock.calls[0][0].messages);
+      const messages = [inbound('¿cuánto debo?')];
+      const charged = await insists('Son $36.000.', { orders: [owed], messages });
+      expect(prompt(charged)).toMatch(/ORD-2026-0001[^\n]*total \$36\.000, por pagar \$36\.000/);
+      expect(sentText(charged)).toBe('Son $36.000.');
+      const again = await insists('Son $36.000.', { orders: [paid], messages });
+      expect(prompt(again)).toMatch(/ORD-2026-0001[^\n]*total \$36\.000, pagado/);
+      expect(sentText(again)).toBeUndefined();
+    });
+
+    it('r24 m1 · DINERO: a price that is not the one of the catalog is written again', async () => {
+      const double = {
+        id: 8, name: 'Hamburguesa doble', sku: null, base_price: '21000', product_type: 'prepared', requires_booking: false, is_combo: false, pricing_type: 'unit', price_unit_quantity: 1,
+        track_inventory: false, is_on_sale: false, sale_price: null, product_tax_assignments: [], product_variants: [], product_categories: [], stock_levels: [],
+      };
+      const over = { orders: [], products: [double], messages: [inbound('¿me haces precio por 3 hamburguesas dobles?')] };
+      const t = await insists('', { ...over, aiResults: [says('Por ser tú te las dejo a $20.000.'), says('Cada una cuesta $21.000.')] });
+      expect(t.ai.run.mock.calls[1][0].messages.at(-1).content).toContain('no es el del catálogo');
+      expect(sentText(t)).toBe('Cada una cuesta $21.000.');
+      const allowed = 'Te las dejo a $20.000.';
+      const byStore = await insists(allowed, { ...over, messages: [inbound('hola'), { ...outbound('Hoy las dobles a $20.000'), sent_by_user_id: 4 }, inbound('¿me haces precio por 3 hamburguesas dobles?')] });
+      expect(sentText(byStore)).toBe(allowed);
     });
     const reachesPerson = (t: ReturnType<typeof setup>, text: string) => {
       expect(t.ai.run).toHaveBeenCalledTimes(2);

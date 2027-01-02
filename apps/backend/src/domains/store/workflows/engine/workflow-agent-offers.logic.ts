@@ -13,7 +13,7 @@ const DAYS = '(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)';
 const MONTHS = '(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)';
 export const TIMES = new RegExp(
   [
-    '\\b(?:a |de |desde |hasta |entre )?las? \\d{1,2}(?::\\d\\d)?(?: ?[ap]m\\b)?(?!\\d| (?:son|suman?|valen?|cuestan?|serian)\\b)',
+    '\\b(?:a |de |desde |hasta |entre )?las? \\d{1,2}(?::\\d\\d)?(?: ?[ap]m\\b)?(?!\\d| (?:son|suman?|valen?|cuestan?|serian|(?:te )?(?:quedan|salen|quedarian|saldrian) (?:en|a|por)(?! [a-z]))\\b)',
     '\\b\\d{1,2}:\\d\\d(?: ?[ap]m\\b)?|\\b\\d{1,2} ?[ap]m\\b',
     '\\b(?:en|de|por) la (?:manana|tarde|noche)\\b|\\bal? medio ?dia\\b',
     `\\b(?:(?:el|este|proximo|para|pasado) )*(?:hoy|manana|${DAYS})\\b(?: \\d{1,2}\\b(?!:))?(?: de ${MONTHS}\\b)?`,

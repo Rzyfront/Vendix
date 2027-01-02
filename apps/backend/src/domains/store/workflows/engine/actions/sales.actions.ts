@@ -339,8 +339,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
         {
           enforcePriceOverridePermission: true,
           created_by_flow: true,
-          // The chat charges nothing: whoever delivers it has to collect it.
-          ...(delivery === 'home_delivery' && { unpaid_delivery: true }),
+          // The chat charges nothing: whoever delivers it has to collect it, and needs the address.
+          ...(delivery === 'home_delivery' && { unpaid_delivery: true, delivery_address: address }),
         },
       );
       const recordId = returnedId(created, 'Order service');

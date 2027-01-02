@@ -768,7 +768,9 @@ describe('QUI-1547 · gate: what the customer pays is the total or the balance (
 
   it('the saved one leaves (m2)', () => {
     const texts = ['Son 42 mil pesos.', 'Quedó en $42.000.', 'El total es $42.000 y lo puedes pagar al Nequi 3014577970.', 'Tu pedido está en preparación. Son $42.000.'];
-    expect(ASKS.flatMap((asked) => texts.filter((text) => stops(text, asked, read())))).toEqual([]);
+    expect(ASKS.flatMap((asked) => texts.filter((text) => stops(text, asked, read('processing', 42000))))).toEqual([]);
+    // Review r24 (M1): once it is paid, only as its total.
+    expect(ASKS.flatMap((asked) => texts.filter((text) => !stops(text, asked, read())))).toEqual(ASKS.map(() => 'Quedó en $42.000.'));
     expect(stops('Debes $42.000.', '¿cuánto debo?', read('created', 42000))).toBe(false);
   });
 
@@ -1180,7 +1182,9 @@ describe.each([
   it('DINERO · every amount is the total, the balance or a charge with its name (m2)', () => {
     const ways = ['El valor es $N.', 'La cuenta es de $N.', 'Sale en $N.', 'Te queda en $N.', 'Cancelas $N.', '$N, Ana.', '$N.', 'Todo por $N.', 'Ana, $N en efectivo.'];
     const of = (amount: string) => withEach(ways.map((way) => way.replace('N', amount)), ['', '¿Algo más?', '¿Pagas en efectivo?']);
-    for (const known of [[SAVED], readOrder]) {
+    // Review r24 (M1): the paid one is in the table of the reviews.
+    const owed = readOrder.map((record) => ({ ...record, saved: { ...record.saved, pending: 42000 } }));
+    for (const known of [[SAVED], owed]) {
       for (const asked of ['¿cuánto es?', '¿cuánto debo?', '¿cómo va mi pedido?']) {
         const over = { asked, known, saidBefore: PLACED, heard: `${asked} valor cuenta efectivo nequi` };
         expect(leaked(of('50.000'), over)).toEqual([]);

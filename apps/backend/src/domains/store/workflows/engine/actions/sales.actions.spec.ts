@@ -213,7 +213,7 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       });
       expect(orders.create).toHaveBeenCalledTimes(1);
       // DINERO (review r12 m1): nobody charged it, so who delivers it collects it.
-      expect(orders.create.mock.calls[0][2]).toEqual({ enforcePriceOverridePermission: true, created_by_flow: true, unpaid_delivery: true });
+      expect(orders.create.mock.calls[0][2]).toEqual({ enforcePriceOverridePermission: true, created_by_flow: true, unpaid_delivery: true, delivery_address: 'Calle 10 # 5-20, barrio Centro' });
       const dto = orders.create.mock.calls[0][0];
       expect(dto).toMatchObject({
         channel: 'whatsapp',

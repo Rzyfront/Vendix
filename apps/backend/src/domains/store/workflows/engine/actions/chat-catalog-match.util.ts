@@ -35,7 +35,7 @@ export interface ChatCatalogEntry {
 /** Words that people use for the same thing. A phrase goes with its spaces. */
 const SYNONYMS: readonly (readonly string[])[] = [
   ['gaseosa', 'refresco', 'soda', 'bebida'],
-  ['hamburguesa', 'burger', 'hamburgesa'],
+  ['hamburguesa', 'burger', 'burguer', 'hamburgesa'],
   ['perro caliente', 'hot dog', 'hotdog', 'perro'],
   ['papas fritas', 'papas a la francesa', 'papas francesas', 'papitas fritas'],
   ['papas', 'papitas', 'patatas'],
@@ -59,11 +59,11 @@ const SYNONYMS: readonly (readonly string[])[] = [
   ['alitas', 'alas'],
   ['pedicure', 'pedicura'],
   ['shampoo', 'champu', 'shampu'],
-  ['corte de cabello', 'corte de pelo', 'motilado', 'motilada', 'peluqueada'],
+  ['corte de cabello', 'corte de pelo', 'motilado', 'motilada', 'peluqueada', 'peluqueria'],
 ];
 
 /** Said by some people, never the name on the menu: «pola» looks like «cola» and «pollo». */
-const ONLY_SAID = ['pola'];
+const ONLY_SAID = ['pola', 'peluqueria'];
 
 /** «Una gaseosa» is also any of these; who asks for one of them wants that one. */
 const GASEOSAS = ['gaseosa', 'refresco', 'soda'];
@@ -304,12 +304,33 @@ function* lookUps(query: string): Generator<string, ChatCatalogEntry[], ChatCata
   return lists.length > 1 ? inTurns(lists) : lists[0];
 }
 
+const MENU =
+  /^(?:(?:ver|muestrame|muestras|envias|mandas|pasas|mostrar|enviame|mandame|pasame|regalame|dame|quiero|quisiera|me|puedes|podrias|por favor|cual|es|tienes|tienen|hay) )*(?:(?:el|la|los|las|su|tu|un|una) )*(?:menu|carta|catalogo|comidas?)(?: (?:completo|completa|de hoy|hoy|por favor))*$/;
+const WHAT_THEY_SELL =
+  /^(?:(?:hola|buenas|buenos dias|buenas tardes|buenas noches|y) )*que (?:mas )?(?:tienes|tienen|hay|vendes|venden|ofreces|ofrecen|manejas|manejan)(?: (?:hoy|ahora|disponible|(?:de|para|en) (?:el )?(?:comer|comida|almorzar|almuerzo|cenar|cena|desayunar|desayuno|tomar|beber|menu|carta|catalogo|venta)))*$/;
+const TO_DRINK = /\b(?:tomar|beber)\b/;
+const TO_EAT = /\b(?:comer|comidas?|almorzar|almuerzo|cenar|cena|desayunar|desayuno)\b/;
+const DRINKS = /\b(?:bebidas?|gaseosas?|refrescos?|jugos?|cervezas?|licores|vinos?)\b/;
+
+/**
+ * Review r24 (n1) · «Menú», «¿qué tienes de comer?»: they name no product, they
+ * ask for what the store sells. What has that name («Menú del día») goes first.
+ */
+function withTheMenu(query: string, found: ChatCatalogEntry[], entries: readonly ChatCatalogEntry[]): ChatCatalogEntry[] {
+  const said = normalizeSearchText(query).replace(/[^\p{L}\d ]/gu, ' ').replace(/ +/g, ' ').trim();
+  if (!MENU.test(said) && !WHAT_THEY_SELL.test(said)) return found;
+  const isDrink = (entry: ChatCatalogEntry): boolean => entry.categories.some(({ tokens }) => DRINKS.test(tokens.join(' ')));
+  const wanted = TO_DRINK.test(said) ? entries.filter(isDrink) : TO_EAT.test(said) ? entries.filter((entry) => !isDrink(entry)) : entries;
+  const first = WHAT_THEY_SELL.test(said) ? [] : found;
+  return [...new Set([...first, ...(wanted.length ? wanted : entries)])];
+}
+
 /** Every product that matches, best first. */
 export function matchChatCatalog(query: string, entries: readonly ChatCatalogEntry[]): ChatCatalogEntry[] {
   const steps = lookUps(query);
   let step = steps.next();
   while (!step.done) step = steps.next(matchOne(step.value, entries));
-  return step.value;
+  return withTheMenu(query, step.value, entries);
 }
 
 function matchOne(query: string, entries: readonly ChatCatalogEntry[]): ChatCatalogEntry[] {
@@ -327,7 +348,7 @@ export async function matchBigChatCatalog(
   const steps = lookUps(query);
   let step = steps.next();
   while (!step.done) step = steps.next(await matchBigOne(step.value, entries));
-  return step.value;
+  return withTheMenu(query, step.value, entries);
 }
 
 async function matchBigOne(query: string, entries: readonly ChatCatalogEntry[]): Promise<ChatCatalogEntry[]> {

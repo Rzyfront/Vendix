@@ -5605,6 +5605,31 @@ describe('OrdersService', () => {
       expect(reasons(build([{ id: 2, status: 'cancelled' }, { id: 1, status: 'pending' }]))).toContain(pendingCode);
     });
 
+    it('QUI-1547 — la dirección que asigna la tienda reemplaza la escrita en el chat', async () => {
+      setupContext();
+      const contextSpy = spyContext();
+      const snapshotAfter = async (shipping_address_id: number | null) => {
+        mockPrismaService.orders.update.mockClear();
+        arrangeEditableDraft();
+        mockPrismaService.orders.findFirst.mockReset()
+          .mockResolvedValueOnce({ ...draftOrder, shipping_address_id, shipping_address_snapshot: { address_line1: 'Calle 5' } } as any)
+          .mockResolvedValue({ ...persistedOrder, shipping_address_id: 33 } as any);
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        await service.updateOrderFromEditor(500, fullDto);
+        return mockPrismaService.orders.update.mock.calls
+          .map((c: any[]) => c[0].data)
+          .find((data: any) => data && 'grand_total' in data)?.shipping_address_snapshot;
+      };
+      try {
+        expect(await snapshotAfter(null)).toBe(Prisma.DbNull);
+        expect(await snapshotAfter(33)).toBeUndefined();
+      } finally {
+        contextSpy.mockRestore();
+      }
+    });
+
     it('reutiliza solo la dirección huérfana ya asociada al borrador alias', async () => {
       setupContext();
       const contextSpy = spyContext();

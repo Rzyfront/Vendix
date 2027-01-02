@@ -464,12 +464,14 @@
                         @if (addr.address_line2) {
                           <p class="truncate">{{ addr.address_line2 }}</p>
                         }
-                        <p class="truncate">
-                          {{ addr.city }}, {{ addr.state_province }}
-                          {{ addr.postal_code }}@if (addr.country_code) {
-                            — {{ countryName(addr.country_code) }}
-                          }
-                        </p>
+                        @if (addr.city || addr.state_province) {
+                          <p class="truncate">
+                            {{ addr.city }}, {{ addr.state_province }}
+                            {{ addr.postal_code }}@if (addr.country_code) {
+                              — {{ countryName(addr.country_code) }}
+                            }
+                          </p>
+                        }
                         @if (addr.phone_number) {
                           <p class="customer-address-phone">
                             <app-icon name="phone" size="13"></app-icon>

@@ -1,6 +1,6 @@
 import { CHAT_SELLABLE_WHERE } from '../../../customers/crm/chat-orders/sellable-catalog.util';
 import { sellableStockLevelsWhere } from '../../../inventory/shared/helpers/pos-stock-scope.helper';
-import { searchChatCatalog } from './chat-catalog';
+import { chatCatalogPrices, searchChatCatalog } from './chat-catalog';
 import { chatCatalogEntry, matchBigChatCatalog, matchChatCatalog } from './chat-catalog-match.util';
 
 /** QUI-1547 · Which products the AI of a chat sees, with their price and availability. */
@@ -33,6 +33,20 @@ function setup(rows: ReturnType<typeof product>[], settings: unknown = {}) {
   const prisma = { products: { findMany }, store_settings: { findFirst: jest.fn(async () => ({ settings })) } };
   return { findMany, search: (query: string, limit = 15) => searchChatCatalog(prisma as never, 3, query, limit) };
 }
+
+describe('QUI-1547 · chatCatalogPrices (review r24 m1)', () => {
+  const prices = (rows: ReturnType<typeof product>[], text: string) =>
+    chatCatalogPrices({ products: { findMany: jest.fn(async ({ where }: any) => rows.filter((r) => (where.id.in ? where.id.in.includes(r.id) : r.id > where.id.gt))) } } as never, 3, text);
+
+  it('DINERO: what the named products cost, tax included, and nothing else', async () => {
+    const rows = [product(1, 'Hamburguesa doble', { product_tax_assignments: [{ tax_categories: { tax_rates: [{ rate: '0.08' }] } }] }), product(2, 'Gaseosa')];
+    await expect(prices(rows, 'quiero 2 hamburguesas dobles')).resolves.toEqual([{ name: 'Hamburguesa doble', prices: [10800] }]);
+    await expect(prices(rows, 'hola')).resolves.toEqual([]);
+  });
+
+  it('what is sold by weight has no single price: nothing is compared', async () =>
+    expect(prices([product(1, 'Queso campesino', { pricing_type: 'weight' })], 'queso')).resolves.toEqual([]));
+});
 
 describe('QUI-1547 · searchChatCatalog', () => {
   it('only reads active, sellable products, published online or not', async () => {
