@@ -146,7 +146,7 @@ export class ImportArchiveExportService {
     if (standing !== 'settled') {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, standing === 'late' ? NOT_READY_YET_TEXT : STILL_WRITING_TEXT);
     }
-    const filter = this.archive.filterOf(set, dto);
+    const filter = await this.archive.searchOf(set, dto);
     const rows = await this.archive.count(set, filter);
     if (rows === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, NOTHING_TEXT);
 

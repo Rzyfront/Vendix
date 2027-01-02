@@ -136,11 +136,20 @@ interface NumberSearch {
 
 const cased = (text: string): string[] => [text, text.toUpperCase(), text.toLowerCase(), capitalized(text)];
 
-/** What goes before the number of a document most of the times: «120» is also the «FV-120» written in one column. */
-const USUAL_PREFIXES = ['FV', 'FE', 'FVE', 'FC', 'POS', 'SETT', 'RC', 'CE', 'OC', 'NC', 'ND'];
+/**
+ * What goes before the number of a document most of the times: «120» is also
+ * the «FV-120» written in one column. The ones of each store come from its own
+ * files ({@link ImportArchiveQueryService.ownPrefixes}).
+ */
+const USUAL_PREFIXES = ['FV', 'FE', 'FVE', 'FEV', 'FC', 'FAC', 'FACT', 'POS', 'SETT', 'SETP', 'DS', 'RC', 'CE', 'OC', 'NC', 'ND'];
 /** Siigo and others number each kind of document in series: «FV-1-1234». */
 const USUAL_SERIES = ['FV', 'FC', 'RC', 'CE', 'NC', 'ND'].flatMap((prefix) => Array.from({ length: 9 }, (_, i) => `${prefix}-${i + 1}-`));
 const BETWEEN = ['-', '', ' '];
+
+/** How much of the archive {@link ImportArchiveQueryService.ownPrefixes} reads. */
+const PREFIX_SETS = 200;
+const PREFIX_ROWS = 200;
+const PREFIXES = 200;
 
 /** The longest consecutive another system fills with zeros: «0000000120». */
 const PADDED_DIGITS = 10;
@@ -150,7 +159,8 @@ function paddedFigures(figure: string): string[] {
   return [...new Set([figure, own, ...Array.from({ length: Math.max(0, PADDED_DIGITS - own.length) }, (_, i) => own.padStart(own.length + i + 1, '0'))])];
 }
 
-function numberForms(written: string): Omit<NumberSearch, 'hidden' | 'document'> {
+/** `own`: what the files of the store write before the number, as they do: «FEV-», «POS 2-». */
+function numberForms(written: string, own: readonly string[] = []): Omit<NumberSearch, 'hidden' | 'document'> {
   // «#120» is how some lists write it.
   const number = written.replace(/^#\s*(?=\d)/, '');
   if (/^\d+$/.test(number)) {
@@ -158,7 +168,8 @@ function numberForms(written: string): Omit<NumberSearch, 'hidden' | 'document'>
     const filled = figures.flatMap((figure) => [figure, `#${figure}`, ...USUAL_PREFIXES.flatMap((prefix) => BETWEEN.map((between) => `${prefix}${between}${figure}`))]);
     const prefixed = USUAL_PREFIXES.flatMap((prefix) => BETWEEN.map((between) => `${prefix}${between}${number}`)).flatMap(cased);
     const series = USUAL_SERIES.flatMap((prefix) => [`${prefix}${number}`, `${prefix.toLowerCase()}${number}`]);
-    return { forms: [...new Set([number, ...filled, ...prefixed, ...series])], apart: null };
+    const known = own.flatMap((prefix) => figures.map((figure) => `${prefix}${figure}`));
+    return { forms: [...new Set([number, ...filled, ...prefixed, ...series, ...known])], apart: null };
   }
   const [, prefix, figure] = /^([a-z]{1,6}|[a-z]{1,6}\d{1,3}(?=[\s-]))[\s-]*(\d+)$/i.exec(number) ?? [];
   // «FV-1-2034» may be «FV-1» and «2034»; stuck together it would be another one.
@@ -173,8 +184,8 @@ function numberForms(written: string): Omit<NumberSearch, 'hidden' | 'document'>
 const MAY_BE_A_DOCUMENT = /^#?\s*\d[\d.,\s]{3,}\d(\s*-\s*\d)?$/;
 
 /** `secret`: without it only the numbers in clear are found. */
-function numberSearch(written: string, secret: string | null, storeId: number): NumberSearch {
-  const found = numberForms(written);
+function numberSearch(written: string, secret: string | null, storeId: number, own: readonly string[]): NumberSearch {
+  const found = numberForms(written, own);
   if (!secret) return { ...found, hidden: [], document: null };
   const hidden = found.forms.map((form) => importNumberHmac(secret, storeId, form));
   return {
@@ -548,7 +559,7 @@ export class ImportArchiveQueryService {
   ): Promise<{ data: ImportArchiveListedView[]; next_cursor: string | null; total?: number; notice?: string }> {
     const set = await this.open(archiveId);
     const limit = query.limit ?? 50;
-    const filter = this.filterOf(set, query);
+    const filter = await this.searchOf(set, query);
     const after = query.cursor == null ? null : this.cursorOf(set, filter, query.cursor);
     // Before the rows: what changes after this look only makes them newer.
     const standing = await this.standing(set);
@@ -626,7 +637,7 @@ export class ImportArchiveQueryService {
     const all = await this.setsOf(kind);
     const { open, ...locked } = unlocked(all, await this.missingPermissions(all));
     const limit = query.limit ?? 50;
-    const filter = this.filterOf(open[0] ?? null, query);
+    const filter = await this.searchOf(open[0] ?? null, query);
     const after = query.cursor == null ? null : await this.listedCursor(kind, open, filter, query.cursor);
     // Before the rows: what changes after this look only makes them newer.
     const standings = await this.standings(open);
@@ -920,8 +931,32 @@ export class ImportArchiveQueryService {
 
   // ─── Filters ────────────────────────────────────────────────────────────
 
+  /** {@link filterOf} of what a person looks for: «120» is also the «FEV-120» of this store. */
+  async searchOf(set: ImportArchiveSet | null, dto: ImportArchiveFilterDto): Promise<ImportArchiveFilter> {
+    return this.filterOf(set, dto, /^#?\s*\d+$/.test(dto.number ?? '') ? await this.ownPrefixes() : []);
+  }
+
+  /**
+   * What the files of this store write before the number of their documents.
+   * Only the first and the last rows of each file are read: a file numbers all
+   * its documents alike, and the whole archive may have a million rows.
+   */
+  private async ownPrefixes(): Promise<string[]> {
+    const store = { store_id: this.access.context().store_id };
+    const edge = (order: Prisma.Sql) => Prisma.sql`SELECT x."document_number" FROM "import_archive_entries" x
+      WHERE ${tenantSql(store, 'x')} AND x."archive_id" = a."id" ORDER BY x."row_number" ${order} LIMIT ${PREFIX_ROWS}`;
+    const found = await importScopedQueryRaw<{ prefix: string }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT DISTINCT substring(f."document_number" from '^(.*[^0-9])[0-9]+$') AS prefix
+        FROM (SELECT s."id" FROM "import_archives" s WHERE ${tenantSql(store, 's')} ORDER BY s."id" DESC LIMIT ${PREFIX_SETS}) a
+        CROSS JOIN LATERAL ((${edge(Prisma.sql`ASC`)}) UNION ALL (${edge(Prisma.sql`DESC`)})) f
+        WHERE f."document_number" ~ '[^0-9][0-9]+$' LIMIT ${PREFIXES}`,
+    );
+    return found.map(({ prefix }) => prefix);
+  }
+
   /** `set`: the one to blame if the search is off. */
-  filterOf(set: ImportArchiveSet | null, dto: ImportArchiveFilterDto): ImportArchiveFilter {
+  filterOf(set: ImportArchiveSet | null, dto: ImportArchiveFilterDto, own: readonly string[] = []): ImportArchiveFilter {
     const { date_from, date_to, total_min, total_max, state, reason } = dto;
     if (date_from && date_to && date_from > date_to) throw invalid('La fecha inicial es posterior a la final.');
     if (total_min !== undefined && total_max !== undefined && total_min > total_max) throw invalid('El total mínimo es mayor que el máximo.');
@@ -932,7 +967,7 @@ export class ImportArchiveQueryService {
       ...(date_from ? { date_from } : {}),
       ...(date_to ? { date_to } : {}),
       // Exact, so it goes by the index: as it was typed, FV-1, fv-1 and Fv-1, and also FV1 and FV 1.
-      ...(number ? { number: numberSearch(number, importArchiveSecret(), this.access.context().store_id) } : {}),
+      ...(number ? { number: numberSearch(number, importArchiveSecret(), this.access.context().store_id, own) } : {}),
       ...(document ? { document_hmac: this.hmacOf(set, document) } : {}),
       ...(name ? { name_hmacs: this.nameHmacsOf(set, name) } : {}),
       ...(total_min !== undefined ? { total_min } : {}),

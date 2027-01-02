@@ -36,15 +36,37 @@ export function importArchiveSecret(env: NodeJS.ProcessEnv = process.env): strin
 }
 
 /**
+ * What goes before the document of a person, without accents and in capitals:
+ * the only list of them, for whoever searches, deletes or keeps a row. «PPT»
+ * and «PEP» are not here: their number is another one.
+ */
+const DOCUMENT_WORDS = [
+  'N\\.?I\\.?T\\.?',
+  'C\\.?C\\.?',
+  'C\\.?E\\.?',
+  'T\\.?I\\.?',
+  'RUT',
+  'NUIP',
+  'DNI',
+  'PAS(?:APORTE)?',
+  'CEDULA(?:\\s+(?:DE\\s+)?(?:CIUDADANIA|EXTRANJERIA))?',
+  'TARJETA\\s+(?:DE\\s+)?(?:IDENTIDAD|EXTRANJERIA)',
+  '(?:DOCUMENTO|NUMERO)(?:\\s+DE)?(?:\\s+(?:IDENTIDAD|IDENTIFICACION))?(?:\\s+TRIBUTARIA)?',
+  'IDENTIFICACION(?:\\s+TRIBUTARIA)?',
+];
+const SAID_BEFORE = new RegExp(`^\\s*(?:(?:${DOCUMENT_WORDS.join('|')})[\\s.:#-]*)?(?:N[O°]?[\\s.:#]+|NRO[\\s.:#]*|#\\s*)?(?=[A-Z]*\\d)`);
+
+/**
  * The same document however it is written: «900.123.456-7», «900123456-7»,
- * «NIT 900 123 456», «0900123456» and «9001234567», with its check digit
+ * «NIT 900 123 456», «Cédula No. 52123456», «0900123456» and «9001234567», with its check digit
  * stuck, are one. `null` when it is not one.
  */
 export function canonicalImportDocument(value: string): string | null {
   const text = value
     .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
     .toUpperCase()
-    .replace(/^\s*(N\.?I\.?T\.?|C\.?C\.?|C\.?E\.?|T\.?I\.?|RUT|PAS(APORTE)?)[\s.:#-]*(?=[A-Z]*\d)/, '')
+    .replace(SAID_BEFORE, '')
     .trim();
   const withoutCheckDigit = /^\d[\d.,\s]{4,}\s*-\s*\d$/.test(text) ? text.replace(/\s*-\s*\d$/, '') : text;
   // A numeric cell may come as «900123456.0», or «1,012,345,678.00».

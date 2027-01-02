@@ -31,6 +31,11 @@ describe('El documento en un texto (u6-14)', () => {
     expect(of('1118860776').canonical).toBe('1118860776');
   });
 
+  it.each(['Cédula 52123456', 'Cédula de ciudadanía: 52.123.456', 'C.C. 52123456'])('quien escribe «%s» borra a la misma persona (QUI-1471)', (typed) => {
+    expect(of(typed).canonical).toBe('52123456');
+    expect(of(typed).isIn('52.123.456')).toBe(true);
+  });
+
   it('un pasaporte con letras también, con sus separadores', () => {
     const passport = of('AB-123456');
     expect(passport.isIn('Pasaporte ab 123456')).toBe(true);

@@ -679,6 +679,9 @@ describe('Índice de una fila archivada (u6-02)', () => {
   });
 
   it('un documento ya indexado se sigue encontrando: su HMAC no cambia', () => {
+    // QUI-1471: one list of words, for the search and for «Borrar datos de una persona».
+    expect(new Set(['Cédula 52123456', 'CEDULA: 52.123.456', 'Cédula de ciudadanía No. 52123456', 'C.C. No 52123456', 'Documento de identidad 52123456', 'Nº 52123456', 'N.I.T. 52123456'].map(canonicalImportDocument))).toEqual(new Set(['52123456']));
+    expect(['Cédula de extranjería E123456', 'NOVA123'].map(canonicalImportDocument)).toEqual(['E123456', 'NOVA123']);
     expect(['PPT 5212345', 'PEP 912345678901234', 'CC 52123456', 'AB123456'].map(canonicalImportDocument)).toEqual(['PPT5212345', 'PEP912345678901234', '52123456', 'AB123456']);
   });
 

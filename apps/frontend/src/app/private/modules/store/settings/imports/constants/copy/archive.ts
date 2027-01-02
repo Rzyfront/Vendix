@@ -81,7 +81,7 @@ const SYSTEMS: Readonly<Record<string, string>> = {
   vendix_template: 'Plantilla de Vendix',
 };
 
-const WAYS = { number: 'número', document: 'documento', name: 'nombre', date: 'fecha', year: 'año' } as const;
+const WAYS = { number: 'número', document: 'documento', name: 'nombre', date: 'fecha', month: 'mes', year: 'año' } as const;
 type ImportArchiveWay = keyof typeof WAYS;
 
 /** Screen «Datos del sistema anterior» (ODD §18.5). */
@@ -155,7 +155,7 @@ export const IMPORT_ARCHIVE_COPY = {
   emptyKindDescription: 'Si acabas de importar, espera unos minutos: las estamos guardando.',
   notFoundTitle: 'No encontramos nada con esa búsqueda',
   notFoundNumber: (kind: string): string =>
-    `Hay registros guardados sin número. Busca por el nombre del ${who(kind)}, su documento, la fecha o el total.`,
+    `Ningún registro tiene ese número. Busca por el nombre del ${who(kind)}, su documento, la fecha o el total: algunos archivos no traen número.`,
   notFoundDocument:
     'Escribe el documento completo de la persona. Si buscas una factura, escribe también su prefijo, como «FV-10482», o busca por nombre, fecha o total.',
   /** What was typed is a date outside the ones of «Filtrar». */

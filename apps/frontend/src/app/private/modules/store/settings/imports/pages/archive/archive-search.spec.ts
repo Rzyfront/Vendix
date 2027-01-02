@@ -11,6 +11,11 @@ describe('Lo que se escribe en el buscador (u6-05, §18.5)', () => {
     ['52.123.456', [{ number: '52.123.456' }, { document: '52.123.456' }]],
     ['NIT 900.123.456-7', [{ number: 'NIT 900.123.456-7' }, { document: 'NIT 900.123.456-7' }, { name: 'NIT 900.123.456-7' }]],
     ['Tienda 24', [{ number: 'Tienda 24' }, { name: 'Tienda 24' }]],
+    ['D1', [{ number: 'D1' }, { name: 'D1' }]],
+    ['3M', [{ number: '3M' }, { name: '3M' }]],
+    ['marzo 2024', [{ date_from: '2024-03-01', date_to: '2024-03-31' }, { number: 'marzo 2024' }, { name: 'marzo 2024' }]],
+    ['03/2024', [{ date_from: '2024-03-01', date_to: '2024-03-31' }, { number: '03/2024' }, { document: '03/2024' }]],
+    ['2024-02', [{ date_from: '2024-02-01', date_to: '2024-02-29' }, { number: '2024-02' }, { document: '2024-02' }]],
     ['15/04/2023', [{ date_from: '2023-04-15', date_to: '2023-04-15' }]],
     ['5-4-2023', [{ date_from: '2023-04-05', date_to: '2023-04-05' }]],
     ['15/04/23', [{ date_from: '2023-04-15', date_to: '2023-04-15' }]],
@@ -26,7 +31,7 @@ describe('Lo que se escribe en el buscador (u6-05, §18.5)', () => {
   });
 
   it('un documento se reconoce con o sin su tipo; un número con letras no lo es (u6-16)', () => {
-    for (const typed of ['52.123.456', '900123456-7', 'NIT 900.123.456-7', 'C.C. 52123456', 'cc52123456', 'Cédula: 52 123 456']) {
+    for (const typed of ['52.123.456', '900123456-7', 'NIT 900.123.456-7', 'C.C. 52123456', 'cc52123456', 'Cédula: 52 123 456', 'Cédula 52123456', 'Cédula de ciudadanía No. 52123456', 'Documento 52123456']) {
       expect(isArchiveDocument(typed)).withContext(typed).toBeTrue();
     }
     for (const typed of ['FV-10482', '1032', 'Tienda 24', 'Laura', '', '31/02/2023']) expect(isArchiveDocument(typed)).withContext(typed).toBeFalse();

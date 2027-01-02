@@ -749,6 +749,34 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       });
     });
 
+    it('«120» encuentra el prefijo que usa la tienda: FEV, SETP, FACT, DS o uno propio; el de otra tienda no (QUI-1471, r18)', async () => {
+      await within(async (w, h) => {
+        const row = (number: string) => [number, '2025-03-01', '52123456', 'Laura Gómez', '100'];
+        const numbers = ['FEV-120', 'SETP-120', 'FACT-120', 'DS-120', 'LAZO.120', 'POS 2-120'];
+        const { sets } = await w.keep(h.a, [
+          { ...YEAR_2025, lines: [['Factura', 'Fecha', 'NIT', 'Cliente', 'Total'], ...numbers.map(row), row('LAZO.1200'), row('FEV-12')] },
+        ]);
+        await w.keep(h.b, [{ ...YEAR_2025, lines: [['Factura', 'Fecha', 'NIT', 'Cliente', 'Total'], row('LAZO.120')] }]);
+        w.as(h.a, OWNER);
+        for (const path of [`/${sets[0]}/entries`, '/kinds/historical_sales/entries']) {
+          const { body } = await search(w, path, { number: '120' }).expect(200);
+          expect([path, body.data.map((e: any) => e.document_number).sort()]).toEqual([path, [...numbers].sort()]);
+        }
+      });
+    });
+
+    it('«Cédula 52123456» encuentra a la persona como su número solo (QUI-1471, r18)', async () => {
+      await within(async (w, h) => {
+        const { sets } = await w.keep(h.a, [
+          { ...YEAR_2025, lines: [['Factura', 'Fecha', 'NIT', 'Cliente', 'Total'], ['FV-1', '2025-03-01', '52123456', 'Laura Gómez', '100'], ['FV-2', '2025-03-01', 'Cédula 52.123.456', 'Laura Gómez', '100']] },
+        ]);
+        for (const document of ['52123456', 'Cédula 52123456', 'Cédula de ciudadanía No. 52.123.456']) {
+          const { body } = await search(w, `/${sets[0]}/entries`, { document }).expect(200);
+          expect([document, body.data.length]).toEqual([document, 2]);
+        }
+      });
+    });
+
     it('sin NIT ni prefijo, la venta 10234, la 100234 y la 1002345 se encuentran por su número; una cédula nunca queda en claro (QUI-1471, r15)', async () => {
       await within(async (w, h) => {
         const row = (number: string, name = 'Laura Gómez') => ['2025-03-01', number, name, '100'];

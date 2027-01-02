@@ -241,12 +241,12 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
     expect(text(byId('archive-count'))).toBe('1 venta encontrada');
   });
 
-  it('un número sin resultado dice que hay registros sin número y sugiere cliente, documento, fecha o total', async () => {
+  it('un número sin resultado lo dice y sugiere cliente, documento, fecha o total', async () => {
     await open();
     await type('FV-1');
     await answer([]);
     expect(text()).toContain('No encontramos nada con esa búsqueda');
-    expect(text()).toContain('Hay registros guardados sin número. Busca por el nombre del cliente, su documento, la fecha o el total.');
+    expect(text()).toContain('Ningún registro tiene ese número. Busca por el nombre del cliente, su documento, la fecha o el total: algunos archivos no traen número.');
     button('Limpiar filtros')!.click();
     await painted();
     await answerTo({}, [entry()]);
@@ -636,7 +636,7 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
       await answerTo({ number: 'Tienda 24' }, []);
       await answerTo({ name: 'Tienda 24' }, [], { notice: 'No encontramos ese nombre. Se busca por palabras completas.' });
       expect(text(byId('archive-notice'))).toBe('No encontramos ese nombre. Se busca por palabras completas.');
-      expect(text()).not.toContain('Hay registros guardados sin número');
+      expect(text()).not.toContain('Ningún registro tiene ese número');
     });
 
     it('quien escribió un documento lee la sugerencia de documento; «FV-10482», la de número', async () => {
@@ -645,11 +645,11 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
       await answer([]);
       await answerTo({ document: '52.123.456' }, []);
       expect(text()).toContain('Escribe el documento completo');
-      expect(text()).not.toContain('Hay registros guardados sin número');
+      expect(text()).not.toContain('Ningún registro tiene ese número');
       await type('FV-10482');
       await answer([]);
       await answer([]);
-      expect(text()).toContain('Hay registros guardados sin número');
+      expect(text()).toContain('Ningún registro tiene ese número');
     });
 
     it('un 503 nuestro se lee con sus palabras; otro 503, con las de la pantalla', async () => {
