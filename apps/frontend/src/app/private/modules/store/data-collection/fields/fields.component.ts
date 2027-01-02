@@ -161,6 +161,7 @@ export class FieldsComponent implements OnInit {
       label: 'Editar',
       icon: 'pencil',
       variant: 'primary',
+      opensDetail: true,
       action: (field: MetadataField) => this.openEditModal(field),
     },
     {

@@ -160,6 +160,7 @@ export class NotificationSoundsPageComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (sound: NotificationSoundAdmin) => this.editSound(sound),
       variant: 'info',
     },

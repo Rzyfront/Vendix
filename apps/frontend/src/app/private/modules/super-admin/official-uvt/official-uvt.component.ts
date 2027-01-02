@@ -211,6 +211,7 @@ export class OfficialUvtComponent {
       label: 'Editar',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (item: OfficialUvt) => this.openEdit(item),
     },
   ];

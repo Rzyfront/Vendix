@@ -227,6 +227,7 @@ export class ReservationListComponent {
       icon: 'stethoscope',
       variant: 'primary',
       tooltip: 'Ir a la vista de atención de consulta',
+      opensDetail: true,
       action: (row: any) => this.attendConsultation.emit(row),
       show: (row: any) =>
         row.product?.is_consultation && (row.status === 'confirmed' || row.status === 'in_progress'),
@@ -235,6 +236,7 @@ export class ReservationListComponent {
       label: 'Ver Consulta',
       icon: 'eye',
       variant: 'ghost',
+      opensDetail: true,
       action: (row: any) => this.attendConsultation.emit(row),
       show: (row: any) =>
         row.product?.is_consultation && row.status === 'completed',

@@ -83,13 +83,13 @@
       @defer (on viewport) {
         <tbody>
           @for (item of data(); track $index; let i = $index) {
-            <tr [class]="getRowClasses(i)" (click)="onRowClick(item)"
-              [attr.tabindex]="rowFocusable() ? 0 : null" (keydown.enter)="onRowEnter(item, $event)"
-              [class.clickable-row]="true"
+            <tr [class]="getRowClasses(i)" (appRowClick)="onRowClick(item)"
+              [appRowClickable]="isRowClickable(item)"
+              [class.clickable-row]="isRowClickable(item)"
               [ngClass]="rowClass() ? rowClass()!(item, i) : ''">
               <!-- Selection cell (only when selectable) -->
               @if (selectable()) {
-                <!-- stopPropagation here is what keeps the row's (click)="onRowClick(item)"
+                <!-- stopPropagation here is what keeps the row's (appRowClick)="onRowClick(item)"
                      from firing when the user only wants to tick the checkbox. -->
                 <td class="select-cell" (click)="$event.stopPropagation()">
                   <input

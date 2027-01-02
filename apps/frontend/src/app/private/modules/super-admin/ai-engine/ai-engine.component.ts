@@ -315,6 +315,7 @@ export class AIEngineComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (config: AIEngineConfig) => this.editConfig(config),
       variant: 'info',
     },
@@ -469,6 +470,7 @@ export class AIEngineComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (app: AIEngineApp) => this.editApp(app),
       variant: 'info',
     },
@@ -662,6 +664,7 @@ export class AIEngineComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (agent: AIAgent) => this.editAgent(agent),
       variant: 'info',
     },

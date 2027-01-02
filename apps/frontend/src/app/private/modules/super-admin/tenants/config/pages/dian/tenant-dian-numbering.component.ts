@@ -401,6 +401,7 @@ export class TenantDianNumberingComponent {
       icon: 'edit',
       variant: 'secondary',
       show: () => this.canWrite(),
+      opensDetail: true,
       action: (row: NumberingRow) => this.openEdit(row),
     },
     {

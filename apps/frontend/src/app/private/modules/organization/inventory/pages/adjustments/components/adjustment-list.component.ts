@@ -274,6 +274,7 @@ export class OrgAdjustmentListComponent {
       label: 'Ver detalle',
       icon: 'eye',
       variant: 'secondary',
+      opensDetail: true,
       action: (item: OrgAdjustment) => this.viewDetail.emit(item),
     },
   ];

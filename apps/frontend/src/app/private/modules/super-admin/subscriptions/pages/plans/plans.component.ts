@@ -225,6 +225,7 @@ export class PlansComponent {
       label: 'Ver',
       icon: 'eye',
       variant: 'info',
+      opensDetail: true,
       action: (item: SubscriptionPlan) => this.router.navigate(['/super-admin/subscriptions/plans', item.id]),
     },
   ];

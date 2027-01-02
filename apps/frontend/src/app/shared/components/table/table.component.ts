@@ -8,11 +8,15 @@ import {
   signal,
   computed,
 } from '@angular/core';
+import { outputFromObservable } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
+import { Subject } from 'rxjs';
 import { IconComponent } from '../icon/icon.component';
 import { RowActionsMenuComponent } from '../row-actions-menu/row-actions-menu.component';
 import { TooltipComponent, type TooltipColor } from '../tooltip/tooltip.component';
 import { AppImageDirective } from '../../directives/app-image.directive';
+import { findDetailAction } from './table-actions.util';
+import { RowClickDirective } from '../../directives/row-click.directive';
 
 export interface TableColumn {
   key: string;
@@ -66,6 +70,11 @@ export interface TableAction {
   tooltipComponent?: boolean;
   /** Force the shared tooltip open after an action click; undefined keeps hover behavior. */
   tooltipColor?: TooltipColor | ((item: any) => TooltipColor);
+  /**
+   * Abre el detalle del registro: el clic en la fila (y Enter/Espacio) hace lo
+   * mismo. Con varias marcadas gana la primera visible y habilitada de la fila.
+   */
+  opensDetail?: boolean;
 }
 
 export type TableSize = 'sm' | 'md' | 'lg';
@@ -84,7 +93,7 @@ export type RowSelectionState = 'none' | 'some' | 'all';
   selector: 'app-table',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AppImageDirective, CommonModule, IconComponent, RowActionsMenuComponent, TooltipComponent],
+  imports: [AppImageDirective, CommonModule, IconComponent, RowActionsMenuComponent, RowClickDirective, TooltipComponent],
   templateUrl: './table.component.html',
   styleUrl: './table.component.scss',
 })
@@ -127,8 +136,11 @@ export class TableComponent {
    * derivaba del `title`: ningún consumidor cambia por no declararla.
    */
   readonly rowLabelKey = input<string | null>(null);
-  /** Opt-in: la fila recibe foco con Tab y Enter emite `rowClick`. */
-  readonly rowFocusable = input<boolean>(false);
+  /**
+   * La fila recibe foco con Tab, y Enter/Espacio la abren. Sin valor lo decide
+   * la tabla: sí, cuando alguien escucha `rowClick`.
+   */
+  readonly rowFocusable = input<boolean | undefined>(undefined);
   /**
    * Two-way selection state. The PARENT owns it, so it survives pagination and
    * breakpoint switches. Never mutated in place — every change publishes a NEW
@@ -138,7 +150,9 @@ export class TableComponent {
 
   // --- Outputs ---
   readonly sort = output<{ column: string; direction: SortDirection }>();
-  readonly rowClick = output<any>();
+  /** `Subject` y no `output()` para saber si alguien escucha el clic de la fila. */
+  private readonly rowClick$ = new Subject<any>();
+  readonly rowClick = outputFromObservable(this.rowClick$);
 
   // --- Internal state ---
   readonly sortColumn = signal<string | null>(null);
@@ -221,14 +235,16 @@ export class TableComponent {
   }
 
   onRowClick(item: any): void {
-    this.rowClick.emit(item);
+    this.rowClick$.next(item);
+    findDetailAction(this.actions(), item)?.action(item);
   }
 
-  /** Enter sobre la fila, no sobre un botón de adentro. */
-  onRowEnter(item: any, event: Event): void {
-    if (!this.rowFocusable() || event.target !== event.currentTarget) return;
-    event.preventDefault();
-    this.rowClick.emit(item);
+  /** La fila abre algo: la escucha el padre o tiene una acción `opensDetail`. */
+  isRowClickable(item: any): boolean {
+    return (
+      (this.rowFocusable() ?? this.rowClick$.observed) ||
+      !!findDetailAction(this.actions(), item)
+    );
   }
 
   // ─── Multi-selection helpers ──────────────────────────────────────────

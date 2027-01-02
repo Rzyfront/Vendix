@@ -256,6 +256,7 @@ export class DomainsComponent implements OnInit, OnDestroy {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (domain) => this.editDomain(domain),
       variant: 'info',
     },

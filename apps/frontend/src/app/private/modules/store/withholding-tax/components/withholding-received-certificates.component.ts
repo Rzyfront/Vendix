@@ -230,6 +230,7 @@ export class WithholdingReceivedCertificatesComponent {
       label: 'Ver orden',
       icon: 'eye',
       variant: 'ghost',
+      opensDetail: true,
       action: (item: ReceivedCertificateRow) =>
         void this.router.navigate(['/admin/orders', item.order_id]),
     },

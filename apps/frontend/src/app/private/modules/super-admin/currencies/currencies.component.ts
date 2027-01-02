@@ -127,6 +127,7 @@ export class CurrenciesComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (currency: Currency) => this.editCurrency(currency),
       variant: 'info'},
     {

@@ -578,6 +578,7 @@ export class OrgInvoiceResolutionsComponent {
       icon: 'pencil',
       variant: 'secondary',
       show: (row: OrgResolutionRow) => !row.archived_at,
+      opensDetail: true,
       action: (row: OrgResolutionRow) => this.openEditModal(row),
     },
     {

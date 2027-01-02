@@ -299,6 +299,7 @@ interface SeasonRow extends Season {
                   [hoverable]="true"
                   emptyMessage="No hay planes con ese criterio"
                   emptyIcon="search"
+                  [rowFocusable]="canWrite()"
                   (rowClick)="canWrite() && openForm($event)"
                 />
               }
@@ -325,6 +326,7 @@ interface SeasonRow extends Season {
                   [hoverable]="true"
                   emptyMessage="No hay temporadas con ese criterio"
                   emptyIcon="search"
+                  [rowFocusable]="canWrite()"
                   (rowClick)="canWrite() && openSeasonForm($event)"
                 />
               }
@@ -351,6 +353,7 @@ interface SeasonRow extends Season {
                   [hoverable]="true"
                   emptyMessage="No hay políticas con ese criterio"
                   emptyIcon="search"
+                  [rowFocusable]="canWrite()"
                   (rowClick)="canWrite() && openPolicyForm($event)"
                 />
               }
@@ -377,6 +380,7 @@ interface SeasonRow extends Season {
                   [hoverable]="true"
                   emptyMessage="No hay cupos con ese criterio"
                   emptyIcon="search"
+                  [rowFocusable]="canWrite()"
                   (rowClick)="canWrite() && openAllotmentForm($event)"
                 />
               }

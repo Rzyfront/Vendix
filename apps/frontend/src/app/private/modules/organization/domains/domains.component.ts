@@ -382,6 +382,7 @@ export class DomainsComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (domain: Domain) => this.editDomain(domain),
       variant: 'info'},
     {

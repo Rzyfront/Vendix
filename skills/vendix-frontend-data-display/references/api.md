@@ -21,7 +21,7 @@ Verify against source when an input matters: `apps/frontend/src/app/shared/compo
 
 - `TableColumn`: `key`, `label`, `sortable`, `width`, `align`, `template`, `transform`, `cellClass`, `cellStyle`, `defaultValue`, `badge`, `badgeConfig`, `priority`, `type`, `imageClick`, `badgeTransform`.
 - Priority: `priority >= 2` hidden on mobile, `>= 3` hidden on tablet; without priorities, wide tables hide later columns automatically.
-- `TableAction`: `label`, `icon`, `action`, `variant`, `disabled`, `show`, `tooltip`. `show`/`disabled` may be booleans or item functions.
+- `TableAction`: `label`, `icon`, `action`, `variant`, `disabled`, `show`, `tooltip`, `opensDetail`. `show`/`disabled` may be booleans or item functions.
 - Variants: `primary | secondary | danger | ghost (default) | success | warning | info | gaming | royal | muted | order-pending | order-processing | order-ready | order-delivered | order-cancelled` or `(item) => string`.
 
 ## ItemListCardConfig

@@ -520,6 +520,7 @@ export class ResolutionsPageComponent {
       variant: 'primary',
       show: (row: InvoiceResolution) =>
         !this.managedByOrganization() && !row.archived_at,
+      opensDetail: true,
       action: (row: InvoiceResolution) => this.editResolution(row),
     },
     {

@@ -132,6 +132,7 @@ export class EnabledPaymentMethodsListComponent {
     {
       label: 'Configurar',
       icon: 'settings',
+      opensDetail: true,
       action: (method: StorePaymentMethod) => this.edit.emit(method),
       variant: 'primary',
     },

@@ -1279,7 +1279,7 @@ export class FiscalOperationsComponent {
   ];
 
   readonly declarationActions: TableAction[] = [
-    { label: 'Líneas', icon: 'list-checks', variant: 'ghost', action: (i) => this.loadDeclarationLines(i), disabled: () => this.working() },
+    { label: 'Líneas', icon: 'list-checks', variant: 'ghost', opensDetail: true, action: (i) => this.loadDeclarationLines(i), disabled: () => this.working() },
     { label: 'Recalcular', icon: 'refresh-cw', variant: 'ghost', action: (i) => this.recalculateDeclaration(i), disabled: () => this.working(), show: (i) => ['draft', 'ready', 'needs_review', 'rejected'].includes(i.status) },
     { label: 'Aprobar', icon: 'check-circle', variant: 'success', action: (i) => this.approveDeclaration(i), disabled: () => this.working(), show: (i) => i.status === 'ready' || i.status === 'needs_review' },
     { label: 'Evidencia', icon: 'folder-open', variant: 'ghost', action: (i) => this.attachDeclarationEvidence(i), disabled: () => this.working() },
@@ -1397,6 +1397,7 @@ export class FiscalOperationsComponent {
       icon: 'external-link',
       variant: 'primary',
       show: (item: FiscalOperationEvent) => item.resource_type === 'order' && !!item.resource_id,
+      opensDetail: true,
       action: (item: FiscalOperationEvent) => void this.router.navigate(['/admin/orders', item.resource_id]),
     },
   ];

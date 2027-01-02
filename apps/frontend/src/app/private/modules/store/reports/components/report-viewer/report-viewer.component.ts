@@ -387,6 +387,7 @@ export class ReportViewerComponent {
         icon: rowAction.icon ?? 'eye',
         variant: 'ghost',
         show: (row) => row?.[rowAction.idKey] != null,
+        opensDetail: true,
         action: (row) =>
           void this.router.navigate([rowAction.route], {
             queryParams: { [rowAction.queryParam]: row[rowAction.idKey] },

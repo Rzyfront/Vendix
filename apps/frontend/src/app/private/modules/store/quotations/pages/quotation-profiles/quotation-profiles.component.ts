@@ -188,7 +188,7 @@ export class QuotationProfilesComponent implements OnInit, OnDestroy {
     detailKeys: [{ key: 'id', label: 'Detalle', icon: 'file-text', transform: () => 'Consulta la configuración completa desde la acción de la versión.' }],
   };
 
-  readonly versionActions: TableAction[] = [{ label: 'Ver configuración', icon: 'file-text', variant: 'info', action: (version: QuotationProfileVersion) => this.openVersionConfig(version) }];
+  readonly versionActions: TableAction[] = [{ label: 'Ver configuración', icon: 'file-text', variant: 'info', opensDetail: true, action: (version: QuotationProfileVersion) => this.openVersionConfig(version) }];
 
   readonly dropdownActions = computed<DropdownAction[]>(() => [
     { label: 'Volver', icon: 'arrow-left', action: 'back', variant: 'outline' },
@@ -211,7 +211,7 @@ export class QuotationProfilesComponent implements OnInit, OnDestroy {
   };
 
   readonly tableActions = computed<TableAction[]>(() => [
-    { label: 'Editar', icon: 'edit', variant: 'info', action: (item: QuotationProfile) => this.edit(item), show: () => this.canUpdate() && this.canReadOne(), disabled: (item: QuotationProfile) => this.isPending(item.id) },
+    { label: 'Editar', icon: 'edit', variant: 'info', opensDetail: true, action: (item: QuotationProfile) => this.edit(item), show: () => this.canUpdate() && this.canReadOne(), disabled: (item: QuotationProfile) => this.isPending(item.id) },
     { label: 'Clonar', icon: 'copy', variant: 'secondary', action: (item: QuotationProfile) => this.openClone(item), show: () => this.canCreate(), disabled: (item: QuotationProfile) => this.isPending(item.id) },
     { label: 'Hacer predeterminado', icon: 'star', variant: 'warning', action: (item: QuotationProfile) => this.setDefault(item), show: (item: QuotationProfile) => this.canUpdate() && !item.is_default, disabled: (item: QuotationProfile) => this.isPending(item.id) },
     { label: (item: QuotationProfile) => item.state === 'active' ? 'Desactivar' : 'Activar', icon: 'power', variant: 'muted', action: (item: QuotationProfile) => this.setActive(item), show: () => this.canUpdate(), disabled: (item: QuotationProfile) => this.isPending(item.id) },

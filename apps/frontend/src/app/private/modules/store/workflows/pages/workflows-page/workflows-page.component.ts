@@ -437,6 +437,7 @@ export class WorkflowsPageComponent implements OnInit {
       icon: 'pencil',
       variant: 'info',
       show: (row: WorkflowDefinitionRow) => row.status !== 'archived',
+      opensDetail: true,
       action: (row: WorkflowDefinitionRow) =>
         this.router.navigate(['/admin/workflows', row.id, 'edit']),
     },

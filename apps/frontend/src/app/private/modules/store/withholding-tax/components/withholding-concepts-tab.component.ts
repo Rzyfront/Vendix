@@ -17,6 +17,7 @@ import {
   OfficialConceptsModalComponent,
 } from './official-concepts-modal.component';
 import { ApiErrorService } from '../../../../../core/services/api-error.service';
+import { RowClickDirective } from '../../../../../shared/directives/row-click.directive';
 import { followsLapsedOfficial, formatRatePercent } from '../utils/withholding-rate.util';
 
 /**
@@ -29,6 +30,7 @@ import { followsLapsedOfficial, formatRatePercent } from '../utils/withholding-r
   selector: 'app-withholding-concepts-tab',
   standalone: true,
   imports: [
+    RowClickDirective,
     AlertBannerComponent,
     ButtonComponent,
     IconComponent,
@@ -78,7 +80,7 @@ import { followsLapsedOfficial, formatRatePercent } from '../utils/withholding-r
           </thead>
           <tbody class="divide-y divide-[var(--color-border)]">
             @for (concept of concepts(); track concept.id) {
-              <tr class="hover:bg-[var(--color-surface-secondary)]">
+              <tr class="hover:bg-[var(--color-surface-secondary)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary" (appRowClick)="openEditModal(concept)">
                 <td class="px-4 py-3 text-sm font-mono">{{ concept.code }}</td>
                 <td class="px-4 py-3 text-sm">
                   {{ concept.name }}

@@ -200,6 +200,7 @@ export class TablesManagePageComponent implements OnInit {
       label: 'Editar',
       icon: 'edit-2',
       variant: 'primary',
+      opensDetail: true,
       action: (item: Table) => this.openEdit(item),
     },
     {

@@ -246,6 +246,7 @@ export class TemplatesComponent implements OnInit, OnDestroy {
     {
       label: 'Edit',
       icon: 'edit',
+      opensDetail: true,
       action: (template) => this.editTemplate(template),
       variant: 'info',
     },

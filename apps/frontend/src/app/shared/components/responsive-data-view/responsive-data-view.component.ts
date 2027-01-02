@@ -1,4 +1,6 @@
 import { Component, input, model, output, signal, computed } from '@angular/core';
+import { outputFromObservable } from '@angular/core/rxjs-interop';
+import { Subject } from 'rxjs';
 
 import { TableComponent } from '../table/table.component';
 import { ItemListComponent } from '../item-list/item-list.component';
@@ -79,10 +81,10 @@ export type { ItemListCardConfig, ItemListSize };
           [selectable]="selectable()"
           [rowIdKey]="rowIdKey()"
           [rowLabelKey]="rowLabelKey()"
-          [rowFocusable]="rowFocusable()"
+          [rowFocusable]="isRowFocusable()"
           [(selectedIds)]="selectedIds"
           (sort)="sort.emit($event)"
-          (rowClick)="rowClick.emit($event)"
+          (rowClick)="rowClick$.next($event)"
         ></app-table>
       </div>
     }
@@ -104,9 +106,9 @@ export type { ItemListCardConfig, ItemListSize };
           [selectable]="selectable()"
           [rowIdKey]="rowIdKey()"
           [rowLabelKey]="rowLabelKey()"
-          [rowFocusable]="rowFocusable()"
+          [rowFocusable]="isRowFocusable()"
           [(selectedIds)]="selectedIds"
-          (itemClick)="rowClick.emit($event)"
+          (itemClick)="rowClick$.next($event)"
           (actionClick)="actionClick.emit($event)"
         ></app-item-list>
       </div>
@@ -167,8 +169,8 @@ export class ResponsiveDataViewComponent {
    * lector de pantalla diga lo mismo en escritorio y en móvil.
    */
   readonly rowLabelKey = input<string | null>(null);
-  /** Opt-in: abrir la fila o tarjeta también con Tab y Enter. */
-  readonly rowFocusable = input<boolean>(false);
+  /** Abrir la fila o tarjeta también con el teclado; sin valor, sí cuando alguien escucha `rowClick`. */
+  readonly rowFocusable = input<boolean | undefined>(undefined);
   readonly selectedIds = model<Set<string | number>>(new Set<string | number>());
 
   // Empty state enhanced inputs
@@ -185,7 +187,9 @@ export class ResponsiveDataViewComponent {
     column: string;
     direction: SortDirection;
 }>();
-  readonly rowClick = output<any>();
+  /** `Subject` y no `output()`: tabla y tarjetas solo son clicables si alguien escucha. */
+  protected readonly rowClick$ = new Subject<any>();
+  readonly rowClick = outputFromObservable(this.rowClick$);
   readonly actionClick = output<{
     action: TableAction;
     item: any;
@@ -193,4 +197,8 @@ export class ResponsiveDataViewComponent {
   readonly emptyActionClick = output<void>();
   readonly emptyClearFiltersClick = output<void>();
   readonly emptyRefreshClick = output<void>();
+
+  protected isRowFocusable(): boolean {
+    return this.rowFocusable() ?? this.rowClick$.observed;
+  }
 }

@@ -307,6 +307,7 @@ export class HelpCenterAdminComponent implements OnInit {
       label: 'Editar',
       icon: 'edit-2',
       variant: 'info',
+      opensDetail: true,
       action: (item: HelpArticle) => this.navigateToEdit(item),
     },
     {

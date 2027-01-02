@@ -13,12 +13,13 @@ import { RowActionsMenuComponent } from '../../../../shared/components/row-actio
 import type { TableAction } from '../../../../shared/components/table/table.component';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { arrivalActionLabel, industryAllowsArrival } from '../reservations/utils/booking-industry-actions.util';
+import { RowClickDirective } from '../../../../shared/directives/row-click.directive';
 import { PanelClockPipe } from '../../../../shared/pipes/panel-clock.pipe';
 
 @Component({
   selector: 'app-consultations',
   standalone: true,
-  imports: [PanelClockPipe, IconComponent, CardComponent, BadgeComponent, TooltipComponent, RowActionsMenuComponent],
+  imports: [RowClickDirective, PanelClockPipe, IconComponent, CardComponent, BadgeComponent, TooltipComponent, RowActionsMenuComponent],
   template: `
     <div class="p-4 sm:p-6">
       <!-- Header -->
@@ -180,7 +181,12 @@ import { PanelClockPipe } from '../../../../shared/pipes/panel-clock.pipe';
             </thead>
             <tbody>
               @for (c of consultations(); track c.id) {
-                <tr class="border-t" style="border-color: var(--color-border); background: var(--color-surface)">
+                <tr
+                  class="border-t focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+                  style="border-color: var(--color-border); background: var(--color-surface)"
+                  [appRowClickable]="canOpen(c)"
+                  (appRowClick)="canOpen(c) && goToAttend(c.id)"
+                >
                   <td class="px-4 py-3 whitespace-nowrap" style="color: var(--color-text)">
                     {{ c.start_time.slice(0, 5) | panelClock }}
                   </td>
@@ -326,6 +332,11 @@ export class ConsultationsComponent {
         },
         error: (err) => this.toastService.error(extractApiErrorMessage(err)),
       });
+  }
+
+  /** La fila abre la consulta en los mismos casos que «Atender» y «Ver». */
+  protected canOpen(c: ConsultationBooking): boolean {
+    return c.status === 'in_progress' || c.status === 'completed';
   }
 
   goToAttend(bookingId: number) {
