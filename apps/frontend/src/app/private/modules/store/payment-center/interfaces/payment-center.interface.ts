@@ -88,6 +88,8 @@ export interface PaymentCenterItem {
   validation_source?: PaymentValidator | null;
   /** QUI-1488 · The money was already charged: verifying it does not move it. */
   collected?: boolean;
+  /** Pago de una mesa: verificarlo no emite la factura. */
+  at_table?: boolean;
   /** The store receives notices from its bank; without them the mark reads «Sin verificar». */
   bank_connected?: boolean;
   has_receipt: boolean;
@@ -273,6 +275,13 @@ export interface ValidateResult {
   score: number | null;
   explanation: string | null;
   warning: string | null;
+  /** La orden que este cobro dejó pagada, para sacar su ticket. */
+  order_id?: number;
+  payment_id?: number;
+  /** El pago de la orden se registra después de responder. */
+  await_payment?: boolean;
+  /** `false`: este cobro no emite la factura. */
+  invoice?: boolean;
 }
 
 export interface StoreBankAccount {

@@ -256,6 +256,7 @@ export class DomainsComponent implements OnInit, OnDestroy {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (domain) => this.editDomain(domain),
       variant: 'info',
     },
@@ -265,6 +266,7 @@ export class DomainsComponent implements OnInit, OnDestroy {
       action: (domain) => this.verifyDomain(domain),
       variant: 'secondary',
       disabled: (domain) => domain.status === DomainStatus.VERIFIED,
+      disabledReason: 'El dominio ya está verificado',
     },
     {
       label: 'Eliminar',

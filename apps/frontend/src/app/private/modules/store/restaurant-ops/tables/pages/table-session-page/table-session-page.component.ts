@@ -9,7 +9,7 @@ import {
   canConfirmTablePayments,
 } from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { interval, timeout } from 'rxjs';
+import { interval, timeout, tap } from 'rxjs';
 import {
   CardComponent,
   StickyHeaderComponent,
@@ -89,6 +89,7 @@ import { TableAccountWindowsComponent } from '../../components/table-account-win
 import type { TableAccountAction, TableAccountActionId } from '../../utils/table-actions.util';
 import { VexFabClearDirective } from '../../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { LoyaltyPanelComponent } from '../../../../loyalty-counter/loyalty-panel.component';
+import { finishInBackground } from '../../../../../../../core/utils/finish-in-background.util';
 
 /** Un producto de la cuenta, listo para pintar su línea (QUI-1346). */
 interface SessionLine {
@@ -1621,13 +1622,29 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     const sessionId = this.session()?.id;
     if (!sessionId || this.isConfirmingPayment()) return;
     this.isConfirmingPayment.set(true);
+    const orderId = this.session()?.order_id;
+    const since = Date.now();
     this.tablesService
       .confirmPayment(sessionId, payload.payment_id, {
         ...(payload.tip_amount != null && payload.tip_amount > 0
           ? { tip_amount: payload.tip_amount }
           : {}),
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
+        // Se perdió la respuesta: si quedó confirmado, aquí no se puede reintentar.
+      }, () => void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since }))
+      .pipe(
+        tap((result) => {
+          // Si otro equipo ya lo había confirmado, él imprimió el ticket.
+          // Confirmar el pago del comensal no emite la factura: no se espera.
+          if (result?.payment_confirmation_applied !== false) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false });
+            if (orderId && result?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, result);
+          } else if (result.lost_since !== undefined) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since: result.lost_since });
+          }
+        }),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (result) => {
           this.isConfirmingPayment.set(false);

@@ -262,6 +262,7 @@ export class OrgTransferListComponent {
       label: 'Ver detalle',
       icon: 'eye',
       variant: 'secondary',
+      opensDetail: true,
       action: (item: OrgTransfer) => this.viewDetail.emit(item),
     },
   ];

@@ -76,6 +76,12 @@ export {
 export { summarizeReadiness, warningDetail } from './readiness-summary.util';
 export type { ReadinessSummary } from './readiness-summary.util';
 
+// Rechazos del documento soporte en lenguaje claro
+export {
+  explainSupportRule,
+  supportRejectionReasons,
+} from './support-document-rules.util';
+
 // Componentes
 export { DianDocumentTypeCardComponent } from './dian-document-type-card/dian-document-type-card.component';
 export { DianCertificatePanelComponent } from './dian-certificate-panel/dian-certificate-panel.component';

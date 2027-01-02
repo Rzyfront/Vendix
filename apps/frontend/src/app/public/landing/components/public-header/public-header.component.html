@@ -14,19 +14,19 @@
       </a>
 
       <nav class="hidden md:flex items-center space-x-8">
-        <a routerLink="/ayuda" class="text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] transition-colors duration-200 font-medium">
+        <a routerLink="/ayuda" class="text-[var(--color-text-secondary)] hover:text-[var(--color-secondary)] transition-colors duration-200 font-medium">
           Centro de Ayuda
         </a>
-        <a routerLink="/pqr" class="text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] transition-colors duration-200 font-medium">
+        <a routerLink="/pqr" class="text-[var(--color-text-secondary)] hover:text-[var(--color-secondary)] transition-colors duration-200 font-medium">
           Radicar PQRS
         </a>
-        <a routerLink="/auth/login" class="text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] transition-colors duration-200 font-medium">
+        <a routerLink="/auth/login" class="text-[var(--color-text-secondary)] hover:text-[var(--color-secondary)] transition-colors duration-200 font-medium">
           Iniciar Sesión
         </a>
         <a
           routerLink="/auth/register"
           [queryParams]="{ intent: 'trial' }"
-          class="bg-[var(--color-primary)] text-white px-6 py-2.5 rounded-xl hover:bg-[var(--color-secondary)] transition-all duration-200 shadow-md hover:shadow-lg font-medium"
+          class="bg-[var(--color-primary)] text-[var(--color-secondary)] px-6 py-2.5 rounded-xl hover:bg-[var(--color-accent)] transition-all duration-200 shadow-md hover:shadow-lg font-medium"
         >
           Comenzar Gratis
         </a>
@@ -62,7 +62,7 @@
             routerLink="/auth/register"
           [queryParams]="{ intent: 'trial' }"
             (click)="closeMobileMenu()"
-            class="mt-4 bg-[var(--color-primary)] text-white px-4 py-3 rounded-xl text-center font-medium"
+            class="mt-4 bg-[var(--color-primary)] text-[var(--color-secondary)] px-4 py-3 rounded-xl text-center font-medium"
           >
             Comenzar Gratis
           </a>

@@ -213,6 +213,7 @@ export class PromotionalComponent {
       label: 'Detalle',
       icon: 'eye',
       variant: 'primary',
+      opensDetail: true,
       action: (item: PromotionalPlan) =>
         this.router.navigate(['/super-admin/subscriptions/promotional', item.id]),
     },

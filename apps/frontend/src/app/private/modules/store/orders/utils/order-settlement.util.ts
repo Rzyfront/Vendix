@@ -186,6 +186,50 @@ export function routeUndeliveredAmount(
   return round2(total);
 }
 
+/**
+ * La orden recibió dinero y ya no debe nada. A crédito manda el saldo guardado, que
+ * incluye intereses. Una orden cancelada o reembolsada no está pagada.
+ */
+export function isOrderPaidInFull(
+  order:
+    | (PaidOrder &
+        Partial<
+          Pick<
+            Order,
+            'state' | 'grand_total' | 'remaining_balance' | 'total_paid' | 'payment_form' | 'written_off_amount'
+          >
+        >)
+    | null
+    | undefined,
+): boolean {
+  if (!order || ['draft', 'cancelled', 'refunded'].includes(String(order.state))) return false;
+  const remaining = toFiniteNumber(order.remaining_balance) ?? 0;
+  if (order.payment_form === '2') {
+    const paid = Math.max(toFiniteNumber(order.total_paid) ?? 0, sumSettledPayments(order.payments));
+    return paid > 0 && remaining <= 0.01;
+  }
+  if (!(sumSettledPayments(order.payments) > 0)) return false;
+  const owed = round2(
+    (toFiniteNumber(order.grand_total) ?? 0) -
+      routeUndeliveredAmount(order.payments) -
+      paidTowardSale(order),
+  );
+  // Reembolsar antes de entregar puede dejar centavos entre el total y lo devuelto.
+  const removesLines = order.refunds?.some(
+    (r) => r.state === 'completed' && r.refund_items?.some((i) => i.order_items?.cancelled_at),
+  );
+  return owed - forgivenByRoute(order, owed, remaining) <= (removesLines ? 0.05 : 0.01);
+}
+
+/** Los pagos que saldan la orden: cambia con cada cobro nuevo. */
+export function settledPaymentsKey(order: Pick<Order, 'payments' | 'total_paid'>): string {
+  const ids = (order.payments ?? [])
+    .filter((payment) => SETTLED_PAYMENT_STATES_FE.has(String(payment.state)))
+    .map((payment) => Number(payment.id))
+    .sort((a, b) => a - b);
+  return `${ids.join(',')}|${ids.length ? '' : order.total_paid}`;
+}
+
 export type SufferedWithholdingType = 'retefuente' | 'reteiva' | 'reteica';
 
 export const WITHHOLDING_TYPE_LABELS: Readonly<

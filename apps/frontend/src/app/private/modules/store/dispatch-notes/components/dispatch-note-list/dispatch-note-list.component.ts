@@ -2,6 +2,7 @@ import {
   Component,
   DestroyRef,
   inject,
+  Injector,
   output,
   signal,
   computed,
@@ -45,6 +46,7 @@ import {
   REASON_LABELS,
 } from '../../constants/dispatch-note.constants';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
 import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { AssignRouteModalComponent } from '../assign-route-modal/assign-route-modal.component';
@@ -64,6 +66,7 @@ import {
   urlOneOf,
 } from '../../../../../../shared/services/list-url-state.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import {
   canCloseWithoutCollection,
@@ -82,6 +85,8 @@ import {
 } from '../../../planillas-rutas/utils/card-terminal-due.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 import { initialPageSize, pageSizeOptions } from '../../../../../../shared/utils/panel-reading.util';
+import { tap } from 'rxjs';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 /** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
 const LIST_URL: ListUrlConfig = {
@@ -116,10 +121,13 @@ export class DispatchNoteListComponent {
   private currencyService = inject(CurrencyFormatService);
   private dispatchNotesService = inject(DispatchNotesService);
   private printService = inject(DispatchNotePrintService);
+  private readonly ticketPrint = inject(DispatchTicketPrintService);
   private dialogService = inject(DialogService);
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
+  private destroyed = false;
   private router = inject(Router);
+  private injector = inject(Injector);
   private authFacade = inject(AuthFacade);
   /** «Importar»: las líneas de un archivo para una remisión nueva (importador). */
   protected readonly importEntry = injectImportEntry('document_lines', 'store:dispatch_notes:create');
@@ -484,6 +492,7 @@ export class DispatchNoteListComponent {
   };
 
   constructor() {
+    this.destroyRef.onDestroy(() => (this.destroyed = true));
     const { search, page, values } = this.listUrl.read(LIST_URL);
     this.search_term.set(search);
     this.filters.update((f) => ({ ...f, page }));
@@ -647,15 +656,17 @@ export class DispatchNoteListComponent {
     });
     if (!confirmed) return;
 
+    // Sin `takeUntilDestroyed`: salir de la pantalla no debe dejarla sin tiquete.
     this.dispatchNotesService
       .confirm(dn.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (confirmed) => {
           this.toastService.success('Remisión confirmada');
-          this.loadDispatchNotes();
+          void this.ticketPrint.printOnConfirm(confirmed);
+          if (!this.destroyed) this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al confirmar la remisión'),
+        error: (err: unknown) =>
+          this.toastService.error(extractApiError(err).message || 'Error al confirmar la remisión'),
       });
   }
 
@@ -782,13 +793,27 @@ export class DispatchNoteListComponent {
   onCollectConfirmed(): void {
     const dn = this.collectTargetNote();
     this.onCollectModalOpenChange(false);
-    if (dn) this.runInvoice(dn.id, false);
+    if (dn) this.runInvoice(dn.id, false, dn.order_id);
   }
 
-  private runInvoice(id: number, closeOnly: boolean): void {
+  private runInvoice(id: number, closeOnly: boolean, collectOrderId?: number | null): void {
+    const ticket = !closeOnly && collectOrderId ? this.injector.get(SaleTicketAutoPrintService) : null;
+    const since = Date.now();
     this.dispatchNotesService
       .invoice(id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        // El pago se registra en un evento posterior a la respuesta.
+        // Sin `collects_balance`, otro equipo ya la había cobrado y sacó su ticket.
+        tap({
+          next: (note) => {
+            if (note?.collects_balance) void ticket?.afterCharge(collectOrderId, { dispatch: false, awaitPayment: true });
+          },
+          error: (error: unknown) =>
+            void ticket?.recoverCharge(error, collectOrderId, { dispatch: false, awaitPayment: true, since }),
+        }),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: () => {
           this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);

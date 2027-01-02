@@ -28,15 +28,12 @@ describe('item-list custom badge style source guards', () => {
 });
 
 describe('item-list original appearance and motion source guards', () => {
-  it('preserves compact direct actions and the original overflow placement', () => {
+  it('preserves compact direct actions', () => {
     const actionStyles = styles.match(/\.footer-action-btn\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
-    const menuItemStyles = styles.match(/\.menu-item\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
 
     expect(actionStyles).toContain('width: 30px;');
     expect(actionStyles).toContain('height: 30px;');
     expect(actionStyles).not.toContain('min-width: 44px;');
-    expect(menuItemStyles).not.toContain('min-height: 44px;');
-    expect(styles).toContain('bottom: 40px;');
     const mobileStyles = styles.split('@media (max-width: 767px)')[1] ?? '';
     expect(mobileStyles).toContain('width: 32px;');
     expect(mobileStyles).toContain('height: 32px;');

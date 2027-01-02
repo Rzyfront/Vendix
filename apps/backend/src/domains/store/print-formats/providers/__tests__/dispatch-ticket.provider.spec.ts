@@ -460,3 +460,79 @@ describe('DispatchTicketDataProvider — transportador de la ruta (QUI-1022)', (
     );
   });
 });
+
+/**
+ * Despacho rápido — el tiquete que sale al despachar es el de ESA remisión, aunque
+ * el asistente la deje en borrador. La base falsa aplica el filtro de remisiones.
+ */
+describe('DispatchTicketDataProvider — tiquete de una remisión (<orden>:note:<id>)', () => {
+  const note = (id: number, status: string, driver: string, quantity: number) => ({
+    id,
+    status,
+    courier_name: null,
+    created_at: new Date('2026-12-30T20:00:00Z'),
+    confirmed_at: status === 'draft' ? null : new Date('2026-12-30T18:00:00Z'),
+    dispatch_note_items: [{ sales_order_item_id: 1, dispatched_quantity: quantity }],
+    dispatch_route_stops: [
+      {
+        status: 'pending',
+        route: {
+          route_number: `RUT-${id}`,
+          status: 'draft',
+          vehicle: null,
+          driver_user: null,
+          external_driver_name: driver,
+        },
+      },
+    ],
+  });
+
+  function fetch(documentId: number | string, notes: ReturnType<typeof note>[]) {
+    const findFirst = jest.fn(async ({ where, include }: any) => {
+      if (where.id !== 7 || where.store_id !== 10) return null;
+      const { id, status } = include.dispatch_notes.where;
+      const hidden = status.notIn ?? [status.not];
+      return {
+        id: 7,
+        order_number: 'ORD-7',
+        state: 'shipped',
+        stores: { name: 'Tienda', addresses: [], organizations: {} },
+        users: null,
+        order_items: [{ id: 1, product_name: 'Arroz', quantity: 5 }],
+        dispatch_notes: notes
+          .filter((n) => (id === undefined || n.id === id) && !hidden.includes(n.status))
+          .slice(0, 1),
+      };
+    });
+    const prisma = {
+      orders: { findFirst },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+    } as any;
+    return new DispatchTicketDataProvider(prisma).fetchDocumentData(10, documentId);
+  }
+
+  const previous = note(54, 'confirmed', 'Pedro', 2);
+  const draft = note(55, 'draft', 'Juan', 3);
+
+  it('20. remisión en borrador con ruta → su conductor y sus cantidades, no las del despacho anterior', async () => {
+    const data = await fetch('7:note:55', [previous, draft]);
+    expect(data.document.number).toBe('ORD-7');
+    expect(data.custom_variables).toMatchObject({ courier_name: 'Juan', route_number: 'RUT-55' });
+    expect(data.items[0]).toMatchObject({ quantity: 5, dispatched_qty: 3 });
+  });
+
+  it('21. con la orden sola sigue mandando el último despacho confirmado', async () => {
+    const data = await fetch(7, [previous, draft]);
+    expect(data.custom_variables?.courier_name).toBe('Pedro');
+    expect(data.items[0].dispatched_qty).toBe(2);
+  });
+
+  it('22. remisión anulada, de otra orden o id mal formado → no encontrado', async () => {
+    const voided = note(56, 'voided', 'Juan', 3);
+    for (const id of ['7:note:56', '7:note:99', '7:note:', '7:note:0', '7:nota:55']) {
+      await expect(fetch(id, [previous, voided])).rejects.toMatchObject({
+        errorCode: 'PRINT_DOCUMENT_NOT_FOUND_001',
+      });
+    }
+  });
+});

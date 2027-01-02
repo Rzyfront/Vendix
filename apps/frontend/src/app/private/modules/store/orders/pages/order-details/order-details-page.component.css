@@ -515,10 +515,8 @@ span {
 
 /* ── Detalle orden: subgrid Gestión + Historial ───────── */
 
-/* Dos cards hermanas (Gestión de Envío + Historial de la Orden):
-   apiladas en mobile con el historial debajo, 50/50 en PC.
-   Si una de las dos no se renderiza (p. ej. Gestión oculta),
-   la visible ocupa todo el ancho. */
+/* Apiladas en mobile. En PC, Progreso y Vendedor van siempre en la misma fila
+   (50/50, mismo alto contraídas) y las demás (.od-wide) ocupan todo el ancho. */
 .shipping-history-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -530,18 +528,13 @@ span {
   min-width: 0;
 }
 
-.shipping-history-grid > :only-child {
-  grid-column: 1 / -1;
-}
-
 @media (min-width: 1024px) {
   .shipping-history-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
   }
 
-  /* Con un número impar de tarjetas, la última no deja un hueco al lado. */
-  .shipping-history-grid > :last-child:nth-child(odd) {
+  .shipping-history-grid > .od-wide {
     grid-column: 1 / -1;
   }
 }
@@ -1226,88 +1219,10 @@ app-tooltip.od-action-tip {
    Todo vive en este bloque de max-width 639.98px; escritorio y tablet no
    cambian. Las clases .od-* son nuevas y no tienen efecto fuera de él. */
 @media (max-width: 639.98px) {
-  /* Cabecera: el estado junto al número. Los botones de impresión siguen
-     en la cabecera fija (como develop) y además en la fila de ancho
-     completo de abajo (.od-mobile-head). */
-
-  /* En celular los botones de impresión viven en la cabecera fija y en la
-     fila de ancho completo; los del Resumen de pago se ocultan para no
-     repetirlos tres veces (S14). */
+  /* En celular los botones de impresión viven en la cabecera fija; los del
+     Resumen de pago se ocultan para no repetirlos (S14). */
   .od-print-summary {
     display: none;
-  }
-  :host ::ng-deep .od-sticky .sticky-header-title-stack .hidden.md\:flex {
-    display: flex;
-  }
-
-  .od-mobile-head {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    margin: 0 0 0.75rem;
-    padding: 0 0.25rem;
-  }
-
-  /* Alineada bajo el número de orden (botón volver de 28 px + márgenes). */
-  .od-mobile-head-meta {
-    margin: 0;
-    padding-left: 2.375rem;
-    color: var(--color-text-secondary);
-    font-size: 0.8125rem;
-    line-height: 1.3;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .od-mobile-head-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.5rem;
-  }
-
-  .od-mobile-head-actions app-button {
-    display: block;
-    min-width: 0;
-  }
-
-  /* Franja: una sola línea (Canal · Entrega · En producción), con iconos. */
-  .od-strip {
-    padding: 0.5rem 0.75rem;
-    margin-bottom: 0.75rem;
-  }
-
-  /* Una sola línea: la entrega se recorta con elipsis. Si la orden trae
-     además mesa o crédito, la franja se desliza en horizontal dentro de sí
-     misma (nunca la página). */
-  .od-strip-row {
-    flex-wrap: nowrap;
-    column-gap: 0.5rem;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .od-strip-label,
-  .od-strip-key {
-    display: none;
-  }
-
-  .od-strip-row > div,
-  .od-strip-row > app-tooltip {
-    flex-shrink: 0;
-  }
-
-  .od-strip-delivery {
-    flex: 0 1 auto;
-    min-width: 0;
-  }
-
-  .od-strip-value {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   /* Cliente compacto. */

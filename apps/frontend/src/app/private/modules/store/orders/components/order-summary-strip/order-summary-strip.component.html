@@ -1,0 +1,299 @@
+<section class="overflow-hidden rounded-xl border" [class]="sectionBorder()" aria-label="Resumen de compra" data-testid="order-summary-strip">
+  @if (isFraud()) {
+    <!-- Fraude detectado por el validador activo: barra en rojo fuerte con alto contraste. -->
+    <div class="bg-red-600 text-white" data-testid="order-strip-fraud-bar">
+      <!-- Celular: Opción A — una sola fila compacta (44 px <= 45 px), icono + etiqueta corta y badge rojo/blanco con puntaje. -->
+      <button
+        type="button"
+        class="flex h-11 w-full items-center gap-1 px-1.5 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:hidden"
+        [attr.aria-expanded]="open()"
+        [attr.aria-label]="compactLabel()"
+        data-testid="order-strip-compact"
+        (click)="toggle()"
+      >
+        <span class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+          @for (item of items(); track item.id) {
+            <span
+              class="flex h-9 min-w-7 shrink-0 flex-col items-center justify-center rounded-md border border-white/25 bg-white/20 px-1 text-white"
+              [attr.data-icon]="item.id"
+            >
+              <span class="inline-flex items-center gap-0.5 leading-none">
+                <app-icon [name]="item.icon" [size]="12" />
+                @if (item.count) {
+                  <span class="strip-tile-count rounded-full bg-red-50 px-1 font-bold leading-tight tabular-nums text-red-700">{{ item.count }}</span>
+                }
+              </span>
+              <span
+                class="strip-tile-label mt-0.5 whitespace-nowrap font-extrabold uppercase leading-none tracking-tight"
+                data-testid="order-strip-tile-label"
+              >{{ item.shortLabel }}</span>
+            </span>
+          }
+        </span>
+        <span
+          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-700"
+          data-testid="order-strip-compact-status"
+        >
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-red-600" aria-hidden="true"></span>
+          <span class="whitespace-nowrap">Posible estafa</span>@if (fraudDetail(); as detail) {&ngsp;<span class="rounded border border-red-200 bg-red-100 px-1.5 font-bold tabular-nums text-red-700">{{ detail }}</span>}
+        </span>
+        <app-icon name="chevron-down" [size]="14" class="shrink-0 text-white" [class.rotate-180]="open()" />
+      </button>
+
+      <!-- Computador: una fila en rojo fuerte con sello y badge «Posible estafa» + puntaje. -->
+      <div class="hidden min-h-11 items-center gap-3 px-3 py-1.5 text-xs text-white sm:flex">
+        <span class="whitespace-nowrap text-xs font-bold uppercase tracking-wider text-white">Resumen de compra</span>
+        <div #row class="relative flex h-6 min-w-0 flex-1 flex-wrap gap-x-2.5 overflow-hidden" data-testid="order-strip-row">
+          @for (item of items(); track item.id) {
+            <div
+              class="flex h-6 items-center gap-1.5 whitespace-nowrap font-medium text-white"
+              [attr.data-item]="item.id"
+              [attr.inert]="folded().has(item.id) ? '' : null"
+            >
+              <span class="mr-1 h-3.5 w-px bg-white/35"></span>
+              @if (item.badges; as badges) {
+                <app-tooltip [content]="item.hint ?? item.label + ': ' + item.value" color="default" size="sm">
+                  <span
+                    class="inline-flex items-center gap-1 rounded-full"
+                    [attr.tabindex]="item.id === 'forced' ? 0 : null"
+                    [attr.data-testid]="'order-strip-' + item.id"
+                    [attr.data-variant]="item.tone"
+                  >
+                    @for (badge of badges; track $index) {
+                      <app-badge [variant]="badge.variant" size="sm">
+                        <span class="inline-flex items-center gap-1 whitespace-nowrap font-semibold">
+                          @if ($first) {
+                            <app-icon [name]="item.icon" [size]="12" />
+                          }
+                          {{ badge.text }}
+                        </span>
+                      </app-badge>
+                    }
+                  </span>
+                </app-tooltip>
+              } @else {
+                <app-icon [name]="item.icon" [size]="14" class="text-white" />
+                <span>{{ item.label }}:</span>
+                <ng-container [ngTemplateOutlet]="valueInverted" [ngTemplateOutletContext]="{ $implicit: item }" />
+              }
+            </div>
+          }
+        </div>
+        @if (folded().size || open()) {
+          <button
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1 rounded font-semibold text-white hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            [attr.aria-expanded]="open()"
+            data-testid="order-strip-more"
+            (click)="toggle()"
+          >
+            {{ open() ? 'Ver menos' : 'Ver más' }}
+            <app-icon name="chevron-down" [size]="12" [class.rotate-180]="open()" />
+          </button>
+        }
+        @if (seal(); as s) {
+          <app-order-payment-seal class="shrink-0" [seal]="s" appearance="on-danger" data-testid="order-strip-seal" />
+        }
+        <span
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-700"
+          data-testid="order-payment-status"
+        >
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-red-600" aria-hidden="true"></span>
+          <span class="whitespace-nowrap">Posible estafa</span>@if (fraudDetail(); as detail) {&ngsp;<span class="rounded border border-red-200 bg-red-100 px-1.5 font-bold tabular-nums text-red-700">{{ detail }}</span>}
+        </span>
+      </div>
+    </div>
+  } @else {
+    <!-- Celular: Opción A — una sola fila compacta (44 px <= 45 px), icono + etiqueta corta y estado; tocar abre el detalle. -->
+    <button
+      type="button"
+      class="flex h-11 w-full items-center gap-1 px-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:hidden"
+      [attr.aria-expanded]="open()"
+      [attr.aria-label]="compactLabel()"
+      data-testid="order-strip-compact"
+      (click)="toggle()"
+    >
+      <span class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+        @for (item of items(); track item.id) {
+          <span
+            class="flex h-9 min-w-7 shrink-0 flex-col items-center justify-center rounded-md border px-1"
+            [class]="tileClass(item)"
+            [attr.data-icon]="item.id"
+          >
+            <span class="inline-flex items-center gap-0.5 leading-none">
+              <app-icon [name]="item.icon" [size]="12" />
+              @if (item.count) {
+                <span class="strip-tile-count rounded-full bg-amber-100 px-1 font-bold leading-tight tabular-nums text-amber-800">{{ item.count }}</span>
+              }
+            </span>
+            <span
+              class="strip-tile-label mt-0.5 whitespace-nowrap font-extrabold uppercase leading-none tracking-tight"
+              data-testid="order-strip-tile-label"
+            >{{ item.shortLabel }}</span>
+          </span>
+        }
+      </span>
+      @if (compactStatus(); as status) {
+        <app-badge class="shrink-0" [variant]="status.variant" size="sm" data-testid="order-strip-compact-status">
+          <span class="whitespace-nowrap"><span class="font-semibold">{{ status.label }}</span>@if (status.note) {&ngsp;<span class="font-normal">· {{ status.note }}</span>}</span>
+        </app-badge>
+      }
+      <app-icon name="chevron-down" [size]="14" class="shrink-0 text-text-secondary" [class.rotate-180]="open()" />
+    </button>
+
+    <!-- Computador: una fila; lo que no cabe se pliega en el mismo detalle. -->
+    <div class="hidden min-h-11 items-center gap-3 px-3 py-1.5 text-xs sm:flex">
+      <span class="whitespace-nowrap text-xs font-bold uppercase tracking-wider text-text-secondary">Resumen de compra</span>
+      <div #row class="relative flex h-6 min-w-0 flex-1 flex-wrap gap-x-2.5 overflow-hidden" data-testid="order-strip-row">
+        @for (item of items(); track item.id) {
+          <div
+            class="flex h-6 items-center gap-1.5 whitespace-nowrap font-medium text-text-primary"
+            [attr.data-item]="item.id"
+            [attr.inert]="folded().has(item.id) ? '' : null"
+          >
+            <span class="mr-1 h-3.5 w-px bg-border"></span>
+            @if (item.badges; as badges) {
+              <app-tooltip [content]="item.hint ?? item.label + ': ' + item.value" color="default" size="sm">
+                <span
+                  class="inline-flex items-center gap-1 rounded-full"
+                  [attr.tabindex]="item.id === 'forced' ? 0 : null"
+                  [attr.data-testid]="'order-strip-' + item.id"
+                  [attr.data-variant]="item.tone"
+                >
+                  @for (badge of badges; track $index) {
+                    <app-badge [variant]="badge.variant" size="sm">
+                      <span class="inline-flex items-center gap-1 whitespace-nowrap font-semibold">
+                        @if ($first) {
+                          <app-icon [name]="item.icon" [size]="12" />
+                        }
+                        {{ badge.text }}
+                      </span>
+                    </app-badge>
+                  }
+                </span>
+              </app-tooltip>
+            } @else {
+              <app-icon [name]="item.icon" [size]="14" [class]="tone(item)" />
+              <span>{{ item.label }}:</span>
+              <ng-container [ngTemplateOutlet]="value" [ngTemplateOutletContext]="{ $implicit: item }" />
+            }
+          </div>
+        }
+      </div>
+      @if (folded().size || open()) {
+        <button
+          type="button"
+          class="inline-flex shrink-0 items-center gap-1 rounded font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          [attr.aria-expanded]="open()"
+          data-testid="order-strip-more"
+          (click)="toggle()"
+        >
+          {{ open() ? 'Ver menos' : 'Ver más' }}
+          <app-icon name="chevron-down" [size]="12" [class.rotate-180]="open()" />
+        </button>
+      }
+      @if (seal(); as s) {
+        <app-order-payment-seal class="shrink-0" [seal]="s" data-testid="order-strip-seal" />
+      }
+      <!-- El sello verde ya dice «Pagado y validado»: ahí no se repite el estado. -->
+      @if (seal()?.status !== 'validated') {
+        @if (status(); as s) {
+          <app-order-payment-status-badge [status]="s" />
+        }
+      }
+    </div>
+  }
+
+  @if (open()) {
+    <div
+      class="border-t bg-surface px-3 py-2 text-xs text-text-primary"
+      [class]="isFraud() ? 'border-error/30' : 'border-border'"
+      data-testid="order-strip-detail"
+    >
+      <dl class="divide-y divide-border">
+        @for (item of items(); track item.id) {
+          <div class="flex items-center justify-between gap-3 py-1.5">
+            <dt class="inline-flex shrink-0 items-center gap-1.5 font-medium text-text-secondary">
+              <app-icon [name]="item.icon" [size]="14" [class]="tone(item)" />
+              {{ item.label }}
+            </dt>
+            <dd class="min-w-0 text-right font-semibold text-text-primary">
+              <ng-container [ngTemplateOutlet]="value" [ngTemplateOutletContext]="{ $implicit: item }" />
+            </dd>
+          </div>
+        }
+      </dl>
+      @if (seal(); as s) {
+        <div class="mt-2 sm:hidden">
+          <app-order-payment-seal [seal]="s" [appearance]="isFraud() ? 'danger' : 'default'" />
+        </div>
+      }
+      @if (fraudHelp(); as f) {
+        <div class="mt-2 sm:hidden" data-testid="order-strip-fraud-help">
+          <p class="text-text-secondary">{{ f.text }}</p>
+          @if (f.canOpen) {
+            <a
+              [routerLink]="['/admin/payments/detail', f.paymentRef]"
+              class="mt-2 flex min-h-11 flex-wrap items-center justify-between gap-x-2 rounded-xl bg-red-700 hover:bg-red-600 px-3 py-1.5 font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error"
+              data-testid="order-strip-fraud-cta"
+            >
+              <span class="inline-flex items-center gap-1.5">
+                Ver el análisis del pago
+                <app-icon name="arrow-right" [size]="14" />
+              </span>
+              <span class="text-xs font-normal text-red-100">Validador de pagos</span>
+            </a>
+          }
+        </div>
+      } @else if (help(); as h) {
+        <div class="mt-2 sm:hidden" data-testid="order-strip-help">
+          <p class="text-text-secondary">{{ h.text }}.</p>
+          @if (h.activate) {
+            <a
+              routerLink="/admin/payments/assistant"
+              class="mt-2 flex min-h-11 flex-wrap items-center justify-between gap-x-2 rounded-xl border border-primary/30 bg-primary/10 px-3 py-1.5 font-semibold text-text-primary"
+              data-testid="order-strip-activate"
+            >
+              Activar validación automática
+              <span class="text-xs font-normal text-text-secondary">Requiere plan AI Business</span>
+            </a>
+          }
+        </div>
+      }
+    </div>
+  }
+</section>
+
+<ng-template #value let-item>
+  @if (item.editable) {
+    <button
+      type="button"
+      class="inline-flex items-center gap-1.5 rounded text-right hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-sm:min-h-8"
+      data-testid="order-strip-delivery"
+      (click)="editDelivery.emit()"
+    >
+      {{ item.value }}
+      <app-icon name="pencil" [size]="11" class="text-text-secondary" />
+      <span class="sr-only">(editar en Gestión de Envío)</span>
+    </button>
+  } @else {
+    <span>{{ item.value }}</span>
+  }
+</ng-template>
+
+<ng-template #valueInverted let-item>
+  @if (item.editable) {
+    <button
+      type="button"
+      class="inline-flex items-center gap-1.5 rounded text-right text-white hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white max-sm:min-h-8"
+      data-testid="order-strip-delivery"
+      (click)="editDelivery.emit()"
+    >
+      {{ item.value }}
+      <app-icon name="pencil" [size]="11" class="text-white" />
+      <span class="sr-only">(editar en Gestión de Envío)</span>
+    </button>
+  } @else {
+    <span>{{ item.value }}</span>
+  }
+</ng-template>

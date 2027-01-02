@@ -7,6 +7,7 @@ import { Subject, of, throwError } from 'rxjs';
 import { PosSessionCloseModalComponent } from './pos-session-close-modal.component';
 import { CashSessionPendingOrder, PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
+import { SaleTicketAutoPrintService } from '../services/sale-ticket-auto-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { PaymentMethodsService } from '../../settings/payments/services/payment-methods.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -19,14 +20,17 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
  */
 describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () => {
   let component: PosSessionCloseModalComponent;
+  let afterCharge: jasmine.Spy;
 
   beforeEach(async () => {
+    afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
     await TestBed.configureTestingModule({
       imports: [PosSessionCloseModalComponent],
       providers: [
         provideZonelessChangeDetection(),
         { provide: PosCashRegisterService, useValue: {} },
         { provide: CashSessionReportPrintService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge } },
         { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
         { provide: PaymentMethodsService, useValue: {} },
         { provide: StoreSettingsService, useValue: { getSettings: () => of({}) } },
@@ -82,6 +86,62 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
     expect(component.pluralOrders(1, 'orden seleccionada', 'órdenes seleccionadas')).toBe('1 orden seleccionada');
     expect(component.pluralOrders(1, 'orden', 'órdenes')).toBe('1 orden');
     expect(component.pluralOrders(0, 'orden', 'órdenes')).toBe('0 órdenes');
+  });
+
+  it('al cobrar una orden pendiente pide su ticket; sin cobro no', () => {
+    const session = signal({ id: 7 });
+    Object.assign(component, { session });
+    (TestBed.inject(PosCashRegisterService) as unknown as Record<string, unknown>)['processCashSessionOrder'] = () =>
+      of({ state: 'delivered' });
+    component.finishWorkflowOrders.set([order('processing')]);
+    component.finishWorkflowIndex.set(0);
+    component.processCurrentFinishOrder({ flow: {} });
+    expect(afterCharge).not.toHaveBeenCalled();
+    component.processCurrentFinishOrder({ flow: { payment: {} as never } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(order('processing').id, { shippedNow: false });
+  });
+
+  it('si cobró y despachó de una vez, el tiquete de despacho no se pierde', () => {
+    Object.assign(component, { session: signal({ id: 7 }) });
+    Object.assign(TestBed.inject(PosCashRegisterService), {
+      processCashSessionOrder: () => of({ state: 'shipped', payment_applied: true, shipped_now: true }),
+    });
+    component.finishWorkflowOrders.set([order('processing')]);
+    component.finishWorkflowIndex.set(0);
+    component.processCurrentFinishOrder({ flow: { payment: {} as never } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(1, { shippedNow: true });
+  });
+
+  it('si otro equipo ya la había cobrado, no pide el ticket', () => {
+    Object.assign(component, { session: signal({ id: 7 }) });
+    Object.assign(TestBed.inject(PosCashRegisterService), {
+      processCashSessionOrder: () => of({ state: 'delivered', payment_applied: false }),
+    });
+    component.finishWorkflowOrders.set([order('processing')]);
+    component.finishWorkflowIndex.set(0);
+    component.processCurrentFinishOrder({ flow: { payment: {} as never } });
+    expect(afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('cobró y falló el envío: pide el ticket; si la orden había cambiado, no cobró nada', () => {
+    const process = (error: unknown) => {
+      afterCharge.calls.reset();
+      Object.assign(component, { session: signal({ id: 7 }) });
+      Object.assign(TestBed.inject(PosCashRegisterService), {
+        processCashSessionOrder: () => throwError(() => error),
+        getPendingOrders: () => new Subject(),
+      });
+      component.finishWorkflowBusy.set(false);
+      component.finishWorkflowOrders.set([order('processing')]);
+      component.finishWorkflowIndex.set(0);
+      component.processCurrentFinishOrder({ flow: { payment: {} as never } });
+      return afterCharge;
+    };
+    expect(process({ status: 0 })).toHaveBeenCalledOnceWith(1, { uncertain: true, since: jasmine.any(Number), shippedNow: true });
+    expect(process({ status: 409, error: { error_code: 'X', details: { payment_applied: true } } })).toHaveBeenCalledOnceWith(1, { uncertain: true, since: jasmine.any(Number), shippedNow: true });
+    // Rechazada sin cobrar: ya estaba finalizada por otro equipo.
+    expect(process({ status: 400, error: { error_code: 'ORD_FAST_TRACK_INVALID_STATE_001' } })).not.toHaveBeenCalled();
+    expect(process({ status: 409, error: { error_code: 'ORD_CASH_SESSION_ORDER_STALE_001' } })).not.toHaveBeenCalled();
   });
 });
 

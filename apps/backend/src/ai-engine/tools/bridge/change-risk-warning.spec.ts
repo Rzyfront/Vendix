@@ -1,4 +1,5 @@
 import { ApiCatalogService } from './api-catalog.service';
+import { bridgeChargeTickets } from './bridge-charge-tickets';
 import { createApiBridgeTools } from './api-bridge.tools';
 import { changeRiskWarning } from './capability-registry.service';
 import { PAYMENT_DISCLAIMER_TEXT } from '../../../domains/store/payment-validation/disclaimer/payment-disclaimer';
@@ -203,6 +204,39 @@ describe('automatic validation risk on the approval card', () => {
     );
     expect(card.status).toBe('ok');
     expect(card.changes).toContainEqual(expect.objectContaining({ label: 'Medio de pago', to: label }));
+  });
+
+  describe('the approved charge says which orders to print', () => {
+    const settled = { result: 'delivered', collected_amount: 1000, payment_method: 'cash' };
+    const stops = { stops: [{ stop_id: 4, ...settled }] };
+    const paid = (order_id: number) => ({ order_id, await_payment: true });
+    const routed = (order_id: number) => ({ ...paid(order_id), route: 'settle', dispatch: false });
+    it.each([
+      ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', settled, { id: 4, collected_order_id: 41 }, [routed(41)]],
+      ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', settled, { id: 4 }, undefined],
+      // Una planilla larga se recorta para la IA; sus cobros no.
+      ['store/dispatch-routes/:id/scan/confirm', 'store/dispatch-routes/3/scan/confirm', stops, { route: 'x'.repeat(8000), collected_order_ids: [41, 42, 41] }, [routed(41), routed(42)]],
+      ['store/accounts-receivable/:id/payment', 'store/accounts-receivable/9/payment', { amount: 1000, payment_method: 'cash' }, { ar: { id: 9, source_type: 'credit_sale', source_id: 43 } }, [{ order_id: 43, invoice: false }]],
+      ['store/accounts-receivable/:id/payment', 'store/accounts-receivable/9/payment', { amount: 1000, payment_method: 'cash' }, { ar: { id: 9, source_type: 'manual', source_id: 43 } }, undefined],
+      ['store/payment-requests/:id/confirm', 'store/payment-requests/8/confirm', {}, { order_id: 44, await_payment: true }, [paid(44)]],
+      ['store/service-sessions/:id/close-pending', 'store/service-sessions/5/close-pending', {}, { id: 5, order_id: 45 }, undefined],
+      ['store/service-sessions/:id/close-pending', 'store/service-sessions/5/close-pending', {}, { id: 5, order_id: 45, applied: 1000 }, [{ order_id: 45 }]],
+      ['store/customers', 'store/customers', { name: 'Ana' }, { id: 6, order_id: 46 }, undefined],
+    ])('%s (%s)', async (pattern, path, body, data, tickets) => {
+      const { write, fetchSpy } = writeOver({ path: pattern, method: 'POST', bodySchema: [] });
+      fetchSpy.mockImplementation(async () => new Response(JSON.stringify({ data }), { status: 200 }));
+      const out = JSON.parse(await write.handler!({ path, method: 'POST', body }, {} as never));
+      expect(out.applied).toBe(true);
+      expect(out.tickets_cobro).toEqual(tickets);
+    });
+
+    it.each([
+      ['pay', { order_id: 47 }],
+      ['credit-payment', { order_id: 47, invoice: false }],
+      ['confirm-payment', { order_id: 47 }],
+    ])('store/orders/:orderId/flow/%s prints the order of its path', (step, ticket) => {
+      expect(bridgeChargeTickets(`POST store/orders/:orderId/flow/${step}`, `store/orders/47/flow/${step}`, '{}')).toEqual([ticket]);
+    });
   });
 
   it('charging a sale goes through its own card: the generic route neither proposes nor writes it', async () => {

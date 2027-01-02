@@ -490,6 +490,7 @@ export class HospitalityRoomsPageComponent implements OnInit {
       icon: 'edit-2',
       variant: 'primary',
       show: () => this.canWrite(),
+      opensDetail: true,
       action: (item: LodgingUnit) => this.openEditUnit(item),
     },
     {
@@ -561,6 +562,7 @@ export class HospitalityRoomsPageComponent implements OnInit {
       icon: 'edit-2',
       variant: 'primary',
       show: () => this.canWrite(),
+      opensDetail: true,
       action: (item: UnitType) => this.openEdit(item),
     },
     {

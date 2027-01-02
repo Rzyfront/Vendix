@@ -263,6 +263,22 @@ describe('CrmAgentStateService (QUI-1215)', () => {
     expect((await service.claimReply(1, 10, 9999)).replies_cap).toBe(500);
   });
 
+  it('a reply a person approved counts, even with the cap reached (QUI-1547)', async () => {
+    const { service } = setup();
+    await service.claimReply(1, 10, 1);
+    await service.countReply(1, 10);
+    expect((await service.get(1, 10)).replies_count).toBe(2);
+    expect((await service.claimReply(1, 10, 2)).claimed).toBe(false);
+  });
+
+  it('review r21 (m4): countReply sets replies_cap when passed so the inbox badge is shown on first reply', async () => {
+    const { service } = setup();
+    await service.countReply(1, 11, 20);
+    const state = await service.get(1, 11);
+    expect(state.replies_count).toBe(1);
+    expect(state.replies_cap).toBe(20);
+  });
+
   it('gives back a reply that never left, never below zero (review r1 H9)', async () => {
     const { service } = setup();
     await service.claimReply(1, 10, 3);

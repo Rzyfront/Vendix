@@ -103,6 +103,13 @@ describe('ExportPageComponent', () => {
     );
   });
 
+  /** «⋯» de la primera fila → «Descargar». */
+  function chooseDownload(): void {
+    root().querySelector<HTMLButtonElement>('[data-testid="row-actions-trigger"]')!.click();
+    fixture.detectChanges();
+    document.querySelector<HTMLButtonElement>('[data-testid="row-actions-menu"] [role="menuitem"]')!.click();
+  }
+
   it('lista cada exportación con su estado, tamaño, archivos y vencimiento', async () => {
     listResult = () =>
       of([
@@ -124,7 +131,7 @@ describe('ExportPageComponent', () => {
     expect(rows[3]).toContain('No se pudo generar la exportación. Intenta de nuevo.');
     expect(rows[4]).toContain('Vencida');
     // Only a ready export can be downloaded.
-    expect(Array.from(root().querySelectorAll('button')).filter((b) => b.textContent?.includes('Descargar')).length).toBe(1);
+    expect(root().querySelectorAll('[data-testid="row-actions-trigger"]').length).toBe(1);
   });
 
   it('Generar exportación pide la exportación y recarga la lista', async () => {
@@ -158,7 +165,7 @@ describe('ExportPageComponent', () => {
   it('Descargar pide la URL firmada y la descarga en la misma pestaña, sin abrir otra ventana', async () => {
     listResult = () => of([item({ id: 9 })]);
     await render();
-    button('Descargar')?.click();
+    chooseDownload();
     fixture.detectChanges();
     await fixture.whenStable();
     expect(downloadCalls).toEqual([9]);
@@ -176,7 +183,7 @@ describe('ExportPageComponent', () => {
           }),
       );
     await render();
-    button('Descargar')?.click();
+    chooseDownload();
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();

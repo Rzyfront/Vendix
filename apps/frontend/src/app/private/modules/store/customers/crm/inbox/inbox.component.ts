@@ -269,6 +269,8 @@ export class InboxComponent {
   private pendingThreadRefresh = false;
   /** Messages the stream named since the last refresh of the thread. */
   private readonly changedMessages = new Set<number>();
+  /** Chats the stream named, with the `listSeq` of that moment, until re-read. */
+  private readonly changedChats = new Map<number, number>();
 
   protected readonly canReply = computed(
     () =>
@@ -474,11 +476,42 @@ export class InboxComponent {
         this.totalPages.set(result.totalPages);
       }
       this.listError.set(null);
+      if (silent) await this.refreshBeyond(seq, result);
     } catch (error) {
       if (seq !== this.listSeq) return;
       if (!silent) this.listError.set(parseApiError(error).userMessage);
     } finally {
       if (seq === this.listSeq) this.listLoading.set(false);
+    }
+  }
+
+  /**
+   * QUI-1545 · A refresh reads one page of MAX_PAGE_SIZE. When the stream named
+   * a loaded chat that is not in it (an order does not move the chat up), the
+   * other loaded pages are read too and their rows updated in place.
+   */
+  private async refreshBeyond(
+    seq: number,
+    first: { data: CrmConversation[]; total: number },
+  ): Promise<void> {
+    const read = new Set(first.data.map((c) => c.id));
+    const loaded = this.conversations();
+    if (loaded.some((c) => this.changedChats.has(c.id) && !read.has(c.id))) {
+      const pages = Math.ceil(Math.min(loaded.length, first.total) / MAX_PAGE_SIZE);
+      const results = await Promise.all(
+        Array.from({ length: Math.max(0, pages - 1) }, (_, index) =>
+          firstValueFrom(
+            this.inbox.list({ ...this.query(), page: index + 2, limit: MAX_PAGE_SIZE }),
+          ),
+        ),
+      );
+      if (seq !== this.listSeq) return;
+      const rows = new Map(results.flatMap(({ data }) => data.map((c) => [c.id, c] as const)));
+      this.conversations.update((list) => list.map((c) => rows.get(c.id) ?? c));
+    }
+    // A chat named while this refresh was running waits for the next one.
+    for (const [id, namedAt] of this.changedChats) {
+      if (namedAt < seq) this.changedChats.delete(id);
     }
   }
 
@@ -839,7 +872,12 @@ export class InboxComponent {
     this.conversations.update((list) =>
       list.map((c) =>
         c.id === conversation.id
-          ? { ...conversation, last_message_preview: c.last_message_preview }
+          ? {
+              ...conversation,
+              last_message_preview: c.last_message_preview,
+              attending_user: c.attending_user,
+              order_mark_expires_at: c.order_mark_expires_at,
+            }
           : c,
       ),
     );
@@ -850,8 +888,11 @@ export class InboxComponent {
   private onStream(signal: CrmStreamSignal): void {
     if (signal.kind === 'resync') {
       this.pendingThreadRefresh = true;
+      // Any loaded chat may have changed while the connection was down.
+      for (const { id } of this.conversations()) this.changedChats.set(id, this.listSeq);
     } else {
       const event = signal.event;
+      this.changedChats.set(event.conversation_id, this.listSeq);
       if (typeof event.pending_actions === 'number') {
         this.patchPending(event.conversation_id, event.pending_actions);
       }

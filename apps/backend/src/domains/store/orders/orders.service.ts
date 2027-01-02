@@ -28,6 +28,11 @@ import {
 import { loadSessionIntakeAnswers } from '../service-sessions/utils/session-intake-answers.util';
 import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { normalizeKitchenMode } from '../kitchen-fire/kitchen-mode.util';
+import {
+  loadDeliverDishesPolicy,
+  resolveDeliverDishesPolicy,
+  type DeliverDishesPolicy,
+} from '../settings/utils/dispatch-kitchen-policy.util';
 import { Injectable, ConflictException, Logger, Optional, Inject, forwardRef, BadRequestException, NotFoundException } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
@@ -189,6 +194,7 @@ import {
   canCollectViaShip,
   computeItemActions,
   hasKitchenLinesAwaitingHandoff,
+  kitchenDispatchBlocker,
   isZeroTotalFinishCandidate,
   canFinishZeroTotalOrder,
   OrderActionSnapshot,
@@ -927,6 +933,17 @@ export class OrdersService {
       created_by_agent?: boolean;
       /** La creó un flujo (QUI-1484: cuenta como «Vex y flujos» al enviar a cocina). */
       created_by_flow?: boolean;
+      /**
+       * DINERO (QUI-1547) — domicilio que nadie ha cobrado: nace debiendo su total,
+       * como el contra entrega de la tienda en línea. Con el 0 por defecto, la
+       * remisión y la ruta lo daban por pagado y el repartidor no lo cobraba.
+       */
+      unpaid_delivery?: boolean;
+      /**
+       * QUI-1547 — dirección que el cliente escribió en un chat, tal cual. No hay
+       * fila en `addresses`: sin esto la remisión rechaza el domicilio.
+       */
+      delivery_address?: string;
     } = {},
   ) {
     // Enforce store context
@@ -1297,11 +1314,17 @@ export class OrdersService {
             shipping_cost: createShipping,
             discount_amount: createDiscount,
             grand_total: createGrandTotal,
+            ...(options.unpaid_delivery
+              ? { total_paid: 0, remaining_balance: createGrandTotal }
+              : {}),
             currency:
               createOrderDto.currency ||
               (await this.settingsService.getStoreCurrency()),
             billing_address_id: createOrderDto.billing_address_id,
             shipping_address_id: createOrderDto.shipping_address_id,
+            ...(options.delivery_address
+              ? { shipping_address_snapshot: { address_line1: options.delivery_address } }
+              : {}),
             internal_notes: createOrderDto.internal_notes,
             notes: createOrderDto.notes,
             updated_at: new Date(),
@@ -2024,7 +2047,10 @@ export class OrdersService {
       this.prisma.orders.count({ where }),
     ]);
 
-    const emptiedFacts = await this.loadEmptiedCancelFacts(orders);
+    const [emptiedFacts, deliverDishes] = await Promise.all([
+      this.loadEmptiedCancelFacts(orders),
+      this.listDeliverDishesPolicy(orders),
+    ]);
 
     return {
       data: orders.map((order) => {
@@ -2056,7 +2082,7 @@ export class OrdersService {
         return {
           ...listOrder,
           cancellation_policy,
-          can_send: this.canSendOrder(order),
+          can_send: this.canSendOrder(order, deliverDishes),
           // Lo que «Cancelar» le pedirá devolver a Wompi o a Addi.
           ...(wompiMoney.gt(0) ? { wompi_money: wompiMoney.toNumber() } : {}),
           ...(addiMoney.gt(0) ? { addi_money: addiMoney.toNumber() } : {}),
@@ -2143,6 +2169,7 @@ export class OrdersService {
   private canSendOrder(
     order: Parameters<typeof canSendFromList>[0] &
       Parameters<typeof isEmptiedOrder>[0] & { stores?: { industries?: unknown } | null },
+    deliverDishes: DeliverDishesPolicy,
   ): boolean {
     return (
       !isEmptiedOrder(order) &&
@@ -2150,8 +2177,24 @@ export class OrdersService {
         isRestaurant: storeIsRestaurant(
           order.stores?.industries as Parameters<typeof storeIsRestaurant>[0],
         ),
+        deliverDishes,
       })
     );
+  }
+
+  /** Una lectura por página, y solo si algún plato sigue sin entregar. */
+  private async listDeliverDishesPolicy(
+    orders: ReadonlyArray<{
+      store_id: number;
+      order_items: ReadonlyArray<{ kitchen_ticket_items: ReadonlyArray<{ status: string }> }>;
+    }>,
+  ): Promise<DeliverDishesPolicy> {
+    const waiting = orders.find((order) =>
+      order.order_items?.some((item) =>
+        ['pending', 'in_preparation', 'ready'].includes(item.kitchen_ticket_items?.[0]?.status),
+      ),
+    );
+    return waiting ? loadDeliverDishesPolicy(this.prisma, waiting.store_id) : 'off';
   }
 
   /** Store-scoped labels for the sales-list payment-method filter. */
@@ -2979,6 +3022,7 @@ export class OrdersService {
       hasLiveAdvance,
       refundInvoiceLocked,
       zeroTotalDraftOwned,
+      kitchenReads.deliverDishes,
     );
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
@@ -3239,6 +3283,7 @@ export class OrdersService {
     return {
       kitchenPaper,
       kitchenMode: normalizeKitchenMode(restaurant?.kitchen_mode),
+      deliverDishes: resolveDeliverDishesPolicy(settings),
       kds_delivery_pending_item_ids,
     };
   }
@@ -3487,6 +3532,7 @@ export class OrdersService {
     invoiceLocked = false,
     /** QUI-1307 — a table, attention or hotel folio owns this $0 draft. */
     zeroTotalDraftOwned = false,
+    deliverDishes: DeliverDishesPolicy = 'off',
   ): Array<{ code: string; label_key: string; enabled: boolean; reason?: string }> {
     const actions: Array<{
       code: string;
@@ -3513,9 +3559,16 @@ export class OrdersService {
       (order.order_items ?? []) as any[],
       { isRestaurant: storeIsRestaurant(order.stores?.industries) },
     );
+    // «Despachar» puede entregar platos por su cuenta.
+    const hasKitchenBlockingDispatch =
+      kitchenDispatchBlocker((order.order_items ?? []) as any[], {
+        isRestaurant: storeIsRestaurant(order.stores?.industries),
+        deliverDishes,
+      }) !== null;
     const offersDispatchFlow = requiresDispatch || isKitchenOrder;
 
     const snapshot: OrderActionSnapshot & {
+      hasKitchenBlockingDispatch?: boolean;
       delivery_type?: string | null;
       shipping_method_id?: number | null;
       payment_form?: string | null;
@@ -3526,6 +3579,7 @@ export class OrdersService {
       ...order,
       refunds: order.refunds ?? [],
       hasPendingKitchen,
+      hasKitchenBlockingDispatch,
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
       hasIssuedSalesInvoice,
@@ -4266,6 +4320,11 @@ export class OrdersService {
         where: { id },
         data: {
           ...data,
+          // QUI-1547 — la remisión prefiere el snapshot: si solo había la dirección
+          // escrita en el chat y la tienda asigna una, manda la de la tienda.
+          ...(updateOrderDto.shipping_address_id != null && order.shipping_address_id == null
+            ? { shipping_address_snapshot: Prisma.DbNull }
+            : {}),
           ...(order.service_session_id && shippingChanged
             ? { service_version: { increment: 1 } }
             : {}),
@@ -5132,6 +5191,37 @@ export class OrdersService {
     }
   }
 
+  /**
+   * QUI-1547 — la remisión y la ruta cobran lo que diga `remaining_balance`: un
+   * pedido por cobrar (contra entrega) debe el total nuevo al editarlo, igual
+   * que en `assignShipping`. Sin saldo (en línea, POS), con pagos o a crédito no
+   * se toca; la condición va en la consulta por si un pago entró mientras tanto.
+   */
+  private async followUnpaidTotal(
+    tx: Pick<Prisma.TransactionClient, 'orders'>,
+    orderId: number,
+    storeId: number,
+    grandTotal: Prisma.Decimal | number,
+  ): Promise<void> {
+    await tx.orders.updateMany({
+      where: {
+        id: orderId,
+        store_id: storeId,
+        total_paid: 0,
+        AND: [
+          { OR: [{ payment_form: null }, { payment_form: { not: '2' } }] },
+          {
+            OR: [
+              { remaining_balance: { gt: 0 } },
+              { delivery_type: 'home_delivery', grand_total: 0 },
+            ],
+          },
+        ],
+      },
+      data: { remaining_balance: grandTotal },
+    });
+  }
+
   async updateOrderItems(
     id: number,
     dto: UpdateOrderItemsDto,
@@ -5752,6 +5842,7 @@ export class OrdersService {
         }
       }
 
+      await this.followUnpaidTotal(tx, id, order.store_id, grandTotal);
       // Update order totals
       await tx.orders.update({
         where: { id },
@@ -7926,6 +8017,7 @@ export class OrdersService {
         });
       }
 
+      await this.followUnpaidTotal(tx, orderId, storeId, grandTotal);
       // 13g) Update orden: metadata, totales, shipping, cupón snapshot.
       await tx.orders.update({
         where: { id: orderId },
@@ -7953,6 +8045,10 @@ export class OrdersService {
             dtoDropsShipment || resolvedDeliveryType === order_delivery_type_enum.pickup
               ? null
               : dto.shipping_address_id ?? existingOrder.shipping_address_id,
+          // Igual que en `update`: la dirección que asigna la tienda reemplaza la escrita en el chat.
+          ...(dto.shipping_address_id != null && existingOrder.shipping_address_id == null
+            ? { shipping_address_snapshot: Prisma.DbNull }
+            : {}),
           shipping_method_id: dtoDropsShipment
             ? null
             : dto.shipping_method_id ?? existingOrder.shipping_method_id,

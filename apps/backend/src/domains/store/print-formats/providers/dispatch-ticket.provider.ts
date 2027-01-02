@@ -24,6 +24,7 @@ import {
 } from './ticket-line-quantity.util';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import { resolveOrderShippingAddress } from '../lib/order-shipping-address';
+import { parseDispatchTicketDocumentId } from '../lib/dispatch-ticket-document.util';
 import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
@@ -70,7 +71,9 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     storeId: number,
     documentId: number | string,
   ): Promise<StandardPrintDataModel> {
-    const id = Number(documentId);
+    // Al despachar llega la remisión recién creada: esa manda, también en borrador.
+    const dispatched = parseDispatchTicketDocumentId(documentId);
+    const id = dispatched?.orderId ?? Number(documentId);
     if (!Number.isInteger(id) || id <= 0) {
       throw new VendixHttpException(
         ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001,
@@ -111,7 +114,9 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
         // y el tiquete imprime "0 / N pedida" — el operador de bodega lo
         // sabe leer.
         dispatch_notes: {
-          where: { status: { notIn: ['draft', 'voided'] } },
+          where: dispatched
+            ? { id: dispatched.noteId, status: { not: 'voided' } }
+            : { status: { notIn: ['draft', 'voided'] } },
           // QUI-889 (rev 868) — la "última" es por instante real de despacho
           // (`confirmed_at`, nulos al final) y luego creación. `emission_date`
           // NO sirve: el formulario la guarda como solo-fecha (medianoche
@@ -134,6 +139,14 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
       throw new VendixHttpException(
         ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001,
         `Order ${id} not found in store ${storeId}`,
+      );
+    }
+
+    // Sin esa remisión (anulada o de otra orden) el papel saldría en cero.
+    if (dispatched && !order.dispatch_notes.length) {
+      throw new VendixHttpException(
+        ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001,
+        `Dispatch note ${dispatched.noteId} not found in order ${id}`,
       );
     }
 

@@ -3,18 +3,22 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { WorkflowsApiService } from './workflows-api.service';
+import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
 
 /** The shapes here are the backend's real responses, seen in the live QA of P0. */
 describe('WorkflowsApiService — contrato con el backend', () => {
   let api: WorkflowsApiService;
   let http: HttpTestingController;
+  let afterCharge: jasmine.Spy;
 
   beforeEach(() => {
+    afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge } },
       ],
     });
     api = TestBed.inject(WorkflowsApiService);
@@ -102,6 +106,16 @@ describe('WorkflowsApiService — contrato con el backend', () => {
     expect(req.request.body).toEqual({});
     req.flush({ data: { status: 'done', record_id: 77 } });
     expect(status).toBe('done');
+  });
+
+  it('aprobar un cobro de la IA saca el ticket, aunque se salga antes de la respuesta', async () => {
+    const printed = new Promise<void>((resolve) => afterCharge.and.callFake(async () => resolve()));
+    api.confirmAiToolCall(8, 'k').subscribe().unsubscribe();
+    http
+      .expectOne((r) => r.url.endsWith('/instances/8/ai-tool-calls/k/confirm'))
+      .flush({ data: { status: 'done', ticket_cobro: { order_id: 7 } } });
+    await printed;
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: undefined });
   });
 
   it('rechazar una llamada de la IA codifica la clave y manda el motivo solo si hay', () => {

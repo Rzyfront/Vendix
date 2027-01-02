@@ -279,6 +279,7 @@ export class LegalDocumentsComponent implements OnInit {
       label: 'Editar',
       icon: 'edit-2',
       variant: 'info',
+      opensDetail: true,
       action: (item) => this.openEditModal(item),
     },
     {

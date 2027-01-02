@@ -342,6 +342,7 @@ export class InboxPageComponent implements OnInit {
       label: 'Abrir',
       icon: 'eye',
       variant: 'info',
+      opensDetail: true,
       action: (row: InboxRowView) => this.open(row),
     },
   ];

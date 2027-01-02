@@ -1,3 +1,4 @@
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import type { LoyaltyReward, LoyaltySaleResult } from '../../../../loyalty-counter/loyalty-counter.model';
 import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
@@ -36,6 +37,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
   let settings: ReturnType<typeof signal<unknown>>;
   let sseEvent: ReturnType<typeof signal<unknown>>;
   let orders: jasmine.SpyObj<StoreOrdersService>;
+  let saleTicket: jasmine.SpyObj<SaleTicketAutoPrintService>;
   /** Avisos recibidos y el último que cambió los productos de la orden 30. */
   let received: number;
   let itemsSeq: ReturnType<typeof signal<number>>;
@@ -99,6 +101,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     kdsSse = { tickets: signal([]), refreshSnapshot: jasmine.createSpy().and.resolveTo([]) };
     router = jasmine.createSpyObj('Router', ['navigate']);
     orders = jasmine.createSpyObj('StoreOrdersService', ['flowConfirmDelivery']);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge', 'trackTransfer']);
     await TestBed.configureTestingModule({
       imports: [TableSessionPageComponent],
       providers: [
@@ -121,6 +124,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => '7' } } } },
         { provide: Router, useValue: router },
         { provide: StoreOrdersService, useValue: orders },
+        { provide: SaleTicketAutoPrintService, useValue: saleTicket },
       ],
     })
       .overrideComponent(TableSessionPageComponent, {
@@ -1829,12 +1833,98 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/orders', 30], { queryParams: { pagar: 1 } });
     });
 
+    it('al cobrar pide el ticket de la orden una vez, antes de releer la mesa', () => {
+      component.session.set(account(false, 20000));
+      api.payTableSession.and.returnValue(of({}));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30);
+      expect(saleTicket.afterCharge).toHaveBeenCalledBefore(api.getSession);
+    });
+
+    it('salir con el cobro en vuelo no lo corta: el ticket se pide y la pantalla no se toca', () => {
+      component.session.set(account(false, 20000));
+      const charge$ = new Subject<any>();
+      api.payTableSession.and.returnValue(charge$);
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      api.getSession.calls.reset();
+      TestBed.resetTestingModule();
+      expect(charge$.observed).toBeTrue();
+      charge$.next({});
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30);
+      expect(api.getSession).not.toHaveBeenCalled();
+    });
+
+    it('al confirmar un pago pide el ticket; un cobro rechazado no', () => {
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      api.payTableSession.and.returnValue(throwError(() => 'La cuenta cambió'));
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      expect(saleTicket.afterCharge).not.toHaveBeenCalled();
+
+      Object.assign(api, {
+        confirmPayment: () => of({ state: 'succeeded', payment_id: 9 }),
+        listPayments: () => of([]),
+      });
+      component.onConfirmPayment({ payment_id: 9 } as any);
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { invoice: false });
+    });
+
+    it('si la transferencia espera al banco, sigue ese pago; confirmar otro no sigue ninguno', () => {
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      const confirm = (answer: object) => {
+        Object.assign(api, { confirmPayment: () => of(answer), listPayments: () => of([]) });
+        component.onConfirmPayment({ payment_id: 9 } as any);
+      };
+      confirm({ state: 'succeeded', payment_id: 8 });
+      expect(saleTicket.trackTransfer).not.toHaveBeenCalled();
+      const waiting = { state: 'pending' as const, payment_id: 9, awaiting_transfer: true };
+      confirm(waiting);
+      expect(saleTicket.trackTransfer).toHaveBeenCalledOnceWith(30, waiting);
+    });
+
+    it('si se pierde la respuesta al cobrar o al confirmar, el ticket se pide igual', () => {
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      const lost = (...args: unknown[]) => {
+        (args.at(-1) as () => void)();
+        return throwError(() => 'Error del servidor');
+      };
+      api.payTableSession.and.callFake(lost);
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { uncertain: true, since: jasmine.any(Number) });
+
+      saleTicket.afterCharge.calls.reset();
+      Object.assign(api, { confirmPayment: lost, listPayments: () => of([]) });
+      component.onConfirmPayment({ payment_id: 9 } as any);
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { invoice: false, uncertain: true, since: jasmine.any(Number) });
+    });
+
+    it('un pago que otro equipo ya confirmó no repite el ticket', () => {
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      const repeated = of({ state: 'succeeded', payment_id: 9, payment_confirmation_applied: false });
+      const confirmPayment = jasmine.createSpy('confirmPayment').and.returnValue(repeated);
+      Object.assign(api, { confirmPayment, listPayments: () => of([]) });
+      component.onConfirmPayment({ payment_id: 9 } as any);
+      expect(saleTicket.afterCharge).not.toHaveBeenCalled();
+
+      // Tras un intento sin respuesta decide la fecha del pago.
+      confirmPayment.and.returnValue(
+        of({ state: 'succeeded', payment_id: 9, payment_confirmation_applied: false, lost_since: 123 }),
+      );
+      component.onConfirmPayment({ payment_id: 9 } as any);
+      expect(saleTicket.afterCharge.calls.mostRecent().args[1]).toEqual({ invoice: false, uncertain: true, since: 123 });
+    });
+
     it('envía el monto que vio el cajero', () => {
       component.session.set(account(true, 8000));
       api.payTableSession.and.returnValue(new Subject<any>());
       component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
       expect(api.payTableSession).toHaveBeenCalledOnceWith(
         jasmine.objectContaining({ total_amount: 20000, expected_amount_due: 8000 }),
+        jasmine.any(Function),
       );
     });
 
@@ -1842,7 +1932,9 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.session.set(account(false, 20000));
       api.payTableSession.and.returnValue(new Subject<any>());
       component.onPay({ store_payment_method_id: 3, tip_amount: 0 } as TablePaymentSubmit);
-      expect(api.payTableSession).toHaveBeenCalledOnceWith(jasmine.objectContaining({ tip_amount: 0 }));
+      expect(api.payTableSession).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ tip_amount: 0 }), jasmine.any(Function),
+      );
     });
 
     it('si el aviso llega con un cobro en curso, la ventana se cierra al terminar rechazado', () => {

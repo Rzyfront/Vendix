@@ -1,7 +1,6 @@
 import {
   Component,
   TemplateRef,
-  ContentChild,
   ChangeDetectionStrategy,
   input,
   model,
@@ -9,11 +8,15 @@ import {
   signal,
   computed,
 } from '@angular/core';
+import { outputFromObservable } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
+import { Subject } from 'rxjs';
 import { IconComponent } from '../icon/icon.component';
-import { DropdownComponent } from '../dropdown/dropdown.component';
+import { RowActionsMenuComponent } from '../row-actions-menu/row-actions-menu.component';
 import { TooltipComponent, type TooltipColor } from '../tooltip/tooltip.component';
 import { AppImageDirective } from '../../directives/app-image.directive';
+import { findDetailAction } from './table-actions.util';
+import { RowClickDirective } from '../../directives/row-click.directive';
 
 export interface TableColumn {
   key: string;
@@ -54,14 +57,24 @@ export interface TableAction {
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'success' | 'warning' | 'info' | 'gaming' | 'royal' | 'muted' | 'order-pending' | 'order-processing' | 'order-ready' | 'order-delivered' | 'order-cancelled' | ((item: any) => string);
   disabled?: (item: any) => boolean;
   show?: (item: any) => boolean;
-  /** Optional tooltip text shown on hover. Falls back to label if not provided. */
+  /**
+   * Ayuda breve. En el menú «⋯» es la línea pequeña bajo la etiqueta; como botón
+   * suelto, el texto al pasar el cursor (si falta, la etiqueta).
+   */
   tooltip?: string | ((item: any) => string);
+  /** Por qué no se puede usar; el menú lo muestra en lugar de `tooltip` si está deshabilitada. */
+  disabledReason?: string | ((item: any) => string);
   /** Muestra la etiqueta junto al icono; por defecto el botón es solo icono. */
   showLabel?: boolean;
   /** Render the shared app-tooltip around the action button. */
   tooltipComponent?: boolean;
   /** Force the shared tooltip open after an action click; undefined keeps hover behavior. */
   tooltipColor?: TooltipColor | ((item: any) => TooltipColor);
+  /**
+   * Abre el detalle del registro: el clic en la fila (y Enter/Espacio) hace lo
+   * mismo. Con varias marcadas gana la primera visible y habilitada de la fila.
+   */
+  opensDetail?: boolean;
 }
 
 export type TableSize = 'sm' | 'md' | 'lg';
@@ -80,7 +93,7 @@ export type RowSelectionState = 'none' | 'some' | 'all';
   selector: 'app-table',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AppImageDirective, CommonModule, IconComponent, DropdownComponent, TooltipComponent],
+  imports: [AppImageDirective, CommonModule, IconComponent, RowActionsMenuComponent, RowClickDirective, TooltipComponent],
   templateUrl: './table.component.html',
   styleUrl: './table.component.scss',
 })
@@ -98,7 +111,8 @@ export class TableComponent {
   readonly bordered = input<boolean>(false);
   readonly compact = input<boolean>(false);
   readonly sortable = input<boolean>(false);
-  readonly actionsDisplay = input<TableActionsDisplay>('buttons');
+  /** `dropdown` (por defecto): un solo botón «⋯» por fila con todas sus acciones. */
+  readonly actionsDisplay = input<TableActionsDisplay>('dropdown');
   readonly customClasses = input<string>('');
   readonly rowClass = input<(item: any, index: number) => string | undefined | null>(
     () => undefined
@@ -114,8 +128,7 @@ export class TableComponent {
   /**
    * Clave de la fila que la IDENTIFICA para quien no ve la tabla.
    *
-   * Los botones de acción son iconos con `title`, y el `title` sí da nombre
-   * accesible —«Eliminar»— pero no dice de QUÉ. Sobre 15 filas un lector de
+   * Las acciones tienen nombre accesible —«Eliminar»— pero no dicen de QUÉ. Sobre 15 filas un lector de
    * pantalla anuncia «Eliminar» quince veces, y «Eliminar» es destructivo. Con
    * esta clave el nombre accesible pasa a ser «Eliminar: Estándar DIAN».
    *
@@ -123,8 +136,11 @@ export class TableComponent {
    * derivaba del `title`: ningún consumidor cambia por no declararla.
    */
   readonly rowLabelKey = input<string | null>(null);
-  /** Opt-in: la fila recibe foco con Tab y Enter emite `rowClick`. */
-  readonly rowFocusable = input<boolean>(false);
+  /**
+   * La fila recibe foco con Tab, y Enter/Espacio la abren. Sin valor lo decide
+   * la tabla: sí, cuando alguien escucha `rowClick`.
+   */
+  readonly rowFocusable = input<boolean | undefined>(undefined);
   /**
    * Two-way selection state. The PARENT owns it, so it survives pagination and
    * breakpoint switches. Never mutated in place — every change publishes a NEW
@@ -134,9 +150,9 @@ export class TableComponent {
 
   // --- Outputs ---
   readonly sort = output<{ column: string; direction: SortDirection }>();
-  readonly rowClick = output<any>();
-
-  @ContentChild('actionsTemplate') actionsTemplate?: TemplateRef<any>;
+  /** `Subject` y no `output()` para saber si alguien escucha el clic de la fila. */
+  private readonly rowClick$ = new Subject<any>();
+  readonly rowClick = outputFromObservable(this.rowClick$);
 
   // --- Internal state ---
   readonly sortColumn = signal<string | null>(null);
@@ -219,14 +235,16 @@ export class TableComponent {
   }
 
   onRowClick(item: any): void {
-    this.rowClick.emit(item);
+    this.rowClick$.next(item);
+    findDetailAction(this.actions(), item)?.action(item);
   }
 
-  /** Enter sobre la fila, no sobre un botón de adentro. */
-  onRowEnter(item: any, event: Event): void {
-    if (!this.rowFocusable() || event.target !== event.currentTarget) return;
-    event.preventDefault();
-    this.rowClick.emit(item);
+  /** La fila abre algo: la escucha el padre o tiene una acción `opensDetail`. */
+  isRowClickable(item: any): boolean {
+    return (
+      (this.rowFocusable() ?? this.rowClick$.observed) ||
+      !!findDetailAction(this.actions(), item)
+    );
   }
 
   // ─── Multi-selection helpers ──────────────────────────────────────────
@@ -347,11 +365,16 @@ export class TableComponent {
    */
   getActionAccessibleName(action: TableAction, item: any): string {
     const label = this.getActionLabel(action, item);
-    const key = this.rowLabelKey();
-    if (!key) return label;
-    const raw = this.getNestedValue(item, key);
-    const name = raw === null || raw === undefined ? '' : String(raw).trim();
+    const name = this.getRowLabel(item);
     return name ? `${label}: ${name}` : label;
+  }
+
+  /** Nombre de la fila según `rowLabelKey`; vacío si no se declaró o no tiene. */
+  getRowLabel(item: any): string {
+    const key = this.rowLabelKey();
+    if (!key) return '';
+    const raw = this.getNestedValue(item, key);
+    return raw === null || raw === undefined ? '' : String(raw).trim();
   }
 
   getActionTooltip(action: TableAction, item: any): string {
@@ -477,21 +500,6 @@ export class TableComponent {
     const variant = typeof action.variant === 'function' ? action.variant(item) : (action.variant || 'ghost');
     const disabled = this.isActionDisabled(action, item);
     return `action-${variant}${disabled ? ' action-disabled' : ''}${action.showLabel ? ' action-labeled' : ''}`;
-  }
-
-  getVisibleActions(item: any): TableAction[] {
-    const actions = this.actions();
-    if (!actions) return [];
-    return actions.filter((action) => this.isActionVisible(action, item));
-  }
-
-  getActionMenuItemClasses(action: TableAction, item: any): string {
-    const variant =
-      typeof action.variant === 'function'
-        ? action.variant(item)
-        : action.variant || 'ghost';
-    const disabled = this.isActionDisabled(action, item);
-    return `table-action-menu-item table-action-menu-item-${variant}${disabled ? ' table-action-menu-item-disabled' : ''}`;
   }
 
   /**

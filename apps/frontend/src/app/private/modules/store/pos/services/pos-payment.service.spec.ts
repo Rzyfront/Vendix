@@ -795,6 +795,27 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(processPaymentForExistingOrder).toHaveBeenCalledTimes(1);
   });
 
+  it('una transferencia por verificar sobre una orden guardada lo dice; una recibida no', async () => {
+    const transfer = { paymentMethod: { id: '3', type: 'bank_transfer' }, bank_account_id: 44 };
+    const charge = (request: object) =>
+      firstValueFrom(service.processSaleWithPayment(cart, request as any, 'current_user'));
+    // El servidor anida el resultado del procesador en `data.data`.
+    const answer = (status: string) =>
+      processPaymentForExistingOrder.and.returnValue(of({ success: true, data: { success: true, data: { success: true, status } } }));
+
+    answer('pending');
+    expect((await charge(transfer)).awaiting_transfer).toBeTrue();
+    expect((await charge({ paymentMethod: { id: '1', type: 'cash' } })).awaiting_transfer).toBeUndefined();
+    answer('succeeded');
+    expect((await charge(transfer)).awaiting_transfer).toBeUndefined();
+
+    flowPayOrder.and.returnValue(of({ order: { state: 'created' }, payment: { id: 900 }, awaiting_transfer: true }));
+    expect((await charge({ ...transfer, tip_amount: 100 })).awaiting_transfer).toBeTrue();
+    expect((await charge({ ...transfer, payments: [
+      { store_payment_method_id: 1, amount: 600 }, { store_payment_method_id: 3, amount: 400 },
+    ] })).awaiting_transfer).toBeTrue();
+  });
+
   it('routes a tipped adopted cash order through flow/pay so the tip is persisted', async () => {
     await firstValueFrom(service.processSaleWithPayment(cart, {
       paymentMethod: { id: '1', type: 'cash' }, cashReceived: 1100,
@@ -1012,6 +1033,56 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(processReservedPosPayment).toHaveBeenCalledOnceWith(902, { wallet_id: 88 });
     expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
     expect(result.success).toBeTrue();
+  });
+
+  for (const [label, method, metadata, sent] of [
+    ['monedero', { id: '4', type: 'wallet' }, { walletId: 88 }, { wallet_id: 88 }],
+    ['Wompi', { id: '5', type: 'wompi' }, { wompiPaymentMethod: { type: 'NEQUI' } }, { wompi_payment_method: { type: 'NEQUI' } }],
+  ] as const) {
+    it(`sin propina, ${label} sobre una orden guardada también pasa por la pasarela`, async () => {
+      flowPayOrder.and.returnValue(of({ order: { state: 'pending_payment' }, payment: { id: 902 } }));
+      const charge = () => firstValueFrom(service.processSaleWithPayment(
+        cart, { paymentMethod: method, metadata } as any, 'current_user',
+      ));
+      expect((await charge()).success).toBeTrue();
+      expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+      expect(processReservedPosPayment).toHaveBeenCalledOnceWith(902, jasmine.objectContaining<object>(sent));
+
+      processReservedPosPayment.and.returnValue(of({ data: { payment: { id: 902, state: 'failed' }, message: 'Saldo insuficiente' } }));
+      expect(await charge()).toEqual(jasmine.objectContaining({ success: false, message: 'Saldo insuficiente' }));
+    });
+  }
+
+  it('sin propina, el monedero retoma su propio cobro pendiente al reintentar', async () => {
+    flowPayOrder.and.returnValue(throwError(() => ({
+      details: { stage: 'digital_payment_pending', payment_id: 905 },
+    })));
+    getOrderById.and.returnValue(of({ tip_amount: 0, payments: [{
+      id: 905, state: 'pending', store_payment_method_id: 4,
+      store_payment_method: { system_payment_method: { type: 'wallet' } },
+    }] }));
+    await firstValueFrom(service.processSaleWithPayment(cart, {
+      paymentMethod: { id: '4', type: 'wallet' }, metadata: { walletId: 88 },
+    } as any, 'current_user'));
+    expect(processReservedPosPayment).toHaveBeenCalledOnceWith(905, { wallet_id: 88 });
+  });
+
+  it('un cobro que el procesador rechazó o dejó pendiente no se da por hecho', async () => {
+    const charge = (data: object) => {
+      // El servidor responde bien por fuera y anida el resultado del procesador.
+      processPaymentForExistingOrder.and.returnValue(of({ success: true, data: { success: true, data } }));
+      return firstValueFrom(service.processSaleWithPayment(
+        cart, { paymentMethod: { id: '2', type: 'card' } } as any, 'current_user',
+      ));
+    };
+    const failed = await charge({ success: false, status: 'failed', message: 'Tarjeta rechazada' });
+    expect(failed.success).toBeFalse();
+    expect(failed.message).toBe('Tarjeta rechazada');
+    expect(failed.payment).toBeUndefined();
+    const pending = await charge({ success: true, status: 'pending' });
+    expect(pending.success).toBeFalse();
+    expect(pending.message).toContain('pendiente de confirmar');
+    expect((await charge({ success: true, status: 'succeeded' })).success).toBeTrue();
   });
 
   it('mantiene Wompi pendiente en espera sin anunciar venta pagada', async () => {

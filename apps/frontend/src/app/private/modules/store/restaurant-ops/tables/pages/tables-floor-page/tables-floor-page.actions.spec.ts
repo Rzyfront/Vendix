@@ -14,6 +14,7 @@ import { PanelHistoryService } from '../../../../../../../shared/services/panel-
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { KitchenTicketsService } from '../../../kds/services';
 import { KdsSseService } from '../../../kds/services/kds-sse.service';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
@@ -107,6 +108,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
         },
         { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: signal(false) } },
         { provide: KitchenTicketsService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
         { provide: PosTicketService, useValue: {} },
         { provide: StoreOrdersService, useValue: {} },
         { provide: LodgingReservationsService, useValue: {} },

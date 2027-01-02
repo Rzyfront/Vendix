@@ -1,4 +1,4 @@
-<div class="min-h-screen bg-[#f8f9ff] text-[#0b1c30] antialiased selection:bg-emerald-500 selection:text-white">
+<div class="min-h-screen bg-[#F7F9FC] text-[#182334] antialiased selection:bg-emerald-500 selection:text-emerald-900">
   <!-- STICKY NAVBAR -->
   <header class="sticky top-0 z-50 w-full bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-[0_1px_8px_rgba(0,0,0,0.04)]">
     <div class="h-20 max-w-[75rem] mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
@@ -31,7 +31,7 @@
           </button>
           <button (click)="scrollToSection('vexi')" class="text-sm font-semibold text-slate-600 hover:text-emerald-700 transition-colors py-1 flex items-center gap-1">
             Vexi
-            <span class="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-full">IA</span>
+            <span class="px-1.5 py-0.5 bg-emerald-500 text-emerald-800 text-[10px] font-bold rounded-full">IA</span>
           </button>
           <!-- Enlace rastreable a /pricing (SEO-TECH-09): antes era un botón de scroll a #precios-section. -->
           <a routerLink="/pricing" class="text-sm font-semibold text-slate-600 hover:text-emerald-700 transition-colors py-1">
@@ -52,7 +52,7 @@
         </a>
         <a
           [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }"
-          class="inline-flex items-center justify-center text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-800 transition-all duration-200 px-5 py-2.5 rounded-xl shadow-[0_4px_14px_0_rgba(16,185,129,0.3)] hover:shadow-none hover:-translate-y-0.5">
+          class="inline-flex items-center justify-center text-sm font-bold text-emerald-900 bg-emerald-500 hover:bg-emerald-300 transition-all duration-200 px-5 py-2.5 rounded-xl shadow-[0_4px_14px_0_rgba(41,236,113,0.3)] hover:shadow-none hover:-translate-y-0.5">
           Prueba Gratis 14 Días
         </a>
 
@@ -85,7 +85,7 @@
         </button>
         <button (click)="scrollToSection('vexi')" class="w-full text-left font-semibold text-slate-700 hover:text-emerald-700 py-2.5 px-3 rounded-lg hover:bg-slate-50 transition-colors flex items-center justify-between">
           <span>Vexi IA Copilot</span>
-          <span class="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-full">NUEVO</span>
+          <span class="px-1.5 py-0.5 bg-emerald-500 text-emerald-800 text-[10px] font-bold rounded-full">NUEVO</span>
         </button>
         <a routerLink="/pricing" (click)="closeMobileMenu()" class="block w-full text-left font-semibold text-slate-700 hover:text-emerald-700 py-2.5 px-3 rounded-lg hover:bg-slate-50 transition-colors">
           Planes y Precios
@@ -98,7 +98,7 @@
           <a [routerLink]="['/auth/login']" class="w-full py-2.5 text-center font-bold text-slate-700 border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors">
             Iniciar Sesión
           </a>
-          <a [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }" class="w-full py-2.5 text-center font-bold text-white bg-emerald-700 rounded-xl hover:bg-emerald-800 shadow-md transition-all">
+          <a [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }" class="w-full py-2.5 text-center font-bold text-emerald-900 bg-emerald-500 rounded-xl hover:bg-emerald-300 shadow-md transition-all">
             Comenzar 14 Días Gratis
           </a>
         </div>
@@ -119,7 +119,7 @@
 
         <!-- Main Headline -->
         <h1 class="text-3xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 max-w-4xl tracking-tight mb-6 leading-tight">
-          El software todo-en-uno para <span class="text-emerald-700 font-black">vender más</span>, emitir <span class="text-emerald-700 font-black">facturación DIAN</span> y controlar tu negocio <span class="text-emerald-700 font-black">sin caos ni pérdidas</span>.
+          El software todo-en-uno para <span class="lp-mark text-emerald-700 font-black">vender más</span>, emitir <span class="lp-mark text-emerald-700 font-black">facturación DIAN</span> y controlar tu negocio <span class="lp-mark text-emerald-700 font-black">sin caos ni pérdidas</span>.
         </h1>
 
         <!-- Subtitle -->
@@ -131,7 +131,7 @@
         <div class="flex flex-col sm:flex-row items-center justify-center gap-3 w-full sm:w-auto mb-8">
           <a
             [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }"
-            class="w-full sm:w-auto inline-flex items-center justify-center gap-2 text-sm sm:text-base font-bold text-white bg-emerald-700 hover:bg-emerald-800 transition-all duration-200 px-6 py-3.5 rounded-xl shadow-lg shadow-emerald-600/25 hover:shadow-none hover:-translate-y-0.5">
+            class="w-full sm:w-auto inline-flex items-center justify-center gap-2 text-sm sm:text-base font-bold text-emerald-900 bg-emerald-500 hover:bg-emerald-300 transition-all duration-200 px-6 py-3.5 rounded-xl shadow-lg shadow-emerald-600/25 hover:shadow-none hover:-translate-y-0.5">
             <app-icon name="zap" [size]="18"></app-icon>
             Comenzar Prueba Gratis 14 Días (Sin tarjeta)
           </a>
@@ -140,10 +140,11 @@
             target="_blank"
             rel="noopener"
             data-testid="hero-demo"
+            (click)="commercialConsent.trackDemoClick('hero')"
             class="w-full sm:w-auto inline-flex items-center justify-center gap-2 text-sm sm:text-base font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 transition-all duration-200 px-5 py-3.5 rounded-xl shadow-sm">
             <!-- Marca WhatsApp: Lucide no trae logos, así que se usa el mismo
                  path inline que los share-modals del panel. -->
-            <svg viewBox="0 0 24 24" fill="currentColor" class="w-[18px] h-[18px] text-emerald-600 shrink-0" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor" class="w-[18px] h-[18px] text-emerald-700 shrink-0" aria-hidden="true">
               <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z" />
             </svg>
             Pedir una demo
@@ -151,7 +152,7 @@
           <button
             (click)="showDemo()"
             class="w-full sm:w-auto inline-flex items-center justify-center gap-2 text-sm sm:text-base font-semibold text-emerald-800 hover:text-emerald-950 transition-colors px-4 py-3.5">
-            <app-icon name="play-circle" [size]="18" class="text-emerald-600"></app-icon>
+            <app-icon name="play-circle" [size]="18" class="lp-icon text-emerald-700"></app-icon>
             Ver Demo en Video (2 min)
           </button>
         </div>
@@ -159,15 +160,15 @@
         <!-- Trust Chips -->
         <div class="flex flex-wrap items-center justify-center gap-4 sm:gap-6 text-xs sm:text-sm font-semibold text-slate-600 mb-12">
           <span class="inline-flex items-center gap-1.5">
-            <app-icon name="check-circle" [size]="16" class="text-emerald-600"></app-icon>
+            <app-icon name="check-circle" [size]="16" class="lp-icon text-emerald-700"></app-icon>
             Habilitado para Facturación Electrónica DIAN
           </span>
           <span class="inline-flex items-center gap-1.5">
-            <app-icon name="cloud" [size]="16" class="text-emerald-600"></app-icon>
+            <app-icon name="cloud" [size]="16" class="lp-icon text-emerald-700"></app-icon>
             Software en la nube multiplataforma
           </span>
           <span class="inline-flex items-center gap-1.5">
-            <app-icon name="refresh-cw" [size]="16" class="text-emerald-600"></app-icon>
+            <app-icon name="refresh-cw" [size]="16" class="lp-icon text-emerald-700"></app-icon>
             Importa tu catálogo desde Excel o CSV
           </span>
         </div>
@@ -240,8 +241,8 @@
               <div class="flex items-center gap-space-sm">
                 <span class="hero-live-badge inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.08em] px-2.5 py-1 rounded-full">
                   <span class="hero-live-badge__dot relative flex w-1.5 h-1.5">
-                    <span class="absolute inline-flex w-full h-full rounded-full bg-emerald-200 opacity-70 animate-ping"></span>
-                    <span class="relative inline-flex w-1.5 h-1.5 rounded-full bg-emerald-100"></span>
+                    <span class="absolute inline-flex w-full h-full rounded-full bg-emerald-900 opacity-70 animate-ping"></span>
+                    <span class="relative inline-flex w-1.5 h-1.5 rounded-full bg-emerald-900"></span>
                   </span>
                   En vivo · tiempo real
                 </span>
@@ -258,7 +259,7 @@
             @defer (on viewport; prefetch on idle) {
               <app-hero-live-dashboard class="hero-window__body block"></app-hero-live-dashboard>
             } @placeholder {
-              <div class="hero-window__body block min-h-[1464px] lg:min-h-[828px] bg-[#f4f7fb]" aria-hidden="true"></div>
+              <div class="hero-window__body block min-h-[1464px] lg:min-h-[828px] bg-[#F7F9FC]" aria-hidden="true"></div>
             }
           </div>
 
@@ -294,7 +295,7 @@
     </section>
 
     <!-- SECTION 2: SOCIAL PROOF & METRICS BAR -->
-    <section class="w-full bg-[#f0f4ff] py-12 px-4 sm:px-6 lg:px-8 border-y border-slate-200/60">
+    <section class="lp-band w-full py-12 px-4 sm:px-6 lg:px-8">
       <div class="max-w-[75rem] mx-auto flex flex-col gap-8">
         <div class="grid grid-cols-2 md:grid-cols-4 gap-6 text-center">
           <div class="flex flex-col items-center">
@@ -320,22 +321,22 @@
         </div>
 
         <!-- Integration Badges -->
-        <div class="pt-4 border-t border-slate-200/70 flex flex-wrap items-center justify-center gap-6 sm:gap-10 opacity-90">
+        <div class="pt-4 border-t border-emerald-900/20 flex flex-wrap items-center justify-center gap-6 sm:gap-10 opacity-90">
           <span class="text-xs font-bold text-slate-500 uppercase tracking-wider">Integraciones de pago y fiscalidad:</span>
           <span class="text-sm font-extrabold text-slate-700 flex items-center gap-1.5">
-            <app-icon name="smartphone" [size]="16" class="text-emerald-600"></app-icon> NEQUI
+            <app-icon name="smartphone" [size]="16" class="lp-icon text-emerald-700"></app-icon> NEQUI
           </span>
           <span class="text-sm font-extrabold text-slate-700 flex items-center gap-1.5">
-            <app-icon name="landmark" [size]="16" class="text-emerald-600"></app-icon> PSE
+            <app-icon name="landmark" [size]="16" class="lp-icon text-emerald-700"></app-icon> PSE
           </span>
           <span class="text-sm font-extrabold text-slate-700 flex items-center gap-1.5">
-            <app-icon name="building" [size]="16" class="text-emerald-600"></app-icon> BANCOLOMBIA
+            <app-icon name="building" [size]="16" class="lp-icon text-emerald-700"></app-icon> BANCOLOMBIA
           </span>
           <span class="text-sm font-extrabold text-slate-700 flex items-center gap-1.5">
-            <app-icon name="credit-card" [size]="16" class="text-emerald-600"></app-icon> WOMPI
+            <app-icon name="credit-card" [size]="16" class="lp-icon text-emerald-700"></app-icon> WOMPI
           </span>
           <span class="text-sm font-black text-emerald-800 flex items-center gap-1.5">
-            <app-icon name="shield-check" [size]="18" class="text-emerald-600"></app-icon> DIAN
+            <app-icon name="shield-check" [size]="18" class="lp-icon text-emerald-700"></app-icon> DIAN
           </span>
         </div>
       </div>
@@ -345,7 +346,7 @@
     <section class="w-full py-20 px-4 sm:px-6 lg:px-8 bg-white">
       <div class="max-w-[75rem] mx-auto flex flex-col gap-12">
         <div class="text-center max-w-2xl mx-auto">
-          <span class="text-xs font-bold text-amber-700 uppercase tracking-wider">El Caos del Comerciante vs. La Eficiencia Vendix</span>
+          <span class="lp-kicker text-xs font-bold text-emerald-900 uppercase tracking-wider">El Caos del Comerciante vs. La Eficiencia Vendix</span>
           <h2 class="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight mt-2">
             Deja de pegar herramientas con cinta adhesiva
           </h2>
@@ -394,33 +395,33 @@
 
           <!-- The Unified Vendix Solution (Right) -->
           <div class="bg-emerald-50/70 border-2 border-emerald-500/80 p-6 sm:p-8 rounded-2xl flex flex-col justify-between shadow-md relative overflow-hidden">
-            <div class="absolute top-0 right-0 px-4 py-1 bg-emerald-600 text-white text-[11px] font-bold rounded-bl-xl tracking-wider">
+            <div class="absolute top-0 right-0 px-4 py-1 bg-emerald-500 text-emerald-900 text-[11px] font-bold rounded-bl-xl tracking-wider">
               TODO INTEGRADO
             </div>
             <div>
               <div class="flex items-center gap-3 mb-6">
-                <span class="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center font-bold">✓</span>
+                <span class="w-8 h-8 rounded-full bg-emerald-500 text-emerald-900 flex items-center justify-center font-bold">✓</span>
                 <h3 class="text-lg sm:text-xl font-bold text-slate-900">Con el Ecosistema Vendix</h3>
               </div>
               <ul class="space-y-4 text-xs sm:text-sm text-slate-800">
                 <li class="flex items-start gap-3">
-                  <app-icon name="check-circle" [size]="18" class="text-emerald-600 shrink-0 mt-0.5"></app-icon>
+                  <app-icon name="check-circle" [size]="18" class="lp-icon text-emerald-700 shrink-0 mt-0.5"></app-icon>
                   <span><strong>POS multidispositivo en la nube:</strong> Abre caja desde tu celular, tablet o computador. Ventas, caja e inventario quedan sincronizados al instante en la nube.</span>
                 </li>
                 <li class="flex items-start gap-3">
-                  <app-icon name="check-circle" [size]="18" class="text-emerald-600 shrink-0 mt-0.5"></app-icon>
+                  <app-icon name="check-circle" [size]="18" class="lp-icon text-emerald-700 shrink-0 mt-0.5"></app-icon>
                   <span><strong>Facturación DIAN nativa e ilimitada:</strong> Emite facturas electrónicas, notas crédito y tiques de caja en 1 solo clic sin recargos por folio.</span>
                 </li>
                 <li class="flex items-start gap-3">
-                  <app-icon name="check-circle" [size]="18" class="text-emerald-600 shrink-0 mt-0.5"></app-icon>
+                  <app-icon name="check-circle" [size]="18" class="lp-icon text-emerald-700 shrink-0 mt-0.5"></app-icon>
                   <span><strong>Catálogo centralizado (Mostrador + Tienda + WhatsApp):</strong> Cuando un producto se vende en tu mostrador, su stock se descuenta al instante de tu web.</span>
                 </li>
                 <li class="flex items-start gap-3">
-                  <app-icon name="check-circle" [size]="18" class="text-emerald-600 shrink-0 mt-0.5"></app-icon>
+                  <app-icon name="check-circle" [size]="18" class="lp-icon text-emerald-700 shrink-0 mt-0.5"></app-icon>
                   <span><strong>Márgenes reales y cuadres automáticos en segundos:</strong> Control de costo CPP, FIFO, arqueos ciegos y analítica en lenguaje natural con Vexi IA.</span>
                 </li>
                 <li class="flex items-start gap-3">
-                  <app-icon name="check-circle" [size]="18" class="text-emerald-600 shrink-0 mt-0.5"></app-icon>
+                  <app-icon name="check-circle" [size]="18" class="lp-icon text-emerald-700 shrink-0 mt-0.5"></app-icon>
                   <span><strong>Inventario cargado y mantenido con IA: de días a segundos.</strong> Vexi lee la factura del proveedor o tu catálogo en PDF, Excel o foto y crea productos, precios y entradas de stock por ti; los conteos se ajustan desde el celular.</span>
                 </li>
               </ul>
@@ -436,10 +437,10 @@
     </section>
 
     <!-- SECTION 4: SECTORES E INDUSTRIAS (INTERACTIVE TABS) -->
-    <section id="sectores" class="w-full bg-[#f8f9ff] py-20 px-4 sm:px-6 lg:px-8 border-t border-slate-200/60">
+    <section id="sectores" class="w-full bg-[#F7F9FC] py-20 px-4 sm:px-6 lg:px-8 border-t border-slate-200/60">
       <div class="max-w-[75rem] mx-auto flex flex-col gap-10">
         <div class="text-center max-w-2xl mx-auto">
-          <span class="text-xs font-bold text-emerald-700 uppercase tracking-wider">Especialización de Alto Rendimiento</span>
+          <span class="lp-kicker text-xs font-bold text-emerald-900 uppercase tracking-wider">Especialización de Alto Rendimiento</span>
           <h2 class="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight mt-2">
             Diseñado para el ritmo real de tu sector
           </h2>
@@ -488,7 +489,7 @@
               class="sector-card__grid grid grid-cols-1 lg:grid-cols-2 items-stretch lg:min-h-[26rem]"
               [class.sector-card__grid--left]="sectorImageSide() === 'left'">
               <div class="sector-card__text relative z-10 flex flex-col justify-center space-y-4 p-6 sm:p-10 lg:p-12">
-                <span class="inline-block self-start px-3 py-1 bg-emerald-100 text-emerald-900 text-[11px] font-bold rounded-lg tracking-wider">
+                <span class="inline-block self-start px-3 py-1 bg-emerald-500 text-emerald-900 text-[11px] font-bold rounded-lg tracking-wider">
                   {{ data.tag }}
                 </span>
                 <h3 class="text-xl sm:text-3xl font-extrabold text-slate-900">
@@ -500,12 +501,12 @@
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                   <div class="p-4 bg-slate-50 rounded-xl border border-slate-100">
-                    <app-icon [name]="data.feature1.icon" [size]="20" class="text-emerald-600 mb-2"></app-icon>
+                    <app-icon [name]="data.feature1.icon" [size]="20" class="lp-icon text-emerald-700 mb-2"></app-icon>
                     <p class="text-xs sm:text-sm font-bold text-slate-900">{{ data.feature1.title }}</p>
                     <p class="text-xs text-slate-500 mt-1">{{ data.feature1.desc }}</p>
                   </div>
                   <div class="p-4 bg-slate-50 rounded-xl border border-slate-100">
-                    <app-icon [name]="data.feature2.icon" [size]="20" class="text-emerald-600 mb-2"></app-icon>
+                    <app-icon [name]="data.feature2.icon" [size]="20" class="lp-icon text-emerald-700 mb-2"></app-icon>
                     <p class="text-xs sm:text-sm font-bold text-slate-900">{{ data.feature2.title }}</p>
                     <p class="text-xs text-slate-500 mt-1">{{ data.feature2.desc }}</p>
                   </div>
@@ -930,7 +931,7 @@
       <div class="max-w-[75rem] mx-auto flex flex-col gap-12">
         <!-- Heading & Switchers -->
         <div class="text-center max-w-2xl mx-auto flex flex-col items-center">
-          <span class="text-xs font-bold text-emerald-700 uppercase tracking-wider">Transparencia Total Sin Letra Menuda</span>
+          <span class="lp-kicker text-xs font-bold text-emerald-900 uppercase tracking-wider">Transparencia Total Sin Letra Menuda</span>
           <h2 class="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight mt-2">
             Planes flexibles que crecen junto a tu negocio
           </h2>
@@ -951,10 +952,9 @@
                 <span>{{ getCycleDisplayLabel(cycle) }}</span>
                 @if (getCycleDiscountBadge(cycle); as badge) {
                   <span
-                    [class.bg-amber-100]="cycle === 'annual' || cycle === 'yearly'"
-                    [class.text-amber-800]="cycle === 'annual' || cycle === 'yearly'"
+                    [class.bg-emerald-500]="cycle === 'annual' || cycle === 'yearly'"
                     [class.bg-emerald-100]="cycle === 'quarterly' || cycle === 'semiannual'"
-                    [class.text-emerald-800]="cycle === 'quarterly' || cycle === 'semiannual'"
+                    [class.text-emerald-800]="cycle !== 'monthly'"
                     class="px-1.5 py-0.5 text-[10px] font-black rounded-full">
                     {{ badge }}
                   </span>
@@ -989,7 +989,7 @@
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-6 items-stretch">
           @for (plan of visiblePlans(); track plan.id) {
             <div
-              [class.bg-[#00170d]]="plan.is_popular"
+              [class.bg-[#092D20]]="plan.is_popular"
               [class.text-white]="plan.is_popular"
               [class.border-2]="plan.is_popular"
               [class.border-emerald-500]="plan.is_popular"
@@ -1004,7 +1004,7 @@
               class="p-6 sm:p-8 rounded-2xl flex flex-col justify-between relative transition-all duration-200">
 
               @if (plan.is_popular) {
-                <div class="absolute -top-3.5 left-1/2 -translate-x-1/2 px-3.5 py-1 bg-amber-500 text-slate-950 text-[10px] sm:text-[11px] font-black rounded-full shadow-md tracking-wider whitespace-nowrap">
+                <div class="absolute -top-3.5 left-1/2 -translate-x-1/2 px-3.5 py-1 bg-emerald-300 text-slate-950 text-[10px] sm:text-[11px] font-black rounded-full shadow-md tracking-wider whitespace-nowrap">
                   ★ RECOMENDADO PARA CRECER
                 </div>
               }
@@ -1031,7 +1031,7 @@
                   <span class="text-3xl sm:text-4xl font-black" [class.text-emerald-300]="plan.is_popular" [class.text-slate-900]="!plan.is_popular">
                     {{ formatPrice(monthlyEquivalent(plan)) }}
                   </span>
-                  <span class="text-xs" [class.text-emerald-100/60]="plan.is_popular" [class.text-slate-400]="!plan.is_popular">
+                  <span class="text-xs" [class.text-emerald-100/60]="plan.is_popular" [class.text-slate-500]="!plan.is_popular">
                     {{ getCyclePeriodSuffix(selectedCycle()) }}
                   </span>
                   <p class="text-[11px] font-medium mt-1" [class.text-emerald-200]="plan.is_popular" [class.text-emerald-700]="!plan.is_popular">
@@ -1048,19 +1048,19 @@
                     @for (feat of visibleFeatures(plan); track feat.key) {
                       <li class="flex items-start gap-2.5">
                         @if (!feat.enabled) {
-                          <app-icon name="x" [size]="16" class="text-slate-400 shrink-0 mt-0.5"></app-icon>
-                          <span class="flex-1 min-w-0 text-slate-400 line-through">{{ feat.label }}</span>
+                          <app-icon name="x" [size]="16" [class]="plan.is_popular ? 'text-slate-300 shrink-0 mt-0.5' : 'text-slate-500 shrink-0 mt-0.5'"></app-icon>
+                          <span class="flex-1 min-w-0 line-through" [class.text-slate-300]="plan.is_popular" [class.text-slate-500]="!plan.is_popular">{{ feat.label }}</span>
                         } @else if (feat.is_limited) {
                           <app-icon name="minus-circle" [size]="16" [class]="plan.is_popular ? 'text-amber-300 shrink-0 mt-0.5' : 'text-amber-600 shrink-0 mt-0.5'"></app-icon>
                           <span class="flex-1 min-w-0" [class.font-semibold]="plan.is_popular">{{ feat.label }}</span>
                         } @else {
-                          <app-icon name="check" [size]="16" [class]="plan.is_popular ? 'text-emerald-300 shrink-0 mt-0.5' : 'text-emerald-600 shrink-0 mt-0.5'"></app-icon>
+                          <app-icon name="check" [size]="16" [class]="plan.is_popular ? 'text-emerald-300 shrink-0 mt-0.5' : 'lp-icon text-emerald-700 shrink-0 mt-0.5'"></app-icon>
                           <span class="flex-1 min-w-0" [class.font-semibold]="plan.is_popular">{{ feat.label }}</span>
                         }
                         @if (feat.value) {
                           <span
                             class="shrink-0 text-[10px] sm:text-[11px] font-semibold px-1.5 py-0.5 rounded-md"
-                            [class.bg-emerald-900]="plan.is_popular"
+                            [class.bg-white/10]="plan.is_popular"
                             [class.text-emerald-200]="plan.is_popular"
                             [class.bg-slate-100]="!plan.is_popular"
                             [class.text-slate-600]="!plan.is_popular">
@@ -1106,8 +1106,8 @@
                 [class.hover:bg-emerald-400]="plan.is_popular"
                 [class.text-slate-950]="plan.is_popular"
                 [class.bg-slate-100]="!plan.is_popular"
-                [class.hover:bg-emerald-600]="!plan.is_popular"
-                [class.hover:text-white]="!plan.is_popular"
+                [class.hover:bg-emerald-500]="!plan.is_popular"
+                [class.hover:text-emerald-900]="!plan.is_popular"
                 [class.text-slate-800]="!plan.is_popular"
                 class="w-full py-3 px-4 rounded-xl text-xs sm:text-sm font-bold text-center transition-all duration-200 shadow-sm">
                 {{ plan.is_popular ? 'Elegir ' + plan.name + ' (14 Días Gratis)' : 'Iniciar Prueba de 14 Días' }}
@@ -1121,7 +1121,7 @@
     <!-- SECTION 7: COMPARATIVA TÉCNICA DETALLADA.
          Sólo capacidades: los precios viven en las cards, que los leen de la
          API. Columnas y filas salen de COMPARISON_PLANS / COMPARISON_ROWS. -->
-    <section id="comparativa" class="w-full bg-[#f8f9ff] py-20 px-4 sm:px-6 lg:px-8 border-t border-slate-200/60">
+    <section id="comparativa" class="w-full bg-[#F7F9FC] py-20 px-4 sm:px-6 lg:px-8 border-t border-slate-200/60">
       <div class="max-w-[75rem] mx-auto flex flex-col gap-10">
         <div class="text-center max-w-2xl mx-auto">
           <h2 class="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
@@ -1151,7 +1151,7 @@
                       [class.text-slate-800]="c.highlightIndex < 0 || i !== c.highlightIndex">
                       {{ name }}
                       @if (c.highlightIndex >= 0 && i === c.highlightIndex) {
-                        <span class="block text-[10px] font-black uppercase tracking-wider text-emerald-600 mt-0.5">Más popular</span>
+                        <span class="block text-[10px] font-black uppercase tracking-wider text-emerald-700 mt-0.5">Más popular</span>
                       }
                     </th>
                   }
@@ -1167,8 +1167,8 @@
                         [class.bg-emerald-50/20]="c.highlightIndex >= 0 && i === c.highlightIndex"
                         [class.text-emerald-700]="cell.tone === 'yes'"
                         [class.font-bold]="cell.tone === 'yes'"
-                        [class.text-amber-600]="cell.tone === 'partial'"
-                        [class.text-slate-300]="cell.tone === 'no'">
+                        [class.text-amber-700]="cell.tone === 'partial'"
+                        [class.text-slate-500]="cell.tone === 'no'">
                         {{ cell.text }}
                       </td>
                     }
@@ -1191,7 +1191,7 @@
                     [class.text-slate-800]="i !== comparisonHighlightIndex">
                     {{ name }}
                     @if (i === comparisonHighlightIndex) {
-                      <span class="block text-[10px] font-black uppercase tracking-wider text-emerald-600 mt-0.5">Más popular</span>
+                      <span class="block text-[10px] font-black uppercase tracking-wider text-emerald-700 mt-0.5">Más popular</span>
                     }
                   </th>
                 }
@@ -1207,8 +1207,7 @@
                       [class.bg-emerald-50/20]="i === comparisonHighlightIndex"
                       [class.text-emerald-700]="cell.tone === 'yes'"
                       [class.font-bold]="cell.tone === 'yes'"
-                      [class.text-slate-500]="cell.tone === 'partial'"
-                      [class.text-slate-300]="cell.tone === 'no'">
+                      [class.text-slate-500]="cell.tone !== 'yes'">
                       {{ cell.text }}
                     </td>
                   }
@@ -1228,7 +1227,7 @@
           <!-- Calculator Controls -->
           <div class="lg:col-span-7 flex flex-col gap-6">
             <div>
-              <span class="text-xs font-bold text-emerald-700 uppercase tracking-wider">Calculadora de Retorno de Inversión</span>
+              <span class="lp-kicker text-xs font-bold text-emerald-900 uppercase tracking-wider">Calculadora de Retorno de Inversión</span>
               <h2 class="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight mt-1">
                 ¿Cuánto dinero ahorras al año con Vendix?
               </h2>
@@ -1247,7 +1246,7 @@
                 [value]="storeCount()"
                 (input)="updateStores($event)"
                 aria-labelledby="roi-stores-label"
-                class="roi-range w-full accent-emerald-600 h-2 bg-[#1f4f37] rounded-lg cursor-pointer"
+                class="roi-range w-full accent-emerald-600 h-2 bg-[#092D20] rounded-lg cursor-pointer"
                 max="5"
                 min="1"
                 step="1"
@@ -1265,7 +1264,7 @@
                 [value]="invoicesCount()"
                 (input)="updateInvoices($event)"
                 aria-labelledby="roi-invoices-label"
-                class="roi-range w-full accent-emerald-600 h-2 bg-[#1f4f37] rounded-lg cursor-pointer"
+                class="roi-range w-full accent-emerald-600 h-2 bg-[#092D20] rounded-lg cursor-pointer"
                 max="10000"
                 min="300"
                 step="100"
@@ -1300,7 +1299,7 @@
             </div>
             <button
               (click)="scrollToSection('precios-section')"
-              class="mt-6 w-full inline-flex items-center justify-center text-xs sm:text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-800 transition-colors py-3 rounded-xl shadow-md">
+              class="mt-6 w-full inline-flex items-center justify-center text-xs sm:text-sm font-bold text-emerald-900 bg-emerald-500 hover:bg-emerald-300 transition-colors py-3 rounded-xl shadow-md">
               Comenzar a Ahorrar Hoy
             </button>
           </div>
@@ -1309,10 +1308,10 @@
     </section>
 
     <!-- SECTION 9: TESTIMONIOS Y CASOS DE ÉXITO -->
-    <section class="w-full bg-[#f8f9ff] py-20 px-4 sm:px-6 lg:px-8 border-t border-slate-200/60">
+    <section class="w-full bg-[#F7F9FC] py-20 px-4 sm:px-6 lg:px-8 border-t border-slate-200/60">
       <div class="max-w-[75rem] mx-auto flex flex-col gap-10">
         <div class="text-center max-w-2xl mx-auto">
-          <span class="text-xs font-bold text-emerald-700 uppercase tracking-wider">Historias Reales de Crecimiento</span>
+          <span class="lp-kicker text-xs font-bold text-emerald-900 uppercase tracking-wider">Historias Reales de Crecimiento</span>
           <h2 class="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight mt-2">
             Comercios que ya no sufren a fin de mes
           </h2>
@@ -1407,7 +1406,7 @@
     <section id="faq" class="w-full py-20 px-4 sm:px-6 lg:px-8 bg-white">
       <div class="max-w-3xl mx-auto flex flex-col gap-10">
         <div class="text-center">
-          <span class="text-xs font-bold text-emerald-700 uppercase tracking-wider">Claridad Absoluta</span>
+          <span class="lp-kicker text-xs font-bold text-emerald-900 uppercase tracking-wider">Claridad Absoluta</span>
           <h2 class="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight mt-2">
             Preguntas Frecuentes
           </h2>
@@ -1516,7 +1515,7 @@
         </div>
 
         <!-- Centro de ayuda: guías, respuestas y envío de PQRs -->
-        <div class="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#00170d] to-[#043320] p-6 sm:p-8 shadow-xl">
+        <div class="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#092D20] to-[#182334] p-6 sm:p-8 shadow-xl">
           <div class="absolute -top-20 -right-20 w-72 h-72 bg-emerald-500/20 rounded-full blur-3xl pointer-events-none"></div>
           <div class="absolute -bottom-24 -left-16 w-72 h-72 bg-emerald-600/20 rounded-full blur-3xl pointer-events-none"></div>
           <div class="relative z-10 flex flex-col sm:flex-row sm:items-center gap-5">
@@ -1546,7 +1545,7 @@
 
     <!-- SECTION 11: FINAL CONVERSION CTA (HIGH URGENCY & ZERO RISK) -->
     <section class="w-full py-20 px-4 sm:px-6 lg:px-8 bg-white">
-      <div class="max-w-[75rem] mx-auto bg-gradient-to-br from-[#00170d] to-[#043320] rounded-3xl p-8 sm:p-14 text-center text-white relative overflow-hidden shadow-2xl">
+      <div class="max-w-[75rem] mx-auto bg-gradient-to-br from-[#092D20] to-[#182334] rounded-3xl p-8 sm:p-14 text-center text-white relative overflow-hidden shadow-2xl">
         <!-- Ambient Glow Decorators -->
         <div class="absolute -top-24 -left-24 w-96 h-96 bg-emerald-500/20 rounded-full blur-3xl pointer-events-none"></div>
         <div class="absolute -bottom-24 -right-24 w-96 h-96 bg-emerald-600/20 rounded-full blur-3xl pointer-events-none"></div>
@@ -1597,7 +1596,7 @@
   </div>
 
   <!-- CONSOLIDATED FOOTER -->
-  <footer class="w-full bg-[#00170d] text-white border-t border-emerald-950">
+  <footer class="w-full bg-[#092D20] text-white border-t border-emerald-950">
     <div class="max-w-[75rem] mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-12">
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-8 mb-12">
         <div class="lg:col-span-2 flex flex-col items-start pr-0 lg:pr-8">
@@ -1611,7 +1610,7 @@
           <p class="text-xs text-emerald-100/70 max-w-sm mb-5 leading-relaxed">
             El Sistema Operativo Comercial Todo-en-Uno para Latinoamérica. Control de inventario, punto de venta, emisión tributaria electrónica y copiloto con inteligencia artificial integrada.
           </p>
-          <div class="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-900/60 border border-emerald-700/50 rounded-full text-emerald-300 text-xs font-semibold">
+          <div class="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/10 border border-emerald-500/40 rounded-full text-emerald-300 text-xs font-semibold">
             <app-icon name="check-circle" [size]="14"></app-icon>
             Resolución DIAN Autorizada
           </div>
@@ -1691,7 +1690,7 @@
         </div>
       </div>
 
-      <div class="pt-6 border-t border-emerald-900/60 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-emerald-200/60">
+      <div class="pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-emerald-200/60">
         <p>© 2026 Vendix Platform. Todos los derechos reservados. Diseñado para comerciantes modernos.</p>
         <div class="flex items-center gap-5">
           <a
@@ -1814,7 +1813,7 @@
               />
               <span class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-slate-950/10"></span>
               <span class="absolute inset-0 flex flex-col items-center justify-center gap-4 px-6 text-center">
-                <span class="demo-modal__ring relative flex items-center justify-center w-16 h-16 sm:w-20 sm:h-20 rounded-full border-2 border-emerald-400 bg-emerald-500/10 backdrop-blur-sm text-white shadow-[0_10px_40px_-8px_rgba(16,185,129,0.45)] transition-all duration-300 group-hover:scale-110 group-hover:bg-emerald-500 group-hover:border-emerald-500 group-hover:shadow-[0_10px_40px_-8px_rgba(16,185,129,0.9)] group-focus-visible:bg-emerald-500 group-focus-visible:border-emerald-500">
+                <span class="demo-modal__ring relative flex items-center justify-center w-16 h-16 sm:w-20 sm:h-20 rounded-full border-2 border-emerald-400 bg-emerald-500/10 backdrop-blur-sm text-white shadow-[0_10px_40px_-8px_rgba(41,236,113,0.45)] transition-all duration-300 group-hover:scale-110 group-hover:bg-emerald-500 group-hover:border-emerald-500 group-hover:shadow-[0_10px_40px_-8px_rgba(41,236,113,0.9)] group-focus-visible:bg-emerald-500 group-focus-visible:border-emerald-500">
                   <!-- Triángulo con centroide en x=12: centrado óptico real, no de caja -->
                   <svg class="block w-7 h-7 sm:w-8 sm:h-8" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
                     <path d="M8.5 5.5v13l11-6.5z" />
@@ -1846,7 +1845,7 @@
           </ul>
           <div class="flex flex-col sm:flex-row gap-2 sm:gap-3 shrink-0">
             <button
-              (click)="closeDemo(); openWhatsApp()"
+              (click)="commercialConsent.trackDemoClick('demo_modal'); closeDemo(); openWhatsApp()"
               class="inline-flex items-center justify-center gap-2 text-xs font-bold text-white bg-white/10 hover:bg-white/20 border border-white/15 px-4 py-2.5 rounded-xl transition-colors">
               <svg viewBox="0 0 24 24" fill="currentColor" class="w-4 h-4 shrink-0" aria-hidden="true">
                 <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z" />
@@ -1856,7 +1855,7 @@
             <a
               [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }"
               (click)="closeDemo()"
-              class="inline-flex items-center justify-center gap-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 px-4 py-2.5 rounded-xl shadow-lg shadow-emerald-600/30 transition-colors">
+              class="inline-flex items-center justify-center gap-2 text-xs font-bold text-emerald-900 bg-emerald-500 hover:bg-emerald-300 px-4 py-2.5 rounded-xl shadow-lg shadow-emerald-600/30 transition-colors">
               <app-icon name="zap" [size]="16"></app-icon>
               Probar gratis 14 días
             </a>
@@ -1887,13 +1886,13 @@
             @for (feat of planDetailFeatures(); track feat.key) {
               <li class="flex items-start gap-2.5 py-1">
                 @if (!feat.enabled) {
-                  <app-icon name="x" [size]="16" class="text-slate-400 shrink-0 mt-0.5"></app-icon>
-                  <span class="flex-1 min-w-0 text-slate-400 line-through">{{ feat.label }}</span>
+                  <app-icon name="x" [size]="16" class="text-slate-500 shrink-0 mt-0.5"></app-icon>
+                  <span class="flex-1 min-w-0 text-slate-500 line-through">{{ feat.label }}</span>
                 } @else if (feat.is_limited) {
                   <app-icon name="minus-circle" [size]="16" class="text-amber-600 shrink-0 mt-0.5"></app-icon>
                   <span class="flex-1 min-w-0 text-slate-800">{{ feat.label }}</span>
                 } @else {
-                  <app-icon name="check" [size]="16" class="text-emerald-600 shrink-0 mt-0.5"></app-icon>
+                  <app-icon name="check" [size]="16" class="lp-icon text-emerald-700 shrink-0 mt-0.5"></app-icon>
                   <span class="flex-1 min-w-0 text-slate-800">{{ feat.label }}</span>
                 }
                 @if (feat.value) {
@@ -1916,7 +1915,7 @@
       <button
         type="button"
         (click)="closePlanDetail()"
-        class="inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-800 px-5 py-2.5 rounded-xl transition-colors">
+        class="inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-bold text-emerald-900 bg-emerald-500 hover:bg-emerald-300 px-5 py-2.5 rounded-xl transition-colors">
         Entendido
       </button>
     </div>

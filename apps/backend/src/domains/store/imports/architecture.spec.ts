@@ -850,6 +850,10 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/superadmin/help-center/help-center-admin.controller.ts#HelpCenterAdminController.uploadImage':
     MEDIA_OR_ATTACHMENT,
+  'domains/store/invoicing/support-document-scan/support-document-scan.controller.ts#SupportDocumentScanController.scanAsync':
+    'Lee el soporte de una sola compra para prellenar el documento soporte; no crea nada.',
+  'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.scanAsync':
+    SINGLE_DOC_READER,
   'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.uploadPdf':
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/learning-routes/ai/learning-routes-ai.controller.ts#LearningRoutesAiController.propose':
@@ -1269,6 +1273,10 @@ describe('Guardarraíl R7 · casos sintéticos', () => {
  * Nest; un provider inyectado por token sin import con valor no se ve aquí.
  */
 const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
+  // QUI-1469: las señas de la cascada (classify/cascade/signatures.ts) usan los
+  // MISMOS sinónimos de encabezado que las cargas masivas de hoy.
+  'domains/store/bulk-import/services/bulk-column-mapper.service.ts':
+    'Diccionario de encabezados (BULK_ENTITY_PROFILES): el importador solo lee sus sinónimos; el archivo no inyecta nada ni usa Prisma ni E/S.',
   'domains/store/notifications/notifications-sse.service.ts':
     'Transporte SSE del progreso (import.progress al usuario que inició); no escribe datos de negocio.',
   'domains/store/subscriptions/services/ai-pool.service.ts':

@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import {
+  WorkflowAgentClose,
   WorkflowCapability,
   WorkflowDefinitionV1,
   WorkflowStageDef,
@@ -12,6 +13,7 @@ import {
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   DEFAULT_STORE_TIMEZONE,
+  localDateString,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
 import { MessagingService } from '../../../../messaging/messaging.service';
@@ -20,6 +22,7 @@ import {
   CrmConversationsService,
 } from '../../customers/crm/conversations/crm-conversations.service';
 import { CrmAgentStateService } from '../../customers/crm/agent/crm-agent-state.service';
+import { linkConversationToCustomer } from '../../customers/crm/contact-link/link-conversation';
 import {
   PlanFeatureGateService,
   warnIfPlanFeatureGateMissing,
@@ -29,9 +32,12 @@ import {
   WorkflowAiRunInput,
   WorkflowAiService,
 } from '../ai/workflow-ai.service';
+import { orderBalanceDue } from '../../orders/shared/pending-balance.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { conversationOfInstance } from '../inbound/workflow-whatsapp-conversation';
 import { silenceReason, whatsappConfigOf } from '../inbound/workflow-whatsapp-trigger.service';
 import {
+  OfferedCapabilityTool,
   maxToolCalls,
   offeredCapabilityTools,
   toolResultForAi,
@@ -63,6 +69,51 @@ import {
   WorkflowInstanceRow,
   WorkflowTx,
 } from './workflow-engine.types';
+import {
+  CUSTOMER_CREATE_CAPABILITY,
+  ChatRecord,
+  ClosingKind,
+  KnownRecord,
+  REPLY_TEMPLATE_CAPABILITY,
+  NOT_TOLD_NOTE,
+  SavedRecord,
+  asksCustomer,
+  claimedClosings,
+  closingKindOf,
+  evidenceOf,
+  failedClosingSummary,
+  falseClaimNote,
+  stoppedQuote,
+  namesKnown,
+  noDataSummary,
+  notDoneSummary,
+  readText,
+  wrongPriceNote,
+  nothingChangedNote,
+  nothingClosedNote,
+  paymentNotSavedNote,
+  refundNotMadeNote,
+  personConfirmsText,
+  promisedSummary,
+  promisesPerson,
+  receiptText,
+  wrongTotal,
+} from './workflow-agent-closing.logic';
+import { plainAnswer } from './workflow-agent-plain-answer.logic';
+import { gaveTheirData, leftWaiting } from './workflow-agent-sale-data.logic';
+import { Talk, Wish, inPlay, wishOf } from './workflow-agent-aim.logic';
+import { GateContext, GateStop, asksForMore, gateStop, informationOf, summaryOf, talksOfSaved, templateStop } from './workflow-agent-gate.logic';
+import { chatCatalogPrices } from './actions/chat-catalog';
+import { REPEATED_WITHIN_MS, savedNote } from './actions/chat-sale.util';
+import { CatalogPrice } from './workflow-agent-prices.logic';
+import {
+  AgentTemplate,
+  WorkflowAgentTemplatesService,
+  filledTemplateText,
+  sentTemplateValues,
+  templateParameters,
+  templateText,
+} from './workflow-agent-templates.service';
 import { WorkflowEventsService } from './workflow-events.service';
 import { WorkflowLoaderService } from './workflow-loader.service';
 import type { AiStepRow } from './workflow-ai-step.service';
@@ -117,8 +168,157 @@ type HistoryRow = {
   channel: string;
   body: string | null;
   template_name: string | null;
+  template_language?: string | null;
+  template_variables?: unknown;
+  template_text?: string;
   media: unknown;
+  sent_by_user_id?: number | null;
+  created_at?: Date;
 };
+
+const HISTORY_SELECT = {
+  id: true,
+  direction: true,
+  channel: true,
+  body: true,
+  template_name: true,
+  template_language: true,
+  template_variables: true,
+  media: true,
+  sent_by_user_id: true,
+  created_at: true,
+} as const;
+
+/** Days back of the orders, bookings and quotations the AI is reminded of. */
+const RECORDS_DAYS = 7;
+const MAX_RECORDS = 5;
+/** While one just made is being prepared, «gracias por tu compra» is about it. */
+const JUST_MADE_MS = 3 * 3_600_000;
+/** The same half hour in which creating another one alike goes to a person. */
+const isFresh = ({ created_at }: Pick<ChatRecord, 'created_at'>): boolean => Date.now() - created_at.getTime() < REPEATED_WITHIN_MS;
+
+interface FailedClosing {
+  kind: ClosingKind;
+  args: Record<string, unknown>;
+  error: string;
+  /** The text was not understood, nothing says a sale was lost. */
+  unclear?: boolean;
+  /** No sale was lost: the customer asked for a change, or for something nobody did. */
+  notDone?: boolean;
+}
+
+const CONVERT_TO_ORDER = 'vendix.quotation.convert_to_order';
+/** Writes on a sale: while one waits for approval nothing is told as done. */
+const ON_A_SALE = /^vendix\.(?:(order|booking|quotation)|receivable|payment_link|invoice)\./;
+
+/** Longest WhatsApp message. */
+const MAX_TEXT = 4096;
+/** Longest text the hand-off sends to the customer. */
+const MAX_HANDOFF_MESSAGE = 1000;
+const NEVER_CREATED = 'no llegó a crearse en este chat. Revisa la conversación.';
+
+/** QUI-1547 · What one turn did, to close without saying something untrue. */
+interface TurnState {
+  records: ChatRecord[];
+  /** Orders, bookings or quotations created by a tool of this turn. */
+  created: Set<ClosingKind>;
+  /** The ones a query of this turn returned. */
+  seen: KnownRecord[];
+  /** The last one that could not be created (and was not created later). */
+  failed: FailedClosing | null;
+  /**
+   * The last one tried with data the AI could still correct, or only said to be
+   * done: it is lost unless the answer asks the customer for what is missing.
+   */
+  attempt: FailedClosing | null;
+  /** Something of the sale that waits for a person to approve it. */
+  pending: { kind: ClosingKind | null } | null;
+  /** What the tools of this turn created, moved or cancelled, as it was saved. */
+  receipts: Array<Record<string, unknown>>;
+  /** Every other write that went well in this turn. */
+  wrote: Array<{ capability: string; args: Record<string, unknown> }>;
+  /** What the chat and the tools said: a number that is there was not made up. */
+  heard: string[];
+  /** The last thing the customer wrote, and what the store had said before. */
+  asked: string;
+  saidBefore: string;
+  customerName: string | null;
+  today: string;
+  /** The summary of the sale the AI wrote in this turn: the customer keeps it if a person follows. */
+  summary: string;
+  /** «Al terminar» is set. */
+  closes: boolean;
+  /** Before their last message the customer had given the data of a sale. */
+  gaveBefore: boolean;
+  /** What was said since the last thing created in this chat. */
+  talk: Talk;
+  /** What the owner (the rules) and the people of the store in the chat wrote. */
+  store: string;
+  /** DINERO · Catalog prices of what the chat and the last text name. */
+  catalog: CatalogPrice[];
+}
+
+const lastSaid = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
+  String(messages.filter((m) => m.role === 'user').at(-1)?.content ?? '');
+
+const lastAnswer = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
+  String(messages.filter((m) => m.role === 'assistant').at(-1)?.content ?? '');
+
+/** What the customer gave yesterday for another purchase is not waiting today. */
+const SAME_SALE_MS = 24 * 3_600_000;
+
+/**
+ * Review r9 (M1) · `rows` (oldest first): the customer gave the data of a sale
+ * before their last message. After a person of the store wrote, they follow it.
+ */
+function gaveBefore(rows: readonly HistoryRow[]): boolean {
+  const since = Date.now() - SAME_SALE_MS;
+  const person = rows.reduce((at, row, i) => (row.direction === 'outbound' && row.sent_by_user_id ? i : at), -1);
+  return leftWaiting(historyMessages(rows.slice(person + 1).filter((row) => !row.created_at || row.created_at.getTime() >= since)));
+}
+
+/** Review r18 (M1) · `rows` (oldest first) since the last of `records` was made: the talk of today. */
+function talkSince(rows: readonly HistoryRow[], records: readonly ChatRecord[]): Talk {
+  const since = Math.max(Date.now() - SAME_SALE_MS, ...records.map(({ created_at }) => created_at.getTime()));
+  return historyMessages(rows.filter((row) => !row.created_at || row.created_at.getTime() >= since));
+}
+
+const argsOf = (rawArgs: string): Record<string, unknown> => {
+  try {
+    const parsed: unknown = JSON.parse(rawArgs || '{}');
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+};
+
+type SavedItem = { product_name: string | null; quantity: unknown };
+const savedLines = (items: readonly SavedItem[] | undefined): NonNullable<SavedRecord['lines']> =>
+  (items ?? []).map((item) => ({ name: item.product_name ?? '', quantity: Number(item.quantity) }));
+const linesText = (items: readonly SavedItem[] | undefined): string =>
+  items?.length ? `: ${savedLines(items).map((line) => `${line.quantity} x ${line.name}`).join(', ')}` : '';
+
+/** What a tool of this turn saved, to compare a template with it. */
+function receiptRecord(receipt: Record<string, unknown>): KnownRecord {
+  const kind = (['order', 'booking', 'quotation'] as const).find((k) => k === receipt.kind) ?? 'order';
+  const lines = Array.isArray(receipt.lines) ? (receipt.lines as Array<{ name?: unknown; quantity?: unknown }>) : [];
+  return {
+    kind,
+    number: String(receipt.number),
+    live: true,
+    recent: true,
+    saved: {
+      state: kind === 'booking' ? 'pending' : 'created',
+      ...(receipt.total !== undefined && { total: Number(receipt.total) }),
+      lines: lines.map((line) => ({ name: String(line.name ?? ''), quantity: Number(line.quantity) || 1 })),
+      ...(typeof receipt.delivery_address === 'string' && { address: receipt.delivery_address }),
+      ...(typeof receipt.date === 'string' && { date: receipt.date }),
+      ...(typeof receipt.start_time === 'string' && { start_time: receipt.start_time }),
+    },
+  };
+}
 
 /** Thrown when another turn holds the chat: the outbox retries later. */
 export class AgentChatBusyError extends WorkflowBusyError {
@@ -186,6 +386,8 @@ export class WorkflowAgentStepService {
     @Optional() private readonly tools?: WorkflowCapabilityToolsService,
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
+    // QUI-1547: approved templates the AI may answer with.
+    @Optional() private readonly templates?: WorkflowAgentTemplatesService,
   ) {
     warnIfPlanFeatureGateMissing(planFeatures, WorkflowAgentStepService.name);
   }
@@ -240,7 +442,12 @@ export class WorkflowAgentStepService {
     const cap = repliesCap(agent);
     const state = await this.agentState.get(storeId, conversationId);
     if (state.replies_count >= cap) return { outcome: 'limit', reason: 'replies_cap' };
-    if (!this.messaging.isWindowOpen(chat.last_inbound_at)) {
+    // QUI-1547: outside the 24 hours only an approved template may answer.
+    const windowOpen = this.messaging.isWindowOpen(chat.last_inbound_at);
+    const withTemplates =
+      !!this.templates &&
+      (agent.tools ?? []).some((t) => t.capability === REPLY_TEMPLATE_CAPABILITY && t.mode !== 'off');
+    if (!windowOpen && !withTemplates) {
       return { outcome: 'window_closed', reason: 'window_closed' };
     }
 
@@ -248,8 +455,9 @@ export class WorkflowAgentStepService {
       where: { store_id: storeId, conversation_id: conversationId, ...READABLE_MESSAGES },
       orderBy: { id: 'desc' },
       take: historySize(agent),
-      select: { id: true, direction: true, channel: true, body: true, template_name: true, media: true },
+      select: HISTORY_SELECT,
     })) as HistoryRow[];
+    await this.readTemplates(rows);
     const history = historyMessages([...rows].reverse());
     let seenInbound = lastInboundId(rows);
     const seenMessage = lastMessageId(rows);
@@ -263,6 +471,44 @@ export class WorkflowAgentStepService {
     const customerName = chat.customer
       ? [chat.customer.first_name, chat.customer.last_name].filter(Boolean).join(' ').trim() || null
       : null;
+    let offered =
+      this.tools && (agent.tools ?? []).some((t) => t.mode !== 'off')
+        ? offeredCapabilityTools(agent, await this.tools.publisherPermissions(instance), {
+            conversation: true,
+          })
+        : [];
+    // Without a template that can be sent now, the tool is not offered.
+    const templates =
+      withTemplates && offered.some((o) => o.capability.key === REPLY_TEMPLATE_CAPABILITY)
+        ? await this.templates!.list(storeId, conversationId, agent.rules)
+        : [];
+    if (templates.length === 0) {
+      if (!windowOpen) return { outcome: 'window_closed', reason: 'window_closed' };
+      offered = offered.filter((o) => o.capability.key !== REPLY_TEMPLATE_CAPABILITY);
+    }
+    const timeZone = await this.storeTimezone(storeId);
+    const records = await this.chatRecords(storeId, conversationId);
+    const turn: TurnState = {
+      records,
+      created: new Set(),
+      seen: [],
+      failed: null,
+      attempt: null,
+      pending: null,
+      receipts: [],
+      wrote: [],
+      heard: history.map((m) => String(m.content ?? '')),
+      asked: lastSaid(history),
+      saidBefore: lastAnswer(history),
+      customerName,
+      today: localDateString(new Date(), timeZone),
+      summary: '',
+      closes: !!agent.on_close,
+      gaveBefore: gaveBefore([...rows].reverse()),
+      talk: talkSince([...rows].reverse(), records),
+      store: [agent.rules, ...rows.filter((row) => row.direction === 'outbound' && row.sent_by_user_id).map((row) => row.body ?? '')].join('\n'),
+      catalog: [],
+    };
     const messages: WorkflowAiRunInput['messages'] = [
       {
         role: 'system',
@@ -270,18 +516,15 @@ export class WorkflowAgentStepService {
           storeName: store?.name ?? null,
           customerName,
           customerIdentified: !!chat.customer_id,
-          now: agentNowText(new Date(), await this.storeTimezone(storeId)),
+          now: agentNowText(new Date(), timeZone),
+          records: turn.records,
+          templates,
+          windowOpen,
         }),
       },
       ...history,
     ];
 
-    const offered =
-      this.tools && (agent.tools ?? []).some((t) => t.mode !== 'off')
-        ? offeredCapabilityTools(agent, await this.tools.publisherPermissions(instance), {
-            conversation: true,
-          })
-        : [];
     const toolCap = maxToolCalls(agent);
     let maxRounds = toolCap + 2;
     let calls = 0;
@@ -305,15 +548,27 @@ export class WorkflowAgentStepService {
       );
       messages.push({ role: 'user', content: AGENT_RESUME_NOTE });
       calls = Math.min(prior.length, toolCap);
+      for (const p of prior) {
+        this.trackClosing(turn, agent.on_close, p.capability, p.args, p.outcome);
+        turn.heard.push(chatToolResult(workflowCapability(p.capability), p.outcome));
+      }
     }
     let round = 0;
     let refreshes = 0;
     let tokens = 0;
     let model: string | null = null;
+    /** The AI was already told once that its text confirms something untrue. */
+    let corrected = false;
+    const spent = () => ({ tokens, tool_calls: calls, model });
     for (;;) {
       round += 1;
       await lock.renew();
-      const allowTools = offered.length > 0 && calls < toolCap && round < maxRounds;
+      // QUI-1547: with the cap spent the AI may still pass the chat to a person,
+      // or reply with an approved template when the 24-hour window is closed.
+      const overCap = (o: OfferedCapabilityTool) =>
+        this.isHandoff(o) || (!windowOpen && o.capability.key === REPLY_TEMPLATE_CAPABILITY);
+      const usable = calls < toolCap ? offered : offered.filter(overCap);
+      const allowTools = usable.length > 0 && round < maxRounds;
       const input: WorkflowAiRunInput = {
         appKey: WORKFLOW_WA_AGENT_APP_KEY,
         purpose: 'wa_agent',
@@ -325,13 +580,21 @@ export class WorkflowAgentStepService {
         allowEmpty: true,
       };
       if (offered.length > 0) {
-        input.tools = offered.map((o) => o.definition);
+        input.tools = (allowTools ? usable : offered).map((o) => o.definition);
         input.toolChoice = allowTools ? 'auto' : 'none';
       }
       const result = await this.ai.run(input);
       // Review r4 H9: the model may take long; keep (or lose) the chat before
       // any «la usa sola» write or the reply, never with an expired lock.
       await lock.renew();
+      // QUI-1547: what was created (or failed) before the AI stopped is still told.
+      if (result.status !== 'success' && (turn.failed || turn.attempt || turn.pending || turn.receipts.length > 0) && !(result.status !== 'skipped_quota' && result.retryable)) {
+        const lost = turn.failed ?? turn.attempt;
+        if (lost) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, lost, spent());
+        const sent = await this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, ''), spent());
+        if (sent.outcome === 'window_closed') await this.leaveNote(chat.id, NOT_TOLD_NOTE);
+        return sent;
+      }
       if (result.status === 'skipped_quota') {
         return { outcome: 'limit', reason: 'no_tokens', tokens, tool_calls: calls };
       }
@@ -350,22 +613,76 @@ export class WorkflowAgentStepService {
           refreshes += 1;
           maxRounds += 1;
           seenInbound = lastInboundId(newer);
-          messages.push(...historyMessages(newer));
+          const read = historyMessages(newer);
+          messages.push(...read);
+          this.hear(turn, read);
           continue;
         }
-        return this.reply(loaded, chat, cap, seenMessage, replyText(result.content), {
-          tokens,
-          tool_calls: calls,
-          model,
-        });
+        if (turn.failed) {
+          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.failed, spent());
+        }
+        const said = replyText(result.content);
+        // Created, moved, cancelled or waiting for approval: the system writes it,
+        // so no quantity, total, date or «ya quedó» of the AI reaches the customer.
+        if (turn.pending || turn.receipts.length > 0) {
+          if (turn.attempt && !turn.pending) {
+            return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
+          }
+          const sent = await this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, said), spent());
+          if (sent.outcome === 'window_closed') await this.leaveNote(chat.id, NOT_TOLD_NOTE);
+          return sent;
+        }
+        const text = said;
+        await this.learnPrices(storeId, turn, text);
+        const stop = gateStop(text, this.gateContext(turn));
+        this.keepSummary(turn, text);
+        if (stop) {
+          turn.attempt ??= this.unbacked(turn, agent.on_close, stop);
+          if (corrected) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
+          corrected = true;
+          maxRounds += 1;
+          const canClose = calls < toolCap && offered.some((o) => closingKindOf(o.capability.key));
+          messages.push(
+            { role: 'assistant', content: text },
+            { role: 'user', content: this.correction(turn, stop, canClose, offered.some((o) => this.isHandoff(o))) },
+          );
+          continue;
+        }
+        const lost = this.lostClosing(turn, text);
+        if (lost) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, lost, spent(), text);
+        return this.reply(loaded, chat, cap, seenMessage, text, spent());
       }
+      this.keepSummary(turn, result.content ?? '');
       messages.push({ role: 'assistant', content: result.content ?? '', tool_calls: requested });
-      for (const [index, call] of requested.entries()) {
+      /** The customer wrote again before a template left: read it first. */
+      let unread: HistoryRow[] = [];
+      // A template ends the turn, so it goes after whatever else was asked.
+      const isTemplate = (name: string | undefined) =>
+        offered.some((o) => o.definition.function.name === name && o.capability.key === REPLY_TEMPLATE_CAPABILITY);
+      const ordered = [...requested.entries()].sort(
+        ([, a], [, b]) => Number(isTemplate(a.function?.name)) - Number(isTemplate(b.function?.name)),
+      );
+      for (const [index, call] of ordered) {
         const toolName = call.function?.name ?? '';
-        const rawArgs = call.function?.arguments ?? '';
+        let rawArgs = call.function?.arguments ?? '';
         const tool = offered.find((o) => o.definition.function.name === toolName);
+        const isReply = tool?.capability.key === REPLY_TEMPLATE_CAPABILITY;
+        const ends = isReply || tool?.capability.key === END_TURN_CAPABILITY;
+        if (ends && turn.failed) {
+          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.failed, spent());
+        }
+        // Ending the turn in silence would lose what could not be created.
+        if (!isReply && ends && turn.attempt) {
+          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
+        }
+        if (tool?.capability.key === HANDOFF_CAPABILITY) {
+          rawArgs = await this.truthfulHandoff(loaded, turn, rawArgs);
+        }
         let outcome: AiToolCallOutcome;
-        if (calls >= toolCap) {
+        let claimed = false;
+        /** What the customer reads of the template. */
+        let templateSaid = '';
+        if (calls >= toolCap && !(tool && overCap(tool))) {
           outcome = {
             status: 'failed',
             error: 'Se alcanzó el tope de llamadas a herramientas de este turno.',
@@ -378,7 +695,58 @@ export class WorkflowAgentStepService {
             error: 'Esa herramienta no está disponible en este paso.',
             refused: 'not_offered',
           };
-        } else if (tool.capability.scope_input && !chat.customer_id) {
+        } else if (isReply) {
+          calls += 1;
+          await this.learnPrices(storeId, turn, rawArgs);
+          const ready = this.templateArgs(turn, templates, rawArgs, tool.fixed);
+          if ('stop' in ready) {
+            // Review r16 (M1): like a text that is not true, it is told once; then a person follows.
+            const made = turn.receipts.length > 0 || turn.created.size > 0;
+            if (!made) turn.attempt ??= this.unbacked(turn, agent.on_close, ready.stop);
+            if (corrected && turn.attempt) {
+              return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
+            }
+            corrected = true;
+            const canClose = calls < toolCap && offered.some((o) => closingKindOf(o.capability.key));
+            outcome = {
+              status: 'failed',
+              error: this.correction(turn, ready.stop, canClose, offered.some((o) => this.isHandoff(o))),
+              refused: 'invalid_args',
+            };
+          } else if ('error' in ready) {
+            outcome = { status: 'failed', error: ready.error, refused: 'invalid_args' };
+          } else {
+            templateSaid = ready.text;
+            const lost = turn.pending ? !asksCustomer(templateSaid, promisesPerson(templateSaid)) : !!this.lostClosing(turn, templateSaid);
+            if (turn.attempt && lost) {
+              return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
+            }
+            unread = refreshes < AGENT_MAX_REFRESHES ? await this.newerInbound(storeId, conversationId, seenInbound) : [];
+            if (unread.length > 0) {
+              outcome = { status: 'failed', error: 'No se envió: el cliente acaba de escribir de nuevo. Lee su mensaje y responde a todo.' };
+            } else {
+              if (tool.mode === 'auto') {
+                const stop = await this.cannotSend(loaded, chat, seenMessage, spent());
+                if (stop) return stop;
+                const claim = await this.agentState.claimReply(storeId, conversationId, cap);
+                if (!claim.claimed) return { outcome: 'limit', reason: 'replies_cap', ...spent() };
+                claimed = true;
+              }
+              try {
+                outcome = await this.tools.call({
+                  instance,
+                  stageKey: stage.key,
+                  tool,
+                  rawArgs: JSON.stringify(ready.args),
+                  chat: { conversationId: chat.id },
+                });
+              } catch (e) {
+                if (claimed) await this.giveBackReply(storeId, conversationId);
+                throw e;
+              }
+            }
+          }
+        } else if (tool.capability.scope_input && !chat.customer_id && !tool.capability.scope_optional) {
           calls += 1;
           outcome = { status: 'failed', error: NO_CUSTOMER_ERROR, refused: 'scope_missing' };
         } else {
@@ -389,7 +757,7 @@ export class WorkflowAgentStepService {
             tool,
             rawArgs,
             chat: { conversationId: chat.id },
-            ...(tool.capability.scope_input
+            ...(tool.capability.scope_input && chat.customer_id
               ? { inject: { [tool.capability.scope_input]: chat.customer_id } }
               : {}),
           });
@@ -409,8 +777,33 @@ export class WorkflowAgentStepService {
             capability: tool?.capability.key ?? null,
           });
         }
-        if (outcome.status === 'done' && tool && !outcome.repeated) {
+        if (isReply) {
+          // A reply that never left, or that an earlier attempt already counted.
+          if (claimed && (outcome.status !== 'done' || outcome.repeated)) {
+            await this.giveBackReply(storeId, conversationId);
+          }
+          if (outcome.status === 'done') {
+            if (this.lostClosing(turn, templateSaid)) await this.leaveNote(chat.id, promisedSummary(templateSaid));
+            return { outcome: 'replied', reason: 'template_sent', message_id: outcome.record_id, ...spent() };
+          }
+          // Review r21 (M5): a template in «Pide permiso» mode waits for approval
+          // and IS this turn's reply: end the turn without another AI round or handoff.
+          if (outcome.status === 'pending_approval') {
+            // Review r22 (m5): what this turn did create is told now; the template may take hours or be rejected.
+            if (turn.receipts.length > 0) {
+              const sent = await this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, ''), spent());
+              if (sent.outcome === 'replied') return sent;
+              if (sent.outcome === 'window_closed') await this.leaveNote(chat.id, NOT_TOLD_NOTE);
+            }
+            return { outcome: 'no_reply', reason: 'template_pending_approval', ...spent() };
+          }
+        }
+        if (tool) this.trackClosing(turn, agent.on_close, tool.capability.key, argsOf(rawArgs), outcome);
+        if (outcome.status === 'done' && tool && !outcome.repeated && !outcome.noted) {
           await this.noteWrite(chat.id, tool.capability, outcome.record_id);
+        }
+        if (outcome.status === 'done' && tool?.capability.key === CUSTOMER_CREATE_CAPABILITY) {
+          await this.linkCustomer(storeId, chat, outcome.record_id);
         }
         if (outcome.status === 'done' && tool?.capability.key === HANDOFF_CAPABILITY) {
           return { outcome: 'handoff', reason: 'tool_handoff', tokens, tool_calls: calls, model };
@@ -418,9 +811,559 @@ export class WorkflowAgentStepService {
         if (outcome.status === 'done' && tool?.capability.key === END_TURN_CAPABILITY) {
           return { outcome: 'ended', reason: 'tool_end_turn', tokens, tool_calls: calls, model };
         }
-        messages.push({ role: 'tool', tool_call_id: call.id, content: chatToolResult(tool?.capability ?? null, outcome) });
+        const toolResult = chatToolResult(tool?.capability ?? null, outcome);
+        turn.heard.push(toolResult);
+        messages.push({ role: 'tool', tool_call_id: call.id, content: toolResult });
+      }
+      if (unread.length > 0) {
+        refreshes += 1;
+        maxRounds += 1;
+        seenInbound = lastInboundId(unread);
+        const read = historyMessages(unread);
+        messages.push(...read);
+        this.hear(turn, read);
       }
     }
+  }
+
+  private hear(turn: TurnState, read: ReturnType<typeof historyMessages>): void {
+    turn.heard.push(...read.map((m) => String(m.content ?? '')));
+    turn.asked = lastSaid(read) || turn.asked;
+    turn.talk = [...turn.talk, ...read];
+    // They wrote again: what was summarised may not be what they want now.
+    turn.summary = '';
+  }
+
+  /** Review r14 (m4) · The last summary the AI wrote, without anything told as made. */
+  private keepSummary(turn: TurnState, text: string): void {
+    turn.summary = summaryOf(text, turn.heard.join('\n')) || turn.summary;
+  }
+
+  /** QUI-1547 · What a call says about the order, booking or quotation of the turn. */
+  private trackClosing(
+    turn: TurnState,
+    close: WorkflowAgentClose | undefined,
+    capability: string,
+    args: Record<string, unknown>,
+    outcome: AiToolCallOutcome,
+  ): void {
+    const kind = closingKindOf(capability);
+    if (outcome.status === 'done') {
+      const proof = evidenceOf(capability, outcome.data);
+      // The one that already existed proves itself by its number, never a new one.
+      const existed = kind && outcome.receipt?.already_created ? String(outcome.receipt.number ?? '') : null;
+      if (kind && existed) turn.seen.push({ kind, number: existed, live: true });
+      else if (kind || capability === CONVERT_TO_ORDER) proof.created.forEach((proved) => turn.created.add(proved));
+      else if (workflowCapability(capability)?.kind === 'write') turn.wrote.push({ capability, args });
+      turn.seen.push(...proof.known);
+      const receipt = outcome.receipt ?? this.bookingChange(turn, capability, args, outcome);
+      const told = (r: Record<string, unknown>) =>
+        receiptText(r) === receiptText(receipt!) || (!receipt!.moved && !receipt!.cancelled && !!r.number && r.kind === receipt!.kind && r.number === receipt!.number);
+      if (receipt && !turn.receipts.some(told)) {
+        turn.receipts.push(receipt);
+      }
+      // What was told as done is done now — only when the write matches a sale/shipping action (not customer.create/add_note).
+      if (turn.attempt?.notDone && (ON_A_SALE.test(capability) || capability === 'vendix.envia.create_shipment')) {
+        turn.attempt = null;
+      }
+      if (kind && turn.failed?.kind === kind) turn.failed = null;
+      if (kind && turn.attempt?.kind === kind) turn.attempt = null;
+      if (capability === CUSTOMER_CREATE_CAPABILITY && turn.attempt?.kind === 'booking') turn.attempt = null;
+      return;
+    }
+    // Without its customer a booking is never even tried.
+    if (capability === CUSTOMER_CREATE_CAPABILITY && close === 'booking' && outcome.status === 'failed') {
+      turn.attempt = { kind: 'booking', args: {}, error: `no se pudo registrar al cliente. ${outcome.error}` };
+    }
+    if (outcome.status === 'pending_approval') {
+      const sale = ON_A_SALE.exec(capability);
+      if (sale && workflowCapability(capability)?.kind === 'write') {
+        turn.pending = { kind: kind ?? (sale[1] as ClosingKind | undefined) ?? null };
+        if (turn.attempt?.notDone) turn.attempt = null;
+      }
+    }
+    if (!kind) return;
+    if (outcome.status === 'pending_approval') {
+      if (turn.attempt?.kind === kind) turn.attempt = null;
+    } else if (outcome.status === 'rejected') {
+      turn.failed = { kind, args, error: 'una persona del equipo la rechazó.' };
+    } else if (!outcome.fixable && !outcome.refused) {
+      turn.failed = { kind, args, error: outcome.error };
+    } else {
+      turn.attempt = { kind, args, error: outcome.error };
+    }
+  }
+
+  /**
+   * QUI-1547 · What nobody would finish if `text` were the answer: it promises
+   * that a person confirms, or something could not be created and the customer is
+   * not asked for anything. `created` of this turn and what waits for approval
+   * already have who follows them.
+   */
+  private lostClosing(turn: TurnState, text: string): FailedClosing | 'promised' | null {
+    if (turn.pending) return null;
+    const promised = promisesPerson(text);
+    if (asksCustomer(text, promised)) return null;
+    // After the correction it talked about one that does exist, by its number.
+    const context = this.gateContext(turn);
+    const named =
+      turn.attempt?.error === NEVER_CREATED &&
+      (claimedClosings(text).length > 0 || namesKnown(text, context.known) || talksOfSaved(text, context));
+    // Corrected only because it was not understood, and now it just informs.
+    const cleared = turn.attempt?.unclear && !promised && !!text && plainAnswer(text) === 'informs';
+    // It only asked about what was read, and now the answer says nothing untrue.
+    const answered = turn.attempt?.notDone && !promised && !!text && this.onlyAsked(turn);
+    if (turn.attempt && !cleared && !answered && (promised || !named)) return turn.attempt;
+    return promised && turn.created.size === 0 ? 'promised' : null;
+  }
+
+  private isHandoff(tool: OfferedCapabilityTool): boolean {
+    return tool.capability.key === HANDOFF_CAPABILITY && tool.mode === 'auto';
+  }
+
+  /** What the gate compares a text with: what is saved and what this turn did. */
+  private gateContext(turn: TurnState): GateContext {
+    const known: KnownRecord[] = [
+      ...turn.seen,
+      ...turn.records.map(({ kind, number, live, saved, created_at }) => ({
+        kind,
+        number,
+        live: live !== false,
+        recent: Date.now() - created_at.getTime() < JUST_MADE_MS,
+        fresh: isFresh({ created_at }),
+        saved,
+      })),
+      ...turn.receipts.filter((receipt) => receipt.number && !receipt.cancelled).map(receiptRecord),
+    ];
+    return {
+      known,
+      created: turn.created,
+      wrote: turn.wrote,
+      heard: turn.heard.join('\n'),
+      asked: turn.asked,
+      saidBefore: turn.saidBefore,
+      customerName: turn.customerName,
+      today: turn.today,
+      closes: turn.closes,
+      gaveBefore: turn.gaveBefore,
+      wish: this.wish(turn),
+      catalog: turn.catalog,
+      store: turn.store,
+      talk: this.talkOf(turn),
+    };
+  }
+
+  private talkOf(turn: TurnState): string {
+    return turn.talk.map(({ content }) => String(content ?? '')).join('\n');
+  }
+
+  /**
+   * DINERO · Review r24 (m1): what the products of the talk and of `text` cost
+   * in the catalog, to compare the prices the AI gives. Best effort: without
+   * them no price is stopped.
+   */
+  private async learnPrices(storeId: number, turn: TurnState, text: string): Promise<void> {
+    turn.catalog = [];
+    if (!/\d{3}|\bmil\b/.test(text)) return;
+    try {
+      turn.catalog = await chatCatalogPrices(this.prisma, storeId, `${this.talkOf(turn)}\n${text}`);
+    } catch (e) {
+      this.logger.warn(`Catalog prices of store ${storeId} not read: ${(e as Error)?.message}`);
+    }
+  }
+
+  private wish(turn: TurnState): Wish {
+    return wishOf(turn.talk);
+  }
+
+  /** What the system tells when something was done or waits, with what else the AI informs. */
+  private systemText(turn: TurnState, said: string): string {
+    const done = turn.receipts.map(receiptText);
+    if (turn.pending) return [...done, personConfirmsText(turn.pending.kind)].join('\n\n');
+    const more = informationOf(said, this.gateContext(turn));
+    return [...done, ...(more ? [more] : [])].join('\n\n').slice(0, MAX_TEXT);
+  }
+
+  /** What a stopped text leaves for a person if the AI insists. */
+  private unbacked(turn: TurnState, close: WorkflowAgentClose | undefined, stop: GateStop): FailedClosing {
+    const existing = this.concerned(turn).length > 0;
+    return {
+      kind: stop.kind ?? (close && close !== 'handoff' ? close : 'order'),
+      args: {},
+      error: NEVER_CREATED,
+      // A wrong price gave nothing for created: with the right one there is nothing to finish.
+      unclear: stop.reason === 'unclear' || !!stop.price,
+      notDone: existing || (!close && !stop.kind),
+    };
+  }
+
+  private liveRecords(turn: TurnState): ChatRecord[] {
+    return turn.records.filter((record) => record.live !== false);
+  }
+
+  /**
+   * Review r18 (M1) · What already exists and the customer is talking about:
+   * the order of yesterday has nothing to do with the one they want now.
+   */
+  private concerned(turn: TurnState): Array<{ text: string }> {
+    const records = this.liveRecords(turn).map((record) => ({ ...record, fresh: isFresh(record) }));
+    const read = turn.seen.filter((record) => record.read);
+    const kept = new Set<object>(inPlay<Pick<KnownRecord, 'kind' | 'number' | 'fresh' | 'recent'>>([...records, ...read], this.wish(turn), turn.created));
+    return [...records.filter((record) => kept.has(record)), ...this.readOnly({ ...turn, seen: turn.seen.filter((record) => kept.has(record)) })];
+  }
+
+  /** What a query of this turn returned and was not made in this chat, each one once. */
+  private readOnly(turn: TurnState): Array<{ text: string }> {
+    const made = new Set(this.liveRecords(turn).map((record) => record.number));
+    const read = new Map(turn.seen.filter((record) => record.read && !made.has(record.number)).map((record) => [record.number, record]));
+    return [...read.values()].map((record) => ({ text: readText(record) }));
+  }
+
+  /** A query answered it and the customer wanted nothing else: nobody lost a sale. */
+  private onlyAsked(turn: TurnState): boolean {
+    return turn.seen.some((record) => record.read) && !asksForMore(turn.asked, turn.saidBefore, turn.seen);
+  }
+
+  /** Told to the AI, once, about the text that did not leave. */
+  private correction(turn: TurnState, stop: GateStop, canClose: boolean, canHandOff: boolean): string {
+    const records = this.concerned(turn);
+    const quoted = (note: string): string => `${note} ${stoppedQuote(stop.said)}`.trim();
+    if (stop.payment) return quoted(paymentNotSavedNote(canHandOff));
+    if (stop.refund) return quoted(refundNotMadeNote(canHandOff));
+    if (stop.price) return quoted(wrongPriceNote());
+    if (records.length > 0) return quoted(nothingChangedNote(records, canHandOff));
+    return stop.reason === 'claims' && stop.kind ? falseClaimNote([stop.kind], canClose, canHandOff, stop.said) : quoted(nothingClosedNote(canClose, canHandOff));
+  }
+
+  /** A booking really moved or cancelled in this turn, as the customer reads it. */
+  private bookingChange(
+    turn: TurnState,
+    capability: string,
+    args: Record<string, unknown>,
+    outcome: Extract<AiToolCallOutcome, { status: 'done' }>,
+  ): Record<string, unknown> | null {
+    const number = turn.records.find((record) => record.kind === 'booking' && record.id === Number(args.booking_id))?.number;
+    const booking = { kind: 'booking', ...(number && { number }) };
+    if (capability === 'vendix.booking.cancel') return { ...booking, cancelled: true };
+    if (capability !== 'vendix.booking.reschedule') return null;
+    const moved = (outcome.data as { rescheduled?: unknown } | null | undefined)?.rescheduled;
+    // The store approves the changes of time: a request waits, nothing moved.
+    if (moved === false) turn.pending = { kind: 'booking' };
+    return moved === true ? { ...booking, moved: true, date: args.date, start_time: args.start_time } : null;
+  }
+
+  /** The template and every value it needs, or what the AI must correct. */
+  private templateArgs(
+    turn: TurnState,
+    templates: readonly AgentTemplate[],
+    rawArgs: string,
+    fixed?: Readonly<Record<string, unknown>>,
+  ): { args: Record<string, unknown>; text: string } | { error: string } | { stop: GateStop } {
+    const args = { ...argsOf(rawArgs), ...(fixed ?? {}) };
+    const name = String(args.template ?? '').trim();
+    const language = String(args.language ?? '').trim();
+    const named = templates.filter((t) => t.name === name);
+    const template = named.find((t) => t.language === language) ?? (named.length === 1 ? named[0] : undefined);
+    if (!template) return { error: 'Esa plantilla no está en la lista. Usa el nombre y el idioma exactos.' };
+    const written = typeof args.values === 'object' && args.values !== null ? args.values : {};
+    const parameters = templateParameters(template, written as Record<string, unknown>);
+    const filled = new Set(parameters.map((p) => p.key));
+    const missing = template.fields.filter((field) => !filled.has(field.key));
+    if (missing.length > 0) {
+      return { error: `Falta el texto de: ${missing.map((f) => `${f.key} (${f.label})`).join(', ')}.` };
+    }
+    const text = filledTemplateText(template, parameters);
+    if (turn.pending && !promisesPerson(text)) {
+      return { error: 'No se envió: hay algo pendiente de que una persona lo apruebe. No envíes más mensajes: el cliente ya va a leer que una persona le confirma.' };
+    }
+    const receipt = turn.receipts.at(-1);
+    if (receipt && wrongTotal(text, receipt)) return { error: `El total no es el que se guardó. ${receiptText(receipt)}` };
+    // Review r16 (M1): the customer reads the filled text, not only what the AI wrote.
+    const known = new Map(template.fields.map(({ key, value }) => [key, value]));
+    const values = parameters
+      .filter(({ key, value }) => value !== known.get(key))
+      .map(({ value }) => ({ value, lines: text.split(/(?<=[.!?…])\s+|\n+/).filter((line) => line.includes(value)) }));
+    const read = filledTemplateText({ ...template, design: { ...template.design, buttons: [] } }, parameters);
+    const stop = templateStop(values, read, this.gateContext(turn));
+    if (stop) return { stop };
+    return {
+      text,
+      args: {
+        template: template.name,
+        language: template.language,
+        values: Object.fromEntries(parameters.map(({ key, value }) => [key, value])),
+      },
+    };
+  }
+
+  /**
+   * QUI-1547 · The hand-off the AI asked for, without telling the customer
+   * something untrue, and with what could not be created in the note.
+   */
+  private async truthfulHandoff(loaded: LoadedAgentStep, turn: TurnState, rawArgs: string): Promise<string> {
+    const args = argsOf(rawArgs);
+    const said = typeof args.customer_message === 'string' ? args.customer_message.trim() : '';
+    const lost = turn.failed ?? turn.attempt;
+    const records = this.liveRecords(turn);
+    this.keepSummary(turn, said);
+    await this.learnPrices(loaded.instance.store_id, turn, said);
+    const stop = said ? gateStop(said, this.gateContext(turn)) : null;
+    const silent = !said && (!!lost || !!loaded.stage.agent?.on_close);
+    const done = !!turn.pending || turn.receipts.length > 0;
+    if (!stop && !silent && !lost && !done && !records.length) return rawArgs;
+    if (stop || silent || done) {
+      const kind = lost && !lost.notDone ? lost.kind : turn.pending ? turn.pending.kind : this.concerned(turn).length ? null : (stop?.kind ?? null);
+      args.customer_message = this.personText(turn, kind);
+    }
+    // Who receives the chat reads which order or booking already exists.
+    if (records.length > 0 && !lost?.notDone) {
+      const exists = ['Ya creado en este chat:', ...records.map((record) => `• ${record.text}`)].join('\n');
+      const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
+      // Without a summary the hand-off writes its own: this goes in its own note.
+      if (summary) args.summary = `${summary}\n\n${exists}`;
+      else if (!lost && loaded.conversationId) await this.leaveNote(loaded.conversationId, exists);
+    }
+    if (lost) {
+      const detail = await this.closingSummary(turn, lost);
+      args.summary = [typeof args.summary === 'string' ? args.summary.trim() : '', detail].filter(Boolean).join('\n\n');
+    }
+    return JSON.stringify(args);
+  }
+
+  /**
+   * QUI-1547 · The order, booking or quotation was not created: the text of the
+   * AI is dropped, the customer reads that a person confirms, and the chat goes
+   * to that person with everything already agreed. Without the hand-off tool
+   * the note and the notice stay in the chat. `said`: an answer that is true
+   * and already tells the customer that a person follows is sent as it is.
+   */
+  private async handOffClosing(
+    loaded: LoadedAgentStep,
+    chat: AgentChat,
+    offered: readonly OfferedCapabilityTool[],
+    cap: number,
+    seenMessage: number,
+    turn: TurnState,
+    failed: FailedClosing | 'promised',
+    spent: Pick<AgentResolution, 'tokens' | 'tool_calls' | 'model'>,
+    said = '',
+  ): Promise<AgentResolution> {
+    const summary = failed === 'promised' ? promisedSummary(said) : await this.closingSummary(turn, failed);
+    const tool = offered.find((o) => this.isHandoff(o));
+    const keeps = promisesPerson(said) && (!tool || said.length <= MAX_HANDOFF_MESSAGE);
+    const notice = keeps ? said : this.personText(turn, failed === 'promised' || failed.notDone ? null : failed.kind);
+    const blocked = await this.blockedReason(loaded, chat.id);
+    if (blocked) {
+      await this.leaveNote(chat.id, summary);
+      return { outcome: 'no_reply', reason: `discarded_${blocked}`, ...spent };
+    }
+    if (tool && this.tools) {
+      const outcome = await this.tools.call({
+        instance: loaded.instance,
+        stageKey: loaded.stage.key,
+        tool,
+        rawArgs: JSON.stringify({ summary, customer_message: notice }),
+        chat: { conversationId: chat.id },
+      });
+      if (outcome.status === 'done') {
+        // The designer may have turned the summary off, or written a fixed one.
+        if (tool.fixed?.['summary_mode'] === 'none' || tool.fixed?.['summary']) await this.leaveNote(chat.id, summary);
+        return { outcome: 'handoff', reason: failed === 'promised' ? 'person_promised' : 'closing_failed', ...spent };
+      }
+    }
+    await this.leaveNote(chat.id, summary);
+    const answer = await this.reply(loaded, chat, cap, seenMessage, notice, spent);
+    if (answer.outcome !== 'replied') await this.leaveNote(chat.id, NOT_TOLD_NOTE);
+    return answer;
+  }
+
+  /** «Una persona te confirma», after what this turn did create or, with nothing saved, the summary of the AI. */
+  private personText(turn: TurnState, kind: ClosingKind | null): string {
+    const person = personConfirmsText(turn.pending || this.hasTheirData(turn) ? kind : null);
+    if (turn.summary && !turn.receipts.length && !turn.pending && !this.concerned(turn).length) {
+      // Too long for the notice: whole lines are left out, never the notice.
+      const lines = turn.summary.split('\n');
+      while (lines.length && lines.join('\n').length + person.length + 2 > MAX_HANDOFF_MESSAGE) lines.pop();
+      return [lines.join('\n'), person].filter(Boolean).join('\n\n');
+    }
+    const text = [...turn.receipts.map(receiptText), person].join('\n\n');
+    if (text.length <= MAX_HANDOFF_MESSAGE) return text;
+    return [...turn.receipts.map((receipt) => receiptText({ ...receipt, lines: [] })), person].join('\n\n').slice(-MAX_HANDOFF_MESSAGE);
+  }
+
+  /** Review r19 (M1) · The customer wrote their data, or a tool was already called with them. */
+  private hasTheirData(turn: TurnState): boolean {
+    const args = (turn.failed ?? turn.attempt)?.args ?? {};
+    return ['contact_name', 'contact_phone', 'delivery_address'].some((key) => !!args[key]) || gaveTheirData(turn.talk);
+  }
+
+  private async closingSummary(turn: TurnState, failed: FailedClosing): Promise<string> {
+    // Nobody gave what an order is made with: nothing was lost, the customer waits for an answer.
+    if (!failed.notDone && failed.error === NEVER_CREATED && !this.hasTheirData(turn)) return noDataSummary(turn.asked);
+    if (failed.notDone) return notDoneSummary(turn.asked, this.liveRecords(turn), this.readOnly(turn), this.onlyAsked(turn));
+    const items = Array.isArray(failed.args.items) ? (failed.args.items as Array<Record<string, unknown>>) : [failed.args];
+    const ids = [...new Set(items.map((item) => Number(item?.product_id)).filter((id) => Number.isInteger(id) && id > 0))];
+    let names = new Map<number, string>();
+    try {
+      if (ids.length > 0) {
+        const rows = (await this.prisma.products.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, name: true },
+        })) as Array<{ id: number; name: string }>;
+        names = new Map(rows.map((row) => [row.id, row.name]));
+      }
+    } catch (e) {
+      this.logger.warn(`Product names of the hand-off note not read: ${(e as Error)?.message}`);
+    }
+    return failedClosingSummary(failed.kind, failed.args, failed.error, names);
+  }
+
+  private async leaveNote(conversationId: number, body: string): Promise<void> {
+    try {
+      await this.conversations.addSystemNote(conversationId, body);
+    } catch (e) {
+      this.logger.warn(`Note of conversation ${conversationId} failed: ${(e as Error)?.message}`);
+    }
+  }
+
+  /** The customer the AI just registered in a chat that had none becomes its customer. */
+  private async linkCustomer(storeId: number, chat: AgentChat, customerId: number | null): Promise<void> {
+    if (chat.customer_id || !customerId) return;
+    try {
+      const linked = await linkConversationToCustomer(this.prisma, {
+        store_id: storeId,
+        conversation_id: chat.id,
+        customer_id: customerId,
+      });
+      if (linked) chat.customer_id = customerId;
+    } catch (e) {
+      this.logger.warn(`Could not link customer ${customerId} to chat ${chat.id}: ${(e as Error)?.message}`);
+    }
+  }
+
+  /** Puts in each template already sent the text the customer read. */
+  private async readTemplates(rows: HistoryRow[]): Promise<void> {
+    const sent = rows.filter((row) => row.template_name && !row.body?.trim());
+    if (!this.templates || sent.length === 0) return;
+    const designs = await this.templates.designsOf(sent.map((row) => row.template_name!));
+    for (const row of sent) {
+      const design = designs.get(`${row.template_name}|${row.template_language}`);
+      if (design) row.template_text = templateText(design, sentTemplateValues(row.template_variables));
+    }
+  }
+
+  /** Orders, bookings and quotations already made in this chat, newest first. */
+  private async chatRecords(storeId: number, conversationId: number): Promise<ChatRecord[]> {
+    const marks = (await this.prisma.crm_messages.findMany({
+      where: {
+        store_id: storeId,
+        conversation_id: conversationId,
+        business_ref_type: { in: ['order', 'booking', 'quotation'] },
+        created_at: { gte: new Date(Date.now() - RECORDS_DAYS * 86_400_000) },
+      },
+      orderBy: { id: 'desc' },
+      take: 20,
+      select: { business_ref_type: true, business_ref_id: true },
+    })) as Array<{ business_ref_type?: string | null; business_ref_id?: number | null }>;
+    const ids = (type: string) => [
+      ...new Set(marks.filter((m) => m.business_ref_type === type && m.business_ref_id).map((m) => m.business_ref_id!)),
+    ];
+    const [orders, bookings, quotations] = [ids('order'), ids('booking'), ids('quotation')];
+    const where = (list: number[]) => ({ store_id: storeId, id: { in: list } });
+    const records: ChatRecord[] = [];
+    if (orders.length > 0) {
+      const rows = await this.prisma.orders.findMany({
+        where: { ...where(orders), state: { notIn: ['cancelled', 'refunded'] } },
+        select: {
+          order_number: true,
+          grand_total: true,
+          tip_amount: true,
+          remaining_balance: true,
+          payment_form: true,
+          payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
+          created_at: true,
+          state: true,
+          notes: true,
+          internal_notes: true,
+          order_items: { select: { product_name: true, quantity: true, notes: true } },
+        },
+      });
+      for (const row of rows) {
+        // DINERO · Review r15 (M1): the same balance that `orders_status` gives.
+        const pending = orderBalanceDue(row as Parameters<typeof orderBalanceDue>[0]);
+        const total = Number(row.grand_total);
+        records.push({
+          kind: 'order',
+          number: row.order_number,
+          // Review r24 (M1): with its state and what is left to pay, the AI does not charge it twice.
+          text: `${readText({ kind: 'order', number: row.order_number, live: true, saved: { state: row.state, total, pending } })}${linesText(row.order_items)}`,
+          created_at: row.created_at ?? new Date(0),
+          live: !['delivered', 'finished'].includes(row.state),
+          saved: {
+            state: row.state,
+            total,
+            pending,
+            lines: savedLines(row.order_items),
+            address: savedNote(row, 'Dirección') || undefined,
+            notes: [row.notes, ...(row.order_items ?? []).map((item) => item.notes)].filter(Boolean).join('\n'),
+          },
+        });
+      }
+    }
+    if (bookings.length > 0) {
+      const rows = await this.prisma.bookings.findMany({
+        where: { ...where(bookings), status: { notIn: ['cancelled', 'no_show'] } },
+        select: {
+          id: true,
+          booking_number: true,
+          date: true,
+          start_time: true,
+          created_at: true,
+          status: true,
+          product: { select: { name: true } },
+        },
+      });
+      for (const row of rows) {
+        records.push({
+          kind: 'booking',
+          id: row.id,
+          number: row.booking_number,
+          text: `Reserva ${row.booking_number}, ${row.date.toISOString().slice(0, 10)} ${row.start_time}`,
+          created_at: row.created_at ?? new Date(0),
+          live: row.status !== 'completed',
+          saved: {
+            state: row.status,
+            date: row.date.toISOString().slice(0, 10),
+            start_time: row.start_time,
+            lines: row.product ? [{ name: row.product.name, quantity: 1 }] : [],
+          },
+        });
+      }
+    }
+    if (quotations.length > 0) {
+      const rows = await this.prisma.quotations.findMany({
+        where: where(quotations),
+        select: {
+          quotation_number: true,
+          grand_total: true,
+          created_at: true,
+          status: true,
+          quotation_items: { select: { product_name: true, quantity: true } },
+        },
+      });
+      for (const row of rows) {
+        records.push({
+          kind: 'quotation',
+          number: row.quotation_number,
+          text: `Cotización ${row.quotation_number}, total $${Number(row.grand_total).toLocaleString('es-CO')}`,
+          created_at: row.created_at ?? new Date(0),
+          live: !['rejected', 'expired', 'cancelled', 'converted'].includes(row.status),
+          saved: { state: row.status, total: Number(row.grand_total), lines: savedLines(row.quotation_items) },
+        });
+      }
+    }
+    return records.sort((a, b) => b.created_at.getTime() - a.created_at.getTime()).slice(0, MAX_RECORDS);
   }
 
   /**
@@ -440,19 +1383,8 @@ export class WorkflowAgentStepService {
   ): Promise<AgentResolution> {
     const { instance, definition } = loaded;
     if (!text) return { outcome: 'no_reply', reason: 'empty_answer', ...spent };
-    const blocked = await this.blockedReason(loaded, chat.id);
-    if (blocked) return { outcome: 'no_reply', reason: `discarded_${blocked}`, ...spent };
-    const answered = await this.prisma.crm_messages.findFirst({
-      where: {
-        store_id: instance.store_id,
-        conversation_id: chat.id,
-        direction: 'outbound',
-        id: { gt: seenMessage },
-        ...READABLE_MESSAGES,
-      },
-      select: { id: true },
-    });
-    if (answered) return { outcome: 'no_reply', reason: 'discarded_answered', ...spent };
+    const stop = await this.cannotSend(loaded, chat, seenMessage, spent);
+    if (stop) return stop;
     const fresh = await this.prisma.crm_conversations.findFirst({
       where: { id: chat.id, store_id: instance.store_id },
       select: { last_inbound_at: true },
@@ -480,6 +1412,28 @@ export class WorkflowAgentStepService {
     return { outcome: 'replied', reason: 'sent', message_id: messageId, ...spent };
   }
 
+  /** Why nothing may be sent in the chat now: a person took it or already answered. */
+  private async cannotSend(
+    loaded: LoadedAgentStep,
+    chat: AgentChat,
+    seenMessage: number,
+    spent: Pick<AgentResolution, 'tokens' | 'tool_calls' | 'model'>,
+  ): Promise<AgentResolution | null> {
+    const blocked = await this.blockedReason(loaded, chat.id);
+    if (blocked) return { outcome: 'no_reply', reason: `discarded_${blocked}`, ...spent };
+    const answered = await this.prisma.crm_messages.findFirst({
+      where: {
+        store_id: loaded.instance.store_id,
+        conversation_id: chat.id,
+        direction: 'outbound',
+        id: { gt: seenMessage },
+        ...READABLE_MESSAGES,
+      },
+      select: { id: true },
+    });
+    return answered ? { outcome: 'no_reply', reason: 'discarded_answered', ...spent } : null;
+  }
+
   /** Best effort: the claim already bounded the replies; never hides the real error. */
   private async giveBackReply(storeId: number, conversationId: number): Promise<void> {
     try {
@@ -504,11 +1458,18 @@ export class WorkflowAgentStepService {
     if (capability.kind !== 'write') return;
     if (capability.key === HANDOFF_CAPABILITY || capability.key === END_TURN_CAPABILITY) return;
     const ref = recordId ? ` (registro #${recordId})` : '';
+    const body = `La IA usó «${capability.label}» sin pedir permiso${ref}.`;
+    const kind = closingKindOf(capability.key);
     try {
-      await this.conversations.addSystemNote(
-        conversationId,
-        `La IA usó «${capability.label}» sin pedir permiso${ref}.`,
-      );
+      // QUI-1547: the chat shows what was created in it.
+      if (kind && recordId) {
+        await this.conversations.addSystemNote(conversationId, body, {
+          business_ref_type: kind,
+          business_ref_id: recordId,
+        });
+      } else {
+        await this.conversations.addSystemNote(conversationId, body);
+      }
     } catch (e) {
       this.logger.warn(`AI write note failed in conversation ${conversationId}: ${(e as Error).message}`);
     }
@@ -528,7 +1489,7 @@ export class WorkflowAgentStepService {
       where: { store_id: storeId, conversation_id: conversationId, direction: 'inbound', id: { gt: afterId } },
       orderBy: { id: 'asc' },
       take: 20,
-      select: { id: true, direction: true, channel: true, body: true, template_name: true, media: true },
+      select: HISTORY_SELECT,
     })) as HistoryRow[];
   }
 

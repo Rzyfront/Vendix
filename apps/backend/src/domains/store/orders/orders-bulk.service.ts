@@ -13,6 +13,8 @@ import {
   NOTE_EXCESS_CODE,
   NOTE_LOAD_SELECT,
   compareNotesWithOrder,
+  FREE_ITEMS_ONLY_MESSAGE,
+  hasOnlyFreeItems,
   isEveryLineCancelled,
   openRouteStopWhere,
   pendingUnits,
@@ -20,6 +22,7 @@ import {
   type OrderNoteLoad,
   type OrderNotesComparison,
 } from '../dispatch-notes/utils/pending-order-lines.util';
+import { withReturnedUnits } from '../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { DispatchRoutesService } from '../dispatch-routes/dispatch-routes.service';
 import {
   PRINT_FORMATS,
@@ -32,9 +35,12 @@ import {
   describeKitchenHandoffBlocker,
   getUnpaidBalanceForFinish,
   isEmptiedOnlyCancelable,
+  kitchenDispatchBlocker,
+  kitchenDispatchError,
   kitchenHandoffBlocker,
   type KitchenHandoffLine,
 } from './order-flow/order-action-policy.util';
+import { loadDeliverDishesPolicy } from '../settings/utils/dispatch-kitchen-policy.util';
 import { isCancelledCreditSale } from './order-flow/credit-sale-closed.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
@@ -128,6 +134,7 @@ interface PreviewDispatchOrderRow extends PreviewOrderRow {
     KitchenHandoffLine & {
       id: number;
       quantity: unknown;
+      refunded_qty: unknown;
       product_id: number | null;
       product_variant_id: number | null;
       inventory_committed: boolean;
@@ -701,7 +708,7 @@ export class OrdersBulkService {
    * 3. ninguna remisión sin ruta lleva algo que la orden ya no tiene; si todo
    *    está cancelado o ya se remitió, no hay nada que crear
    *    (`compareNotesWithOrder`, la misma regla)
-   * 4. la cocina ya entregó todos los platos
+   * 4. la cocina ya entregó los platos que el despacho no entrega por su cuenta
    * 5. un envío «otro» ya tiene método de envío asignado
    * 6. sin dirección de envío no hay dónde entregar (salvo `pickup`)
    * 7. todas las líneas son productos del catálogo
@@ -730,6 +737,7 @@ export class OrdersBulkService {
           select: {
             id: true,
             quantity: true,
+            refunded_qty: true,
             product_id: true,
             product_variant_id: true,
             product_name: true,
@@ -751,6 +759,14 @@ export class OrdersBulkService {
     // sin él, `new Map` infiere `Map<number | T, number | T>` y el valor que
     // sale de `.get()` pierde la forma de la orden.
     const byId = new Map(orders.map((o) => [o.id, o] as const));
+
+    // Qué platos entrega la remisión al confirmarse, según el ajuste de la tienda.
+    const store_id = RequestContextService.getContext()?.store_id;
+    const has_dishes = orders.some((order) =>
+      order.order_items.some((line) => (line.kitchen_ticket_items?.length ?? 0) > 0),
+    );
+    const deliverDishes =
+      store_id && has_dishes ? await loadDeliverDishesPolicy(this.prisma, store_id) : 'off';
 
     // Lo que falta y lo que sobra en sus remisiones, en UNA consulta por lote.
     const loads = await this.compareNotes(orders);
@@ -816,6 +832,15 @@ export class OrdersBulkService {
         };
       }
 
+      if (hasOnlyFreeItems(order.order_items)) {
+        return {
+          ...base,
+          status: 'error' as const,
+          code: 'ORD_BULK_CUSTOM_LINE',
+          message: FREE_ITEMS_ONLY_MESSAGE,
+        };
+      }
+
       const pendingLines = load.pending;
       const pending = pendingUnits(pendingLines);
       if (pending <= 0) {
@@ -827,8 +852,9 @@ export class OrdersBulkService {
         };
       }
 
-      const kitchen = kitchenHandoffBlocker(order.order_items, {
+      const kitchen = kitchenDispatchBlocker(order.order_items, {
         isRestaurant: storeIsRestaurant(order.stores?.industries),
+        deliverDishes,
       });
       if (kitchen) {
         return {
@@ -837,7 +863,9 @@ export class OrdersBulkService {
           code: ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS.code,
           message:
             describeKitchenHandoffBlocker(kitchen) ??
-            `Cocina todavía no ha entregado «${kitchen.itemName}»`,
+            (deliverDishes === 'off'
+              ? `Cocina todavía no ha entregado «${kitchen.itemName}»`
+              : kitchenDispatchError(kitchen, deliverDishes).message),
         };
       }
 
@@ -858,17 +886,6 @@ export class OrdersBulkService {
           status: 'error' as const,
           code: 'DISPATCH_NOTE_NO_SHIPPING_ADDRESS',
           message: 'La orden no tiene dirección de envío',
-        };
-      }
-
-      // La remisión exige un producto del catálogo en cada línea.
-      const custom = pendingLines.find((line) => line.product_id == null);
-      if (custom) {
-        return {
-          ...base,
-          status: 'error' as const,
-          code: 'ORD_BULK_CUSTOM_LINE',
-          message: `«${custom.product_name || 'Una línea'}» no es un producto del catálogo: no puede ir en una remisión`,
         };
       }
 
@@ -936,18 +953,17 @@ export class OrdersBulkService {
       if (rows) rows.push(note);
       else byOrder.set(note.order_id, [note]);
     }
-    return new Map(
-      orders.map(
-        (order) =>
-          [
-            order.id,
-            compareNotesWithOrder(
-              order.order_items,
-              byOrder.get(order.id) ?? [],
-            ),
-          ] as const,
-      ),
-    );
+    const result = new Map<number, OrderNotesComparison<T>>();
+    for (const order of orders) {
+      result.set(
+        order.id,
+        compareNotesWithOrder(
+          order.order_items,
+          await withReturnedUnits(this.prisma, order.id, byOrder.get(order.id) ?? []),
+        ),
+      );
+    }
+    return result;
   }
 
   /** `compareNotes` con lo que hay AHORA en la base, para guardar. */
@@ -1101,7 +1117,10 @@ export class OrdersBulkService {
         const batch = await this.dispatchNotesService.createFromOrdersBatch({
           orders: group,
           target_status: 'confirmed',
-        } as any);
+        } as any, {
+          // Van a una planilla: la orden pasa a enviada cuando la ruta salga.
+          awaiting_carrier: true,
+        });
         rows.push(...(batch.results ?? []));
       } catch (error: any) {
         failed += group.length;
@@ -1145,6 +1164,7 @@ export class OrdersBulkService {
           id: row.order_id,
           status: 'ok',
           message: `Remisión ${row.dispatch_number} creada y asignada a ruta ${dto.route_id}`,
+          dispatch_note_ids: [row.dispatch_note_id],
           ...(notice && { warnings: [notice] }),
         });
       } else if (row.status === 'skipped') {

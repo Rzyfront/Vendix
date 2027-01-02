@@ -346,6 +346,7 @@ export class OrgWithholdingTaxComponent {
       label: 'Editar',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (item: OrgWithholdingConcept) => this.openEditModal(item),
     },
     {

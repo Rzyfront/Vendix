@@ -3,8 +3,10 @@ import { validateSync } from 'class-validator';
 import {
   WORKFLOW_ACTION_CATALOG,
   WorkflowActionInputSpec,
+  WorkflowActionSpec,
   WorkflowVendixActionName,
 } from '@common/workflows/contract';
+import type { ChargeTicketRef } from '../../../payment-validation/contracts/payment-check.contract';
 import { WorkflowInstanceRow } from '../workflow-engine.types';
 
 /**
@@ -34,6 +36,9 @@ export interface WorkflowActionContext {
   asPublisher<T>(fn: () => Promise<T>): Promise<T>;
 }
 
+/** The order an action charged, and the transfer it left waiting for the bank. */
+export type WorkflowChargeTicket = Pick<ChargeTicketRef, 'order_id' | 'payment_id' | 'invoice' | 'awaiting_transfer'>;
+
 /** Id of the record created or touched (stored so a retry never repeats it). */
 export interface WorkflowActionResult {
   record_id: number | null;
@@ -54,6 +59,18 @@ export interface WorkflowActionResult {
    * waits for a closed month). They stay in the timeline.
    */
   warnings?: string[];
+  /**
+   * The order this action charged, so the screen where a person approved it
+   * prints its ticket. Never stored; a run without a person ignores it.
+   */
+  ticket_cobro?: WorkflowChargeTicket;
+  /**
+   * QUI-1547: what a write created, as it was saved (number, lines, total).
+   * Stored with the call, so a retried turn confirms the same record.
+   */
+  receipt?: Record<string, unknown>;
+  /** QUI-1547: the action already left its own note in the chat. */
+  noted?: boolean;
 }
 
 export type WorkflowActionHandler = (
@@ -71,6 +88,12 @@ export interface WorkflowActionGroup {
 
 /** Wrong input: retrying cannot fix it, so it fails at once (`action_failed`). */
 export class WorkflowActionInputError extends Error {}
+
+/**
+ * QUI-1547: the AI of a chat cannot fix it by asking the customer (a product
+ * sold by weight, one with options to choose): a person has to finish it.
+ */
+export class WorkflowNeedsPersonError extends WorkflowActionInputError {}
 
 /**
  * The global ValidationPipe does not run for a flow, so the DTO the UI route
@@ -116,11 +139,8 @@ function raw(map: Record<string, unknown>, key: string): string {
 }
 
 function spec(action: WorkflowVendixActionName, key: string): WorkflowActionInputSpec {
-  const inputs = WORKFLOW_ACTION_CATALOG[action].inputs as Record<
-    string,
-    WorkflowActionInputSpec
-  >;
-  const s = inputs[key];
+  const entry = WORKFLOW_ACTION_CATALOG[action] as WorkflowActionSpec;
+  const s = entry.inputs[key] ?? entry.chat_inputs?.[key];
   if (!s) throw new Error(`"${key}" is not an input of ${action}`);
   return s;
 }

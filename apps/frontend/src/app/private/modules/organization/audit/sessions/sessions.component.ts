@@ -260,6 +260,7 @@ export class SessionsComponent implements OnInit {
     {
       label: 'Ver Detalle',
       icon: 'eye',
+      opensDetail: true,
       action: (session: UserSession) => this.viewDetail(session),
       variant: 'secondary',
     },

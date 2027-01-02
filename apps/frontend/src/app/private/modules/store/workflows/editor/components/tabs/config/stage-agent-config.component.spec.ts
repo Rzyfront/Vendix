@@ -82,6 +82,23 @@ describe('StageAgentConfigComponent (QUI-1215)', () => {
     expect(outputs).toContain('Las salidas que no conectes siguen la principal.');
   });
 
+  it('QUI-1547 · «Al terminar» shows what each option does and turns on its tools', async () => {
+    await render();
+    const close = () => el().querySelector('[data-testid="agent-close"]')?.textContent ?? '';
+    expect(close()).toContain('Al terminar');
+    expect(close()).toContain('La IA sigue solo lo que escribiste en las reglas.');
+    fixture.componentInstance.setClose('order');
+    await fixture.whenStable();
+    expect(stage.agent?.on_close).toBe('order');
+    expect(stage.agent?.tools?.some((t) => t.capability === 'vendix.order.create' && t.mode === 'auto')).toBeTrue();
+    expect(close()).toContain('Si no se puede crear, pasa el chat a una persona.');
+    expect(close()).toContain('sin aviso a nadie');
+    fixture.componentInstance.setClose('rules');
+    await fixture.whenStable();
+    expect(stage.agent && 'on_close' in stage.agent).toBeFalse();
+    expect(close()).not.toContain('sin aviso a nadie');
+  });
+
   it('editing the rules and the reply cap updates the agent', async () => {
     await render();
     const cmp = fixture.componentInstance;
@@ -186,13 +203,18 @@ describe('StageAgentConfigComponent (QUI-1215)', () => {
     fixture.componentInstance.setTools({ tools: [{ capability: 'vendix.catalog.search_products', mode: 'auto' }] });
     expect(stage.agent?.tools).toEqual([{ capability: 'vendix.catalog.search_products', mode: 'auto' }]);
     await fixture.whenStable();
+    el().querySelector<HTMLButtonElement>('[data-testid="ai-tool-toggle"]')!.click();
+    await fixture.whenStable();
     expect(el().querySelector('[data-testid="ai-tool-read-only"]')?.textContent).toContain('Solo consulta');
-    const selector = fixture.debugElement.query((d) => d.name === 'app-selector' && d.componentInstance.label?.() === 'Modo');
-    expect(selector.componentInstance.options().map((o: { label: string }) => o.label)).toEqual(['La usa sola', 'No la usa']);
+    const modes = Array.from(el().querySelectorAll<HTMLButtonElement>('[data-testid="ai-tool-mode"] button'));
+    expect(modes.filter((b) => !b.disabled).map((b) => b.textContent?.trim())).toEqual(['La usa sola', 'No la usa']);
+    expect(modes[0].disabled).toBeTrue();
   });
 
   it('handoff shows «Asignar a» and writes fixed.to', async () => {
     await render({ ...STAGE, agent: { ...defaultAgent(), tools: [{ capability: 'vendix.whatsapp.handoff', mode: 'ask' }] } });
+    el().querySelector<HTMLButtonElement>('[data-testid="ai-tool-toggle"]')!.click();
+    await fixture.whenStable();
     expect(el().querySelector('[data-testid="ai-tool-handoff-assignee"]')?.textContent).toContain('Asignar a');
     fixture.debugElement
       .query((d) => d.name === 'app-assignee-editor')

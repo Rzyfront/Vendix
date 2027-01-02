@@ -288,6 +288,7 @@ export class StoreUsersSettingsComponent implements OnInit {
       label: 'Gestionar',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (user: StoreUser) => this.openEditModal(user),
     },
     {

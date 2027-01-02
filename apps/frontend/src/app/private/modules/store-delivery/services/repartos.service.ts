@@ -8,6 +8,7 @@ import type {
   CarrierActiveRouteResponse,
   CarrierClaimResult,
   CarrierCloseRouteResult,
+  CarrierDispatchResult,
   CloseDispatchRouteDto,
   DispatchRoute,
   DispatchRouteStop,
@@ -111,14 +112,14 @@ export class RepartosService {
   dispatchRoute(
     routeId?: number | null,
     item_serials?: ConfirmDispatchNoteItemSerialsDto[],
-  ): Observable<DispatchRoute> {
+  ): Observable<CarrierDispatchResult> {
     return this.http
       .post<any>(
         this.routeUrl('store/carrier/route/dispatch', routeId),
         item_serials ? { item_serials } : {},
       )
       .pipe(
-        map((r) => r.data as DispatchRoute),
+        map((r) => r.data as CarrierDispatchResult),
         catchError((e) => this.handleError(e)),
       );
   }
@@ -156,6 +157,8 @@ export class RepartosService {
   /**
    * `POST /store/carrier/route/stops/:stopId/settle` — liquida/entrega la
    * parada. Solo `result: 'delivered' | 'rejected'` (partial bloqueado).
+   * No saca el ticket de venta: esta sesión solo llega a `/store/carrier/*`,
+   * sin acceso a la orden ni a los formatos de impresión.
    */
   settleStop(
     stopId: number,

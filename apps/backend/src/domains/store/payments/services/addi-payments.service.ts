@@ -97,6 +97,8 @@ type LatePayment = Prisma.paymentsGetPayload<{ select: typeof LATE_PAYMENT_SELEC
 interface KeptLate {
   how: 'sale' | 'surplus' | 'credit' | 'refund' | 'held';
   message: string;
+  /** Pays (part of) the order, even when it could not be booked. */
+  counts?: boolean;
 }
 
 interface AddiPurchase {
@@ -1312,7 +1314,7 @@ export class AddiPaymentsService {
         toReconcile,
       );
       await syncOrderBalanceFromPayments(tx, order.id);
-      return kept;
+      return { ...kept, counts: applied > 0 };
     }
     const surplus = Math.round((amount - applied) * 100) / 100;
     const left = Math.round((owed - applied) * 100) / 100;
@@ -1338,6 +1340,7 @@ export class AddiPaymentsService {
       },
     );
     await syncOrderBalanceFromPayments(tx, order.id);
+    kept.counts = true;
     if (left <= 0.01 && order.state === 'created') {
       // The store had voided this payment. Paid and `created`, nothing would let it go on:
       // «Confirmar pago» is offered while it waits for its payment.
@@ -1392,13 +1395,20 @@ export class AddiPaymentsService {
   /**
    * The store says how a late purchase ended when Addi did not: it cancelled it, or paid
    * it. The same answer again changes nothing; the opposite one is refused.
+   * `payment_applied` says whether this answer paid the order.
    */
   async answerLatePayment(
     storeId: number,
     paymentId: number,
     answer: AddiLateAnswer,
     userId: number | null,
-  ): Promise<{ status: AddiLateReturn['status']; message: string }> {
+  ): Promise<{
+    status: AddiLateReturn['status'];
+    message: string;
+    order_id: number;
+    payment_id: number;
+    payment_applied: boolean;
+  }> {
     const db = this.prisma.withoutScope();
     const found = await db.payments.findFirst({
       where: { id: paymentId, orders: { store_id: storeId } },
@@ -1419,7 +1429,13 @@ export class AddiPaymentsService {
       return { ...row, kept, message: kept.message };
     });
     if (result.kept) await this.bookKept(result.order, result.payment, result.kept);
-    return { status: answer === 'paid' ? 'kept' : 'returned', message: result.message };
+    return {
+      status: answer === 'paid' ? 'kept' : 'returned',
+      message: result.message,
+      order_id: found.order_id,
+      payment_id: paymentId,
+      payment_applied: result.kept?.counts === true,
+    };
   }
 
   /** Same as `answerLatePayment` for a payment page. */

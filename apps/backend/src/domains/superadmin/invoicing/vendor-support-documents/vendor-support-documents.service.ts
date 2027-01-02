@@ -29,6 +29,7 @@ import {
   supportDocumentEntryFilters,
 } from '../../../store/accounting/auto-entries/support-document-entry';
 import {
+  assertVendorPostalCode,
   buildVendorSupportColumns,
   hasCompleteVendorData,
   invalidDocument,
@@ -701,6 +702,7 @@ export class VendorSupportDocumentsService {
         'Completa los datos del proveedor y de la compra antes de aprobar.',
       );
     }
+    if (doc.status === 'pending') assertVendorPostalCode(doc);
 
     // Solo una petición aprueba: un segundo clic lee el resultado y no repite
     // el asiento ni el envío.

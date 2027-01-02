@@ -414,6 +414,22 @@ describe('InvoicingService support adjustment notes', () => {
       });
     });
 
+    it.each(['support_document', 'support_adjustment_note'] as const)(
+      'sin código postal del proveedor residente no gasta número (%s, QUI-1549)',
+      async (invoice_type) => {
+        const { service, prisma, generator } = createService();
+        prisma.suppliers.findFirst.mockResolvedValue({
+          ...supplier,
+          document_type: 'NIT',
+          addresses: { ...supplier.addresses, postal_code: null },
+        });
+        await expect(
+          run(service, { ...dto, invoice_type }),
+        ).rejects.toMatchObject({ errorCode: 'INVOICING_SUPPORT_PO_001' });
+        expect(generator.generateNextNumber).not.toHaveBeenCalled();
+      },
+    );
+
     it('un concepto de otra tienda no gasta número', async () => {
       const { service, generator } = createService({
         prisma: { withholding_concepts: { findMany: jest.fn().mockResolvedValue([]) } },

@@ -268,7 +268,7 @@
   word-break: normal;
   overflow-wrap: normal;
   transition: all var(--transition-fast) ease;
-  min-width: 60px; // Reduced min-width
+  min-width: var(--table-badge-min-width, 60px); // Reduced min-width
   max-width: 100%; // Ensure it doesn't overflow
 
   box-shadow: var(--shadow-sm);
@@ -400,9 +400,10 @@
 
 // Size variants for badges
 .status-badge-sm {
-  padding: 2px 6px;
+  // `--table-badge-padding` (opcional): relleno de la etiqueta chica.
+  padding: var(--table-badge-padding, 2px 6px);
   font-size: 10px;
-  min-width: 60px;
+  min-width: var(--table-badge-min-width, 60px);
 }
 
 .status-badge-md {
@@ -434,7 +435,7 @@
 
 // Encabezado de acciones
 .actions-header {
-  width: 120px;
+  width: 96px;
   text-align: center;
   font-weight: var(--fw-semibold);
 }
@@ -874,85 +875,6 @@
   }
 }
 
-.table-action-dropdown {
-  display: inline-flex;
-}
-
-.table-action-dropdown-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-text-secondary);
-}
-
-.table-action-empty {
-  color: var(--color-text-muted);
-  font-size: var(--fs-sm);
-}
-
-.table-actions .table-action-menu-item {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  width: 100%;
-  height: auto;
-  padding: 10px 14px;
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  opacity: 1;
-  overflow: visible;
-  position: static;
-  text-align: left;
-  transition: background-color var(--transition-fast) ease;
-
-  &::before {
-    display: none;
-  }
-
-  &:hover:not(:disabled) {
-    background-color: var(--color-muted);
-  }
-
-  &.table-action-menu-item-primary {
-    color: var(--vx-primary-text, var(--color-primary));
-  }
-
-  &.table-action-menu-item-danger {
-    color: var(--color-error, var(--color-destructive));
-  }
-
-  &.table-action-menu-item-success {
-    color: var(--color-success, #22c55e);
-  }
-
-  &.table-action-menu-item-warning {
-    color: var(--color-warning, #fb923c);
-  }
-
-  &.table-action-menu-item-info {
-    color: var(--color-info, #3b82f6);
-  }
-
-  &.table-action-menu-item-muted {
-    color: var(--color-muted, #94a3b8);
-  }
-
-  &.table-action-menu-item-disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-  }
-
-  span {
-    display: inline;
-  }
-}
-
 // Estado de carga mejorado
 .loading-overlay {
   position: absolute;
@@ -1041,9 +963,9 @@
       }
 
       .status-badge {
-        padding: 2px 6px;
+        padding: var(--table-badge-padding, 2px 6px);
         font-size: 10px;
-        min-width: 60px;
+        min-width: var(--table-badge-min-width, 60px);
       }
     }
   }
@@ -1081,7 +1003,7 @@
       }
 
       .status-badge {
-        min-width: 50px;
+        min-width: var(--table-badge-min-width, 50px);
         font-size: 9px;
       }
     }

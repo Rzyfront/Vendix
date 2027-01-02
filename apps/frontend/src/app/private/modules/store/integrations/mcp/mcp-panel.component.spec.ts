@@ -7,6 +7,7 @@ import { StoreSettingsFacade } from '../../../../../core/store/store-settings/st
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { DialogService, ToastService } from '../../../../../shared/components';
 import { McpCreateModalComponent } from './mcp-create-modal.component';
+import { McpModeModalComponent } from './mcp-mode-modal.component';
 import { McpPanelComponent } from './mcp-panel.component';
 import { type McpConnection, McpService, type McpSettings } from './mcp.service';
 
@@ -47,7 +48,7 @@ describe('Conectores › Inteligencia artificial (MCP)', () => {
       ...settings,
     };
     api = jasmine.createSpyObj<McpService>('McpService', [
-      'settings', 'setEnabled', 'guide', 'connections', 'create', 'disconnect', 'activity',
+      'settings', 'setEnabled', 'guide', 'connections', 'create', 'setMode', 'disconnect', 'activity',
     ]);
     api.settings.and.returnValue(of(all));
     api.setEnabled.and.callFake((enabled) => of({ ...all, enabled }));
@@ -59,6 +60,7 @@ describe('Conectores › Inteligencia artificial (MCP)', () => {
       }),
     );
     api.create.and.returnValue(of({ ...CONNECTION, secret: SECRET }));
+    api.setMode.and.callFake((_id, can_propose) => of({ ...CONNECTION, can_propose }));
     api.disconnect.and.returnValue(of({}));
     api.activity.and.returnValue(
       of({ rows: [{ id: 1, title: 'Reporte de ventas', outcome: 'ok', change_status: null, created_at: '2026-12-25T12:00:00Z' }], total: 1 }),
@@ -229,5 +231,65 @@ describe('Conectores › Inteligencia artificial (MCP)', () => {
   it('con los cambios apagados, quien no administra no ve esa lista', async () => {
     const f = await mount({ can_manage: false });
     expect(text(f)).not.toContain('Cambios por aprobar');
+  });
+
+  describe('cambiar el modo (QUI-1550)', () => {
+    async function open(connection: McpConnection, changesEnabled = true) {
+      await mount();
+      const f = TestBed.createComponent(McpModeModalComponent);
+      f.componentRef.setInput('changesEnabled', changesEnabled);
+      f.componentInstance.connection.set(connection);
+      await f.whenStable();
+      return f;
+    }
+    const option = () => document.querySelector<HTMLInputElement>('[data-testid="mcp-mode-propose"]');
+
+    it('se ofrece en las activas propias; en las ajenas, solo para bajarlas', async () => {
+      const f = await mount();
+      const show = f.componentInstance.actions.find(({ label }) => label === 'Cambiar modo')?.show;
+      expect(show?.(CONNECTION)).toBeTrue();
+      expect(show?.({ ...CONNECTION, status: 'revoked' })).toBeFalse();
+      expect(show?.({ ...CONNECTION, is_mine: false })).toBeFalse();
+      expect(show?.({ ...CONNECTION, is_mine: false, can_propose: true })).toBeTrue();
+    });
+
+    it('para proponer pide la contraseña, y no queda en memoria', async () => {
+      const f = await open(CONNECTION);
+      const modal = f.componentInstance;
+      modal.submit();
+      modal.canPropose.set(true);
+      modal.submit();
+      expect(api.setMode).not.toHaveBeenCalled();
+      modal.password.set('clave');
+      modal.submit();
+      expect(api.setMode).toHaveBeenCalledOnceWith(1, true, 'clave');
+      await f.whenStable();
+      expect(modal.connection()).toBeNull();
+      expect(modal.password()).toBe('');
+    });
+
+    it('volver a solo consultar no pide contraseña', async () => {
+      const f = await open({ ...CONNECTION, can_propose: true }, false);
+      f.componentInstance.canPropose.set(false);
+      f.componentInstance.submit();
+      expect(api.setMode).toHaveBeenCalledOnceWith(1, false, undefined);
+    });
+
+    it('con los cambios apagados en la tienda dice dónde se encienden', async () => {
+      await open(CONNECTION, false);
+      expect(option()?.disabled).toBeTrue();
+      expect(document.body.textContent).toContain('los enciende en «Cambios por aprobar»');
+    });
+
+    it('un error se muestra y deja el modal abierto', async () => {
+      const f = await open(CONNECTION);
+      api.setMode.and.returnValue(throwError(() => new Error('red')));
+      f.componentInstance.canPropose.set(true);
+      f.componentInstance.password.set('mala');
+      f.componentInstance.submit();
+      await f.whenStable();
+      expect(f.componentInstance.connection()).not.toBeNull();
+      expect(document.querySelector('app-mcp-mode-modal [role="alert"], [role="alert"]')).not.toBeNull();
+    });
   });
 });

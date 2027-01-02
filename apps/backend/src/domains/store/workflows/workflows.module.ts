@@ -117,6 +117,7 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { OrdersModule } from '../orders/orders.module';
 import { QuotationsModule } from '../quotations/quotations.module';
+import { ProductOptionsModule } from '../product-options/product-options.module';
 import { ProductsModule } from '../products/products.module';
 import { StockLevelsModule } from '../inventory/stock-levels/stock-levels.module';
 import { WorkflowRecordsActions } from './engine/actions/records.actions';
@@ -135,10 +136,13 @@ import { WorkflowMailboxReceiverService } from './inbound/workflow-mailbox-recei
 import { WorkflowWhatsappTriggerService } from './inbound/workflow-whatsapp-trigger.service';
 import { WorkflowWhatsappInboxController } from './inbound/workflow-whatsapp-inbox.controller';
 import { WorkflowWhatsappPendingSignal } from './inbound/workflow-whatsapp-pending.signal';
+import { WorkflowWhatsappDiagnosisService } from './inbound/workflow-whatsapp-diagnosis.service';
+import { AGENT_RESOLVED_EVENT } from './engine/workflow-agent-step.logic';
+import { WhatsappTemplatesService } from '../customers/crm/templates/whatsapp-templates.service';
 import { WorkflowWhatsappAgentActions } from './engine/actions/whatsapp-agent.actions';
 import { WorkflowWhatsappAgentReadActions } from './engine/actions/whatsapp-agent-read.actions';
+import { WorkflowAgentTemplatesService } from './engine/workflow-agent-templates.service';
 import { WorkflowAgentStepService } from './engine/workflow-agent-step.service';
-import { CatalogModule } from '../../ecommerce/catalog/catalog.module';
 import { CrmAgentModule } from '../customers/crm/agent/crm-agent.module';
 import { WorkflowMailboxService } from './inbound/workflow-mailbox.service';
 import { WORKFLOW_MAILBOX_RECEIVER } from './inbound/workflow-mailbox.types';
@@ -206,6 +210,8 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     QuotationsModule,
     // QUI-1225 (F3): search records and stock nodes.
     ProductsModule,
+    // QUI-1547: options a product makes choose or charges apart (order of a chat).
+    ProductOptionsModule,
     StockLevelsModule,
     forwardRef(() => PaymentLinksModule),
     // QUI-1225: «Cobrar cartera» node and AI tool.
@@ -219,8 +225,6 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     AIChatModule,
     // QUI-1215: chats de WhatsApp (estado de la IA, asignar, notas, envío automático).
     CrmAgentModule,
-    // QUI-1215 B: published catalog for the «Buscar productos» tool.
-    CatalogModule,
   ],
   controllers: [
     WorkflowDefinitionsController,
@@ -320,6 +324,8 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     // QUI-1215: disparador de WhatsApp con filtros, prioridad y silencio.
     WorkflowWhatsappTriggerService,
     WorkflowWhatsappPendingSignal,
+    // QUI-1547: «por qué la IA no respondió» (solo lectura).
+    WorkflowWhatsappDiagnosisService,
     WorkflowActionsExecutor,
     // P1.2: registro de acciones; P1.3: candado de aprobación; P1.4: vínculos.
     WorkflowPeopleActions,
@@ -340,6 +346,7 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     // QUI-1215 B: «Responder con IA» and its read tools.
     WorkflowWhatsappAgentReadActions,
     WorkflowAgentStepService,
+    WorkflowAgentTemplatesService,
     WorkflowSalesActions,
     WorkflowRecordsActions,
     WorkflowCrmActions,
@@ -413,6 +420,10 @@ export class WorkflowsModule implements OnModuleInit {
     private readonly vexDesign: WorkflowVexDesignService,
     private readonly workGroups: WorkGroupsService,
     private readonly storeModuleGate: StoreModuleGateService,
+    private readonly templates: WorkflowTemplatesService,
+    private readonly simulator: WorkflowSimulatorService,
+    private readonly whatsappDiagnosis: WorkflowWhatsappDiagnosisService,
+    private readonly whatsappTemplates: WhatsappTemplatesService,
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {}
 
@@ -428,6 +439,57 @@ export class WorkflowsModule implements OnModuleInit {
         instances: this.instances,
         metrics: this.metrics,
         engine: this.engine,
+        templates: this.templates,
+        simulator: this.simulator,
+        diagnosis: this.whatsappDiagnosis,
+        whatsappTemplates: this.whatsappTemplates,
+        agentResults: async (instanceIds) => {
+          const store_id = RequestContextService.getContext()?.store_id;
+          if (!store_id) return new Map();
+          const rows = await this.prisma.workflow_instance_events.findMany({
+            where: {
+              store_id,
+              instance_id: { in: instanceIds },
+              type: AGENT_RESOLVED_EVENT,
+            },
+            orderBy: { seq: 'asc' },
+            select: { instance_id: true, payload: true },
+          });
+          // Ascending: the last turn of each request wins.
+          return new Map<number, unknown>(
+            rows.map((r) => [r.instance_id, r.payload]),
+          );
+        },
+        chatFilterNames: async (kind, ids) => {
+          const ctx = RequestContextService.getContext();
+          const store_id = ctx?.store_id;
+          if (!store_id) return new Map();
+          const where = { store_id, id: { in: ids } };
+          const select = { id: true, name: true };
+          if (kind === 'users') {
+            const rows = await this.prisma.store_users.findMany({
+              where: { store_id, user_id: { in: ids } },
+              select: {
+                user: { select: { id: true, first_name: true, last_name: true } },
+              },
+            });
+            // Review r21 (m11): never expose staff full names to an external AI with personal_data disabled.
+            const hidePeople = ctx.hide_payroll_people === true;
+            return new Map(
+              rows.map(({ user }) => [
+                user.id,
+                hidePeople
+                  ? `Usuario #${user.id}`
+                  : `${user.first_name ?? ''} ${user.last_name ?? ''}`.trim(),
+              ]),
+            );
+          }
+          const rows =
+            kind === 'tags'
+              ? await this.prisma.crm_tags.findMany({ where, select })
+              : await this.prisma.crm_segments.findMany({ where, select });
+          return new Map(rows.map((r) => [r.id, r.name]));
+        },
         findInstanceIdByTaskId: async (taskId) => {
           const store_id = RequestContextService.getContext()?.store_id;
           if (!store_id) return null;

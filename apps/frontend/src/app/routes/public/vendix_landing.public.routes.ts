@@ -77,12 +77,24 @@ const marginCalculatorRoutes: Routes = MARGIN_CALCULATOR_ENABLED
     ]
   : [];
 
+// SEO-OPS-33: página piloto de talleres (sin indexar). CloudFront la sirve con la shell noindex.
+const workshopPilotRoutes: Routes = [
+  {
+    path: 'sectores/talleres-mecanicos',
+    loadComponent: () =>
+      import('../../public/workshop-pilot/workshop-pilot-page.component').then(
+        (c) => c.WorkshopPilotPageComponent,
+      ),
+  },
+];
+
 export const vendixLandingPublicRoutes: Routes = [
   ...sectorGuideRoutes,
   ...sectorPageRoutes,
   ...implementationRoutes,
   ...comparisonRoutes,
   ...marginCalculatorRoutes,
+  ...workshopPilotRoutes,
   {
     path: '',
     loadComponent: () =>
@@ -180,6 +192,8 @@ export const MARKETING_PRERENDERED_PATHS: readonly string[] = [
   // prerenderizadas. Las guías no se repiten a mano: salen de PUBLISHED_SECTOR_GUIDES.
   'comparativas/software-pos-colombia',
   ...PUBLISHED_SECTOR_GUIDES.map((key) => `guias/${key}`),
+  // SEO-TECH-19: calculadora de margen publicada (= MARGIN_CALCULATOR_PATH; literal para el test de sincronía).
+  'herramientas/calculadora-de-margen',
 ];
 
 /** Las mismas rutas de la app para esas páginas (componentes reales y sus interruptores). */

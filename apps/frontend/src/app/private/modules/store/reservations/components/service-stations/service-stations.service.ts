@@ -1,8 +1,10 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { map, Observable } from 'rxjs';
+import { defer, map, type MonoTypeOperatorFunction, Observable, tap } from 'rxjs';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { environment } from '../../../../../../../environments/environment';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 export interface PaginatedApiResponse<T> {
   success: boolean;
@@ -239,6 +241,7 @@ export type SessionSettlementPreview = SessionSettlementOpen | SessionSettlement
 /** POST /store/service-sessions/:id/settle (the settled snapshot on a replay). */
 export type SettleSessionResult =
   | {
+      order_id?: number;
       settled_at: string;
       invoice_total: number | string;
       fee: number | string;
@@ -476,6 +479,7 @@ export interface StationProviderOption {
 export class ServiceStationsService {
   private readonly http = inject(HttpClient);
   private readonly currencyService = inject(CurrencyFormatService);
+  private readonly injector = inject(Injector);
   private readonly base = `${environment.apiUrl}/store/service-stations`;
 
   private unwrap<T>(response: { data?: T } | T): T {
@@ -784,7 +788,13 @@ export class ServiceStationsService {
 
   /** Normal close (409 when a balance is pending). */
   closeSession(sessionId: number): Observable<unknown> {
-    return this.http.patch<unknown>(`${environment.apiUrl}/store/service-sessions/${sessionId}`, { action: 'close' });
+    return this.http
+      .patch<unknown>(`${environment.apiUrl}/store/service-sessions/${sessionId}`, { action: 'close' })
+      .pipe(
+        map((r) => this.unwrap(r)),
+        this.depositTicket(sessionId),
+        finishInBackground(),
+      );
   }
 
   /** Admin close that leaves the balance receivable; returns the pending balance. */
@@ -794,7 +804,51 @@ export class ServiceStationsService {
         `${environment.apiUrl}/store/service-sessions/${sessionId}/close-pending`,
         {},
       )
-      .pipe(map((r) => this.unwrap(r)));
+      .pipe(
+        map((r) => this.unwrap(r)),
+        this.depositTicket(sessionId),
+        finishInBackground(),
+      );
+  }
+
+  /**
+   * Al cerrar o liquidar sale el ticket de la cuenta que pagó el anticipo. Si se pierde
+   * la respuesta, se relee la atención: si se liquidó antes de este intento (o el reloj del
+   * equipo está corrido), se ofrece reimprimir en vez de repetirlo.
+   */
+  private depositTicket<T>(sessionId: number): MonoTypeOperatorFunction<T> {
+    return (request$) =>
+      defer(() => {
+        const since = Date.now();
+        return request$.pipe(
+          tap({
+            next: (result) => this.printDepositTicket(result),
+            error: (error: unknown) =>
+              void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
+                error,
+                () =>
+                  this.getSession(sessionId).pipe(
+                    map((session) =>
+                      session?.deposit?.settled_at
+                        ? { orderIds: [session.order_id], doneAt: session.deposit.settled_at }
+                        : null,
+                    ),
+                  ),
+                { deskDeposit: true, since },
+              ),
+          }),
+        );
+      });
+  }
+
+  /** Solo si aplicó un anticipo; `no_ticket`: se pagó en línea o su ticket ya salió al cobrar. */
+  private printDepositTicket(result: unknown): void {
+    const { order_id, applied, no_ticket } = (result ?? {}) as {
+      order_id?: number;
+      applied?: number | string;
+      no_ticket?: boolean;
+    };
+    if (Number(applied) > 0 && !no_ticket) void this.injector.get(SaleTicketAutoPrintService).afterCharge(order_id);
   }
 
   pauseResumeSession(sessionId: number, action: 'pause' | 'resume'): Observable<unknown> {
@@ -825,7 +879,11 @@ export class ServiceStationsService {
   settleDeposit(sessionId: number, body: SettleSessionInput): Observable<SettleSessionResult> {
     return this.http
       .post<{ data?: SettleSessionResult } | SettleSessionResult>(`${environment.apiUrl}/store/service-sessions/${sessionId}/settle`, body)
-      .pipe(map((r) => this.unwrap(r)));
+      .pipe(
+        map((r) => this.unwrap(r)),
+        this.depositTicket(sessionId),
+        finishInBackground(),
+      );
   }
 
   /** S5: cancels an open session; the deposit decision is required when a balance is held. */

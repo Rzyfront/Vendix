@@ -270,6 +270,7 @@ export class ProviderAvailabilityComponent {
     {
       label: 'Ver detalle de horas',
       icon: 'clock',
+      opensDetail: true,
       action: (row: ProviderAvailabilityRow) => this.openProviderDetail(row),
       variant: 'info',
     },

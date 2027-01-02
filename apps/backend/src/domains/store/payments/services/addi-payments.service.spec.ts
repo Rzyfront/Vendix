@@ -851,10 +851,16 @@ describe('AddiPaymentsService (QUI-1406)', () => {
 
       it('«Addi me la pagó» con el pedido abierto: lo paga y entra una sola vez a contabilidad', async () => {
         order.state = 'pending_payment';
-        await Promise.all([
+        const answers = await Promise.all([
           service.answerLatePayment(STORE, 70, 'paid', 1),
           service.answerLatePayment(STORE, 70, 'paid', 1),
         ]);
+        // Las dos dicen la orden; solo la que la pagó pide el ticket.
+        expect(answers).toEqual([
+          expect.objectContaining({ order_id: 40, payment_id: 70 }),
+          expect.objectContaining({ order_id: 40, payment_id: 70 }),
+        ]);
+        expect(answers.filter((answer) => answer.payment_applied)).toHaveLength(1);
         expect(payment.state).toBe('succeeded');
         expect(order).toMatchObject({ total_paid: 200_000, remaining_balance: 0 });
         expect(handler.bookKeptAddiPayment.mock.calls).toEqual([[70]]);
@@ -866,10 +872,20 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       it('«Addi me la pagó» con el pedido ya cobrado por otro medio: queda como sobrante para devolver', async () => {
         order.state = 'processing';
         cash(200_000);
-        await service.answerLatePayment(STORE, 70, 'paid', 1);
+        const answer = await service.answerLatePayment(STORE, 70, 'paid', 1);
+        expect(answer).toMatchObject({ order_id: 40, payment_applied: false });
         expect([payment.state, otherPayments[0].state]).toEqual(['succeeded', 'succeeded']);
         expect(unbookedPaymentAmount(payment)).toBe(200_000);
         expect(handler.bookKeptAddiPayment).not.toHaveBeenCalled();
+      });
+
+      it('«Addi me la pagó» paga lo que faltaba aunque la contabilidad no cuadre: su ticket se pide', async () => {
+        order.state = 'processing';
+        order.subtotal_amount = 1;
+        cash(50_000);
+        const answer = await service.answerLatePayment(STORE, 70, 'paid', 1);
+        expect(handler.bookKeptAddiPayment).not.toHaveBeenCalled();
+        expect(answer).toMatchObject({ order_id: 40, payment_applied: true });
       });
 
       it('«Addi me la pagó» con otro cobro en curso: pide resolver ese cobro y no guarda nada', async () => {

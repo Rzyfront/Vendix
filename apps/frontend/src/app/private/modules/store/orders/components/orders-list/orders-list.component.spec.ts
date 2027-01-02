@@ -52,7 +52,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
         { provide: StoreOrdersService, useValue: service },
         // Los inyecta el flujo de «Enviar» al abrirse.
         { provide: RepartosService, useValue: {} }, { provide: DispatchNotesService, useValue: {} },
-        { provide: StoreSettingsFacade, useValue: { dispatch: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { dispatch: signal(null), settings: signal(null) } },
         { provide: OrderPrintService, useValue: print },
         { provide: KitchenTicketsService, useValue: { fireOrderItems: jasmine.createSpy('fireOrderItems').and.returnValue(NEVER) } },
         { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy('printAfterFire') } },
@@ -113,7 +113,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expect(desktopCore).toEqual(expectedCore);
     desktopCore.forEach((action, i) => expect(action).toBe(expectedCore[i]));
   });
-  it('mobile keeps named core first, preserves every extra and caps direct count', () => {
+  it('mobile keeps named core first, and preserves every extra', () => {
     const expectedCore = core();
     const extras = component.actions.filter((action) => !expectedCore.includes(action));
     const mobile = component.mobileActions();
@@ -121,19 +121,16 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expectedCore.forEach((action, i) => expect(mobile[i]).toBe(action));
     expect(mobile.slice(3)).toEqual(extras);
     extras.forEach((action, i) => expect(mobile[i + 3]).toBe(action));
-    expect(component.mobileDirectActionsCount()).toBe(Math.min(4, mobile.length));
   });
   it('a prepended kitchen-shaped extra follows core without losing Cancelar', () => {
     const kitchen = extra(); component.actions = [kitchen, ...core()];
     expect(component.mobileActions()).toEqual([...core(), kitchen]);
     expect(component.mobileActions()[2]).toBe(component.cancelAction);
-    expect(component.mobileDirectActionsCount()).toBe(4);
     expect(component.actions[0]).toBe(kitchen);
   });
-  it('retains every extra while capping direct actions at4', () => {
+  it('retains every extra', () => {
     const a = extra('A'), b = extra('B'), c = extra('C'); component.actions = [a, ...core(), b, c];
     expect(component.mobileActions()).toEqual([...core(), a, b, c]);
-    expect(component.mobileDirectActionsCount()).toBe(4);
   });
   it('selects by object identity even when desktop is reordered and labels/icons collide', () => {
     const kitchen = extra('Cancelar orden'); kitchen.icon = 'x-circle';
@@ -243,28 +240,34 @@ describe('OrdersListComponent semantic mobile actions', () => {
     dialog.prompt.and.resolveTo(undefined); await component.cancelAction.action(order());
     expect(service.updateOrderStatus).not.toHaveBeenCalled(); expect(component.loadOrders).not.toHaveBeenCalled();
   });
-  it('production template passes desktop order unchanged and semantic mobile count4', async () => {
+  it('production template passes desktop order unchanged and mobile core first', async () => {
     const kitchen = extra(); component.actions = [kitchen, ...core()]; await render();
     const table = fixture.debugElement.query(By.directive(TableComponent)).componentInstance as TableComponent;
     const cards = fixture.debugElement.query(By.directive(ItemListComponent)).componentInstance as ItemListComponent;
     expect(table.actions()).toBe(component.actions);
-    expect(cards.actions()).toBe(component.mobileActions()); expect(cards.directActionsCount()).toBe(4);
+    expect(cards.actions()).toBe(component.mobileActions());
     // «Enviar» se oculta: esta orden no es despachable.
-    expect(cards.getDirectActions(order())).toEqual([component.printAction, component.cancelAction, kitchen]);
+    expect(cards.getMenuActions(order())).toEqual([component.printAction, component.cancelAction, kitchen]);
   });
   it('production card cancel click does not also trigger view and preserves single PATCH', async () => {
     const viewed = jasmine.createSpy('viewed'); component.viewOrder.subscribe(viewed); await render();
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
-    const button = cards.queryAll(By.css('.footer-action-btn'))[1];
-    button.triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
+    cards.query(By.css('.row-actions-trigger')).nativeElement.click(); await fixture.whenStable();
+    cards.query(By.css('.row-actions-item--danger')).nativeElement.click(); await fixture.whenStable();
     expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Demora: esperó mucho'); expect(viewed).not.toHaveBeenCalled();
   });
 
   describe('QUI-1460 — «Enviar» en el listado', () => {
     const sendable = (over: Partial<Order> = {}): Order => ({ ...order('processing'), can_send: true, ...over });
-    const cardButton = (label: string) => fixture.debugElement.query(By.directive(ItemListComponent))
-      .queryAll(By.css('.footer-action-btn'))
-      .find((button) => button.nativeElement.getAttribute('aria-label')?.startsWith(label));
+    /** Opciones del «⋯» de la primera fila: etiquetas visibles, con el menú ya cerrado. */
+    async function menuLabels(view: typeof ItemListComponent | typeof TableComponent): Promise<string[]> {
+      const host = fixture.debugElement.query(By.directive(view));
+      const trigger = host.query(By.css('.row-actions-trigger')).nativeElement as HTMLButtonElement;
+      trigger.click(); await fixture.whenStable();
+      const labels = host.queryAll(By.css('.row-actions-label')).map((el) => el.nativeElement.textContent.trim());
+      trigger.click(); await fixture.whenStable();
+      return labels;
+    }
     async function show(row: Order, methods: DispatchMethod[] = ['with-note']): Promise<void> {
       fixture.componentRef.setInput('dispatchMethods', methods);
       component.orders.set([row]);
@@ -273,21 +276,20 @@ describe('OrdersListComponent semantic mobile actions', () => {
 
     it('sale con su texto en órdenes despachables, y el ojito ya no está', async () => {
       await show(sendable());
-      expect(cardButton('Enviar')!.nativeElement.textContent).toContain('Enviar');
+      expect(await menuLabels(ItemListComponent)).toContain('Enviar');
       // El cuerpo de la tabla espera a entrar en pantalla (`@defer (on viewport)`).
       for (const block of await fixture.getDeferBlocks()) await block.render(DeferBlockState.Complete);
-      const table = fixture.debugElement.query(By.directive(TableComponent)).nativeElement as HTMLElement;
-      expect(table.querySelector('.action-labeled')?.textContent).toContain('Enviar');
+      expect(await menuLabels(TableComponent)).toContain('Enviar');
       expect(fixture.nativeElement.textContent).not.toContain('Ver detalle');
     });
 
     it('no sale si el servidor dice que no, si ya cambió de estado o sin forma de despacho', async () => {
       await show(sendable({ can_send: false }));
-      expect(cardButton('Enviar')).toBeUndefined();
+      expect(await menuLabels(ItemListComponent)).not.toContain('Enviar');
       await show(sendable({ state: 'shipped' }));
-      expect(cardButton('Enviar')).toBeUndefined();
+      expect(await menuLabels(ItemListComponent)).not.toContain('Enviar');
       await show(sendable(), []);
-      expect(cardButton('Enviar')).toBeUndefined();
+      expect(await menuLabels(ItemListComponent)).not.toContain('Enviar');
     });
 
     it('un doble toque abre un solo envío; al terminar relee la página en silencio', async () => {
@@ -318,7 +320,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
       card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
       expect(viewed).toHaveBeenCalledOnceWith('12');
       // Enter sobre un botón de adentro es del botón, no de la tarjeta.
-      cardButton('Enviar')!.nativeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      card.querySelector('.row-actions-trigger')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       expect(viewed).toHaveBeenCalledTimes(1);
     });
   });

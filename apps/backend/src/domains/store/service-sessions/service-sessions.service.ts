@@ -4,6 +4,7 @@ import { entity_type_enum, order_items, payments_state_enum, Prisma } from '@pri
 import { filter } from 'rxjs';
 import { resolveStationUsageRules, stationNeedsProvider } from '../service-stations/station-usage-rules.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { markPaymentApplied } from '../../../common/errors/mark-payment-applied.util';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import {
   CatalogPriceProduct,
@@ -42,6 +43,7 @@ import { CustomerFlowSenderService } from '../template-flows/customer-flow-sende
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { ServiceDepositsService, isDepositAdvancePayment } from '../service-deposits/service-deposits.service';
 import type { ServiceDepositPaymentReceived, ServiceDepositReceivedEvent, ServiceDepositRefundedEvent } from '../service-deposits/service-deposits.service';
+import { lastPaidByDeskDeposit } from '../service-deposits/utils/desk-deposit-ticket.util';
 import { applicableCents, centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import { BOOKING_ORDER_MONEY, BOOKING_ORDER_PAID_SELECT, bookingOrderPaid, paymentsKept } from '../reservations/booking-order-paid.util';
@@ -1622,8 +1624,30 @@ export class ServiceSessionsService {
     allowPendingBalance: boolean,
     settleDepositInTx?: (tx: Prisma.TransactionClient) => Promise<void>,
   ) {
+    // `settle` confirma aparte: si el cierre falla después, el error dice que el anticipo sí se aplicó.
+    let depositOrderId: number | null = null;
+    try {
+      return await this.applyTransition(id, dto, allowPendingBalance, settleDepositInTx, (orderId) => {
+        depositOrderId = orderId;
+      });
+    } catch (error) {
+      if (depositOrderId) markPaymentApplied(error, depositOrderId);
+      throw error;
+    }
+  }
+
+  /** Pasos de {@link runTransition}; `onDepositApplied` avisa que hay ticket que sacar. */
+  private async applyTransition(
+    id: number,
+    dto: ServiceSessionTransitionDto,
+    allowPendingBalance: boolean,
+    settleDepositInTx: ((tx: Prisma.TransactionClient) => Promise<void>) | undefined,
+    onDepositApplied: (orderId: number) => void,
+  ) {
     const { storeId, userId } = this.requireContext();
     let balancePending = 0;
+    /** El cierre aplicó un anticipo a la cuenta: la pantalla saca el ticket de esa orden. */
+    let depositCollected: { order_id: number; applied: number; no_ticket?: true } | null = null;
     let existing = await this.findOne(id);
     const terminal = ['close', 'cancel', 'no_show'].includes(dto.action);
     const nextStatus = dto.action === 'pause' ? 'paused' : dto.action === 'resume' ? 'open' : dto.action === 'close' ? 'closed' : dto.action === 'cancel' ? 'cancelled' : 'no_show';
@@ -1644,7 +1668,15 @@ export class ServiceSessionsService {
           if (!allowPendingBalance && (toCents(preview.to_collect ?? 0) > 0 || (await this.rentalOwedCents(storeId, existing as { rental_order_id?: number | null })) > 0)) {
             throw new VendixHttpException(ErrorCodes.STATION_006, 'La atención tiene saldo pendiente; registra el pago antes de finalizar.');
           }
-          await this.settle(id, { request_id: `close-${id}` } as SettleServiceSessionDto);
+          const settled = await this.settle(id, { request_id: `close-${id}` } as SettleServiceSessionDto);
+          if ('applied' in settled && Number(settled.applied) > 0 && existing.order_id) {
+            depositCollected = {
+              order_id: existing.order_id,
+              applied: Number(settled.applied),
+              ...('no_ticket' in settled && { no_ticket: true as const }),
+            };
+            if (!depositCollected.no_ticket) onDepositApplied(depositCollected.order_id);
+          }
           existing = await this.findOne(id);
         }
       }
@@ -1818,7 +1850,7 @@ export class ServiceSessionsService {
     this.emit(storeId, id, dto.action === 'resume' ? 'resumed' : dto.action === 'pause' ? 'paused' : nextStatus, { status: nextStatus });
     // QUI-1366 — sin atención abierta, la barra vuelve a poder entregar lo ya listo.
     if (terminal && existing.order_id) await this.kitchenFire?.emitOpenDeliveryTicketsOfOrder(existing.order_id);
-    return { updated, balancePending };
+    return { updated: { ...updated, ...depositCollected }, balancePending };
   }
 
   /**
@@ -3799,7 +3831,26 @@ export class ServiceSessionsService {
     }
     this.emit(storeId, sessionId, 'deposit_settled', { order_id: orderId });
     const { currency: _currency, covered: _covered, ...result } = outcome;
-    return { session_id: sessionId, order_id: orderId, already_settled: false, ...result, deposit: (await this.findOne(sessionId)).deposit };
+    // Paid online, or a later charge already printed it: the screen prints no ticket.
+    const noTicket = toCents(result.applied) > 0 && !(await this.lastPaidByDeskDeposit(storeId, orderId));
+    return {
+      session_id: sessionId,
+      order_id: orderId,
+      already_settled: false,
+      ...result,
+      ...(noTicket && { no_ticket: true as const }),
+      deposit: (await this.findOne(sessionId)).deposit,
+    };
+  }
+
+  /** The deposit just applied is what paid the order and staff received it. Never throws: the settlement is already done. */
+  private async lastPaidByDeskDeposit(storeId: number, orderId: number): Promise<boolean> {
+    try {
+      return await lastPaidByDeskDeposit(this.prisma, storeId, orderId);
+    } catch (error) {
+      this.logger.warn(`Ticket of order ${orderId} not resolved: ${(error as Error).message}`);
+      return false;
+    }
   }
 
   /**

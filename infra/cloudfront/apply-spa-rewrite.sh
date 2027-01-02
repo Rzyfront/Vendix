@@ -257,6 +257,8 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 /guias/cierre-de-caja /marketing/guias/cierre-de-caja/index.html
 /guias/no-existe /marketing/guias/no-existe/index.html
 /guias/cierre-de-caja/ 301:https://vendix.online/guias/cierre-de-caja
+/herramientas/calculadora-de-margen /marketing/herramientas/calculadora-de-margen/index.html
+/herramientas/calculadora-de-margen/ 301:https://vendix.online/herramientas/calculadora-de-margen
 /guias/cierre-de-caja /guias/cierre-de-caja tienda-demo.vendix.online
 /legal/terminos /index.html tienda-demo.vendix.online
 /ruta-que-no-existe-seo-smoke /ruta-que-no-existe-seo-smoke tienda-demo.vendix.online
@@ -265,6 +267,8 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 /pedido/0b6f5c1e-2d3a-4e5f-8a9b-1c2d3e4f5a6b /noindex/index.html tienda-demo.vendix.online
 /catalog /index.html tienda-demo.vendix.online
 /ayuda /marketing/shell-noindex.html
+/sectores/talleres-mecanicos /marketing/shell-noindex.html
+/sectores/talleres-mecanicos /sectores/talleres-mecanicos tienda-demo.vendix.online
 CASES
   return $fail
 }

@@ -23,12 +23,16 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
     const prisma = {
       dispatch_notes: {
         findFirst: jest.fn().mockResolvedValue(current),
-        update: jest.fn().mockResolvedValue({ ...current, status: 'invoiced' }),
+        findFirstOrThrow: jest.fn().mockResolvedValue(current),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $transaction: jest.fn(async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(prisma)),
+      orders: { findFirst: jest.fn().mockResolvedValue({ remaining_balance: 50000 }) },
     };
     const eventEmitter = { emit: jest.fn() };
     const orderFlow = {
       assertStandaloneCodInvoiceCashSession: jest.fn().mockResolvedValue(true),
+      isStandaloneCodCollectable: jest.fn().mockResolvedValue(true),
     };
     const service = new DispatchNoteFlowService(
       prisma as never,
@@ -56,7 +60,7 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
       dispatchNoteId: 900,
       userId: 9,
     });
-    expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
+    expect(prisma.dispatch_notes.updateMany).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
@@ -71,7 +75,7 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
     await expect(service.invoice(900)).rejects.toMatchObject({
       errorCode: 'SPLIT_ACCOUNT_LOCKED',
     });
-    expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
+    expect(prisma.dispatch_notes.updateMany).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
@@ -87,6 +91,47 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
         cod_cash_collection: true,
       }),
     );
+  });
+
+  it('la respuesta dice si había saldo por cobrar: sin saldo no hay ticket', async () => {
+    const due = build();
+    expect(await due.service.invoice(900)).toMatchObject({ collects_balance: true });
+
+    const paid = build();
+    paid.prisma.orders.findFirst.mockResolvedValue({ remaining_balance: 0 });
+    expect(await paid.service.invoice(900)).toMatchObject({ collects_balance: false });
+
+    const credit = build();
+    credit.orderFlow.isStandaloneCodCollectable.mockResolvedValue(false);
+    expect(await credit.service.invoice(900)).toMatchObject({ collects_balance: false });
+
+    const sales_order = build({ sales_order_id: 55 });
+    expect(await sales_order.service.invoice(900)).toMatchObject({ collects_balance: false });
+  });
+
+  it('dos equipos a la vez: el que llega segundo no la cierra, no cobra ni pide ticket', async () => {
+    const { service, prisma, eventEmitter } = build();
+    prisma.dispatch_notes.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.invoice(900)).rejects.toMatchObject({ errorCode: 'DSP_VALIDATE_001' });
+    expect(prisma.dispatch_notes.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 900, store_id: 100, status: 'delivered' } }),
+    );
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('si falla la lectura, el cambio se devuelve con ella: no queda cerrada sin cobrar', async () => {
+    const { service, prisma, eventEmitter } = build();
+    let committed = false;
+    prisma.$transaction.mockImplementation(async (run) => {
+      const result = await run(prisma);
+      committed = true;
+      return result;
+    });
+    prisma.dispatch_notes.findFirstOrThrow.mockRejectedValue(new Error('sin base'));
+    await expect(service.invoice(900)).rejects.toThrow('sin base');
+    expect(prisma.dispatch_notes.updateMany).toHaveBeenCalledTimes(1);
+    expect(committed).toBe(false);
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
   it('route or non-collectable remisión: invoiced as before, flag false', async () => {

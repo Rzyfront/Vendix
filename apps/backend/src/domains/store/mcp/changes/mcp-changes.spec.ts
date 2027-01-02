@@ -2,11 +2,13 @@ import type { Server as HttpServer } from 'http';
 import type { AddressInfo } from 'net';
 import { createHash } from 'crypto';
 import { INestApplication, Logger } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
 import { ApiCatalogService } from '../../../../ai-engine/tools/bridge/api-catalog.service';
 import type { RegisteredTool } from '../../../../ai-engine/tools/interfaces/tool.interface';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -33,6 +35,7 @@ import { readChoice } from '../../vendix-whatsapp-assistant/assistant-commands';
 import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
 import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import { McpActivityService } from '../activity/mcp-activity.service';
+import { McpConfigService } from '../config/mcp-config.service';
 import { McpPrincipalService } from '../auth/mcp-principal.service';
 import { McpLimitsService } from '../limits/mcp-limits.service';
 import { McpController } from '../mcp.controller';
@@ -71,6 +74,10 @@ describe('cambios que propone una IA externa', () => {
   let audit: jest.Mock;
   let secret: string;
   let clients: Client[];
+  let pos: { tips: { enabled: boolean } };
+  let can_configure: boolean;
+  let vehicle: object;
+  let saved: jest.Mock;
 
   beforeEach(async () => {
     for (const level of ['log', 'warn', 'error', 'debug'] as const) {
@@ -96,6 +103,9 @@ describe('cambios que propone una IA externa', () => {
     silent_until = null;
     audit = jest.fn();
     clients = [];
+    pos = { tips: { enabled: false } };
+    can_configure = true;
+    saved = jest.fn();
 
     const confirmations = new VexiConfirmationService(redis as never);
     registry = new AIToolRegistry(confirmations as never);
@@ -169,6 +179,23 @@ describe('cambios que propone una IA externa', () => {
       write('refund_order'),
     ]);
 
+    // Las pantallas de Configuración: una lectura y un guardado de mentira.
+    const panel = {
+      permissions: () => ['store:settings:update'],
+      bodyType: () => undefined,
+      queryFields: () => [],
+      check: async () => {
+        if (!can_configure) throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+      },
+      read: async (route: string) => ({ data: route.includes('/vehicles') ? vehicle : { pos } }),
+      call: async (route: string, { body }: any) => {
+        saved({ route, user_id: RequestContextService.getContext()?.user_id });
+        pos = body.pos;
+        return {};
+      },
+    };
+    const config = new McpConfigService(panel as never, confirmations as never, { emit: jest.fn() } as never, {} as never);
+
     const module = await Test.createTestingModule({
       controllers: [McpController],
       providers: [
@@ -182,6 +209,7 @@ describe('cambios que propone una IA externa', () => {
         ApiKeyAuthService,
         McpOauthStore,
         { provide: AIToolRegistry, useValue: registry },
+        { provide: McpConfigService, useValue: config },
         { provide: VexiConfirmationService, useValue: confirmations },
         { provide: GlobalPrismaService, useValue: world.prisma },
         {
@@ -209,6 +237,8 @@ describe('cambios que propone una IA externa', () => {
     changes = module.get(McpChangesService);
     app = module.createNestApplication();
     app.setGlobalPrefix('api');
+    // Como en `main.ts`: el tope de siempre (100 KB) no deja pasar un correo.
+    (app as NestExpressApplication).useBodyParser('json', { limit: '5mb' });
     await app.listen(0, '127.0.0.1');
     url = `http://127.0.0.1:${((app.getHttpServer() as HttpServer).address() as AddressInfo).port}/api/mcp`;
     secret = world.key(STORE_A, { scopes: ['mcp:read', 'mcp:propose'] });
@@ -249,6 +279,32 @@ describe('cambios que propone una IA externa', () => {
   const approve = (id: number, extra: object = {}) => as(() => changes.approve(id), extra);
   const codeOf = (work: Promise<unknown>) => work.then(() => 'ok', (error) => error.errorCode);
 
+  it('un flujo se propone con sus listas vacías y con un resumen largo, pero no con uno sin fin', async () => {
+    let told = 9_000;
+    registry.registerMany([
+      {
+        ...registry.get('update_product_price')!,
+        name: 'workflows_update_draft',
+        parameters: {
+          type: 'object',
+          properties: { definition_id: { type: 'number' }, definition: { type: 'object' } },
+          required: ['definition'],
+        },
+        preview: async () => ({
+          status: 'ok',
+          target: 'Flujo de compras',
+          changes: [{ field: 'stages', label: 'Etapas', from: null, to: 'a'.repeat(told) }],
+        }),
+      },
+    ]);
+    const datos = { definition_id: 4, definition: { stages: [{ key: 'revision', fields: [] }], roles: [] } };
+    const ok = await propose(datos, 'workflows_update_draft');
+    expect(ok).toMatchObject({ isError: false });
+    expect(JSON.parse(ok.text).datos.cambio).toEqual(expect.any(Number));
+    told = 31_000;
+    expect(await propose(datos, 'workflows_update_draft')).toMatchObject({ isError: true });
+  });
+
   it('propone, la persona aprueba y queda aplicado como ella', async () => {
     const client = await connect();
     const { tools } = await client.listTools();
@@ -288,6 +344,103 @@ describe('cambios que propone una IA externa', () => {
 
     const status = JSON.parse((await ask(client, 'vendix_estado_cambio', { cambio: 1 })).text).datos;
     expect(status).toMatchObject({ estado: 'Aprobado y aplicado.', resultado: expect.stringContaining('13000') });
+  });
+
+  describe('configurar la tienda (QUI-1550)', () => {
+    const accion = 'change_settings_ventas';
+    const datos = { ajuste: 'propinas', operacion: 'editar', datos: { tips: { enabled: true } } };
+    beforeEach(() => {
+      world.owner.role_permissions.push({ permissions: { name: 'store:settings:update', status: 'active' } });
+    });
+    const consult = async (client: Client, args: object) =>
+      JSON.parse((await ask(client, 'vendix_consultar', { accion: 'read_settings_ventas', datos: args })).text).datos;
+
+    it('lee, propone con antes y después, la persona aprueba y se vuelve a leer', async () => {
+      const client = await connect();
+      const found = JSON.parse((await ask(client, 'vendix_buscar_acciones', { texto: 'configuración ventas propinas' })).text);
+      expect(JSON.stringify(found)).toContain(accion);
+      expect(JSON.stringify(await consult(client, { ajuste: 'propinas' }))).toContain('"enabled":false');
+
+      const { resumen, cambio } = JSON.parse((await propose(datos, accion, client)).text).datos;
+      expect(resumen).toMatch(/: no → sí$/m);
+      expect(saved).not.toHaveBeenCalled();
+      expect(await approve(cambio)).toMatchObject({ status: 'applied' });
+      expect(saved.mock.calls).toEqual([[{ route: 'PATCH store/settings', user_id: LAURA }]]);
+      expect(audit).toHaveBeenCalledWith(expect.objectContaining({
+        newValues: expect.objectContaining({ action: accion, setting: 'propinas', operation: 'editar', status: 'applied' }),
+      }));
+      expect(JSON.stringify(await consult(client, { ajuste: 'propinas' }))).toContain('"enabled":true');
+    });
+
+    it('un correo entero se propone, la persona lo ve completo y la IA recibe un resumen', async () => {
+      whatsapp_on = true;
+      const body_html = `<p>Hola</p>\n${'<td>Bienvenida a la tienda</td>\n'.repeat(1500)}<b>FIN</b>`;
+      const crear = (html: string) => ({
+        ajuste: 'plantillas_correo', operacion: 'crear', datos: { name: 'Bienvenida', subject: 'Hola', body_html: html },
+      });
+      const client = await connect();
+      const proposal = await propose(crear(body_html), 'change_settings_plantillas', client);
+      expect(proposal.isError).toBe(false);
+      const { cambio, resumen } = JSON.parse(proposal.text).datos;
+      expect(resumen).toContain('completo en Vendix');
+      expect(resumen.length).toBeLessThan(1000);
+      const { lines } = await as(() => changes.get(cambio));
+      expect(lines).toContain(`• Contenido: ${body_html}`);
+      expect(JSON.stringify(await as(() => changes.list())).length).toBeLessThan(3000);
+      expect(whatsapp).not.toHaveBeenCalled();
+      expect(await approve(cambio)).toMatchObject({ status: 'applied' });
+
+      const { text, isError } = await propose(crear('x'.repeat(200_001)), 'change_settings_plantillas', client);
+      expect(isError).toBe(true);
+      expect(text).toContain('200.000 caracteres');
+      expect(text).not.toContain('Divídelo');
+    });
+
+    it('sin permiso de datos personales, la IA no recibe la placa; la persona sí la ve', async () => {
+      vehicle = { id: 4, plate: 'ABC123', brand: 'Kia' };
+      const client = await connect();
+      const proposal = await propose(
+        { ajuste: 'vehiculos', operacion: 'editar', id: 4, datos: { brand: 'Chevrolet' } },
+        'change_settings_industria', client,
+      );
+      expect(proposal.isError).toBe(false);
+      const { cambio, resumen } = JSON.parse(proposal.text).datos;
+      expect(resumen).toContain('Cambiar el vehículo');
+      expect((await as(() => changes.get(cambio))).title).toContain('ABC123');
+      expect(await approve(cambio)).toMatchObject({ status: 'applied', result: expect.stringContaining('ABC123') });
+      const status = await ask(client, 'vendix_estado_cambio', { cambio });
+      expect(status.text).toContain('listo');
+      expect(proposal.text + status.text).not.toContain('ABC123');
+    });
+
+    it('sin el permiso de la pantalla no se propone, y lo dice', async () => {
+      can_configure = false;
+      const { text, isError } = await propose(datos, accion);
+      expect(isError).toBe(true);
+      expect(text).toContain('no tiene permiso');
+      expect(world.rows.mcp_change_requests).toHaveLength(0);
+    });
+
+    it('si pierde el permiso antes de aprobar, no se aplica', async () => {
+      const id = await proposed(datos, accion);
+      can_configure = false;
+      expect((await approve(id)).status).toBe('changed');
+      expect(saved).not.toHaveBeenCalled();
+    });
+
+    it('si alguien lo cambió mientras tanto, no se aplica', async () => {
+      const id = await proposed({ ...datos, datos: { tips: { enabled: true } } }, accion);
+      pos = { tips: { enabled: true } };
+      expect((await approve(id)).status).toBe('changed');
+      expect(saved).not.toHaveBeenCalled();
+    });
+
+    it('una conexión de solo consultar lee y no propone', async () => {
+      const client = await connect(world.key(STORE_A));
+      expect(JSON.stringify(await consult(client, { ajuste: 'propinas' }))).toContain('"enabled":false');
+      expect((await propose(datos, accion, client)).isError).toBe(true);
+      expect(world.rows.mcp_change_requests).toHaveLength(0);
+    });
   });
 
   describe('la IA nunca aprueba lo suyo', () => {

@@ -315,6 +315,7 @@ describe('InvoiceFlowService support documents', () => {
       configuration_type: 'support_document',
     });
     expect(fiscalLedger.ensureInvoiceTransmission).toHaveBeenCalledWith({
+      allow_corrected_unsent: true,
       invoice: expect.objectContaining({
         id: 100,
         invoice_type: 'support_document',

@@ -300,6 +300,66 @@ describe('ConversationListComponent AI agent', () => {
     });
   });
 
+  describe('QUI-1545 · «Atendiendo» and «Orden creada»', () => {
+    const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+    const orders = () => host.querySelectorAll<HTMLButtonElement>('[data-testid="row-order-created"]');
+
+    it('«Atendiendo» adds the full name next to the assignee, only when someone answered', async () => {
+      const rafael = { id: 5, first_name: 'Rafael', last_name: 'Martínez' };
+      await render([row({ id: 1, attending_user: rafael }), row({ id: 2, attending_user: null })]);
+      const labels = host.querySelectorAll('[data-testid="row-attending"]');
+      expect(labels.length).toBe(1);
+      expect(labels[0].textContent?.trim()).toBe('Atendiendo: Rafael Martínez');
+      expect(host.textContent?.match(/Sin asignar/g)?.length).toBe(2);
+    });
+
+    it('the order icon is named for screen readers and does not open the chat', async () => {
+      await render([
+        row({ id: 1, order_mark_expires_at: inHours(5), unread_count: 2 }),
+        row({ id: 2, order_mark_expires_at: null, window_expires_at: inHours(5) }),
+      ]);
+      const opened: number[] = [];
+      fixture.componentInstance.selected.subscribe((id) => opened.push(id));
+      expect(orders().length).toBe(1);
+      expect(orders()[0].getAttribute('aria-label')).toContain('Orden creada');
+      expect(orders()[0].closest('app-tooltip')?.getAttribute('content')).toBe('Orden creada');
+      orders()[0].click();
+      expect(opened).toEqual([]);
+    });
+
+    it('the order icon leaves on its own when its time ends, with the 24 h window still open', async () => {
+      jasmine.clock().install();
+      try {
+        jasmine.clock().mockDate(new Date('2026-12-31T15:00:00.000Z'));
+        TestBed.configureTestingModule({
+          imports: [ConversationListComponent],
+          providers: [provideZonelessChangeDetection()],
+        });
+        TestBed.overrideComponent(ConversationListComponent, {
+          set: { imports: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+        });
+        fixture = TestBed.createComponent(ConversationListComponent);
+        fixture.componentRef.setInput('conversations', [
+          row({ id: 1, order_mark_expires_at: inHours(2), window_expires_at: inHours(18) }),
+        ]);
+        host = fixture.nativeElement as HTMLElement;
+        fixture.detectChanges();
+        expect(orders().length).toBe(1);
+        // The clock wakes up every hour at most.
+        for (const minutes of [60, 59]) {
+          jasmine.clock().tick(minutes * 60_000);
+          fixture.detectChanges();
+          expect(orders().length).toBe(1);
+        }
+        jasmine.clock().tick(60_000);
+        fixture.detectChanges();
+        expect(orders().length).toBe(0);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+  });
+
   it('a row with pending_actions shows the pulsing «Pide permiso (n)» badge', async () => {
     await render([row({ id: 1, pending_actions: 2 }), row({ id: 2, pending_actions: 0 })]);
     const badges = host.querySelectorAll('[data-testid="pending-badge"]');

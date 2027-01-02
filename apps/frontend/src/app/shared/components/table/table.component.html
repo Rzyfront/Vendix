@@ -47,7 +47,7 @@
           }
 
           <!-- Actions header -->
-          @if (actions() || actionsTemplate) {
+          @if (actions()) {
             <th class="actions-header">
               <span>Acciones</span>
             </th>
@@ -63,7 +63,7 @@
           <td
             [attr.colspan]="
               columns().length +
-              (actions() || actionsTemplate ? 1 : 0) +
+              (actions() ? 1 : 0) +
               (selectable() ? 1 : 0)
             "
             class="empty-cell"
@@ -83,13 +83,13 @@
       @defer (on viewport) {
         <tbody>
           @for (item of data(); track $index; let i = $index) {
-            <tr [class]="getRowClasses(i)" (click)="onRowClick(item)"
-              [attr.tabindex]="rowFocusable() ? 0 : null" (keydown.enter)="onRowEnter(item, $event)"
-              [class.clickable-row]="true"
+            <tr [class]="getRowClasses(i)" (appRowClick)="onRowClick(item)"
+              [appRowClickable]="isRowClickable(item)"
+              [class.clickable-row]="isRowClickable(item)"
               [ngClass]="rowClass() ? rowClass()!(item, i) : ''">
               <!-- Selection cell (only when selectable) -->
               @if (selectable()) {
-                <!-- stopPropagation here is what keeps the row's (click)="onRowClick(item)"
+                <!-- stopPropagation here is what keeps the row's (appRowClick)="onRowClick(item)"
                      from firing when the user only wants to tick the checkbox. -->
                 <td class="select-cell" (click)="$event.stopPropagation()">
                   <input
@@ -179,85 +179,31 @@
               }
 
               <!-- Actions cell -->
-              @if (actions() || actionsTemplate) {
+              @if (actions()) {
                 <td class="actions-cell">
-                  <!-- Custom actions template -->
-                  @if (actionsTemplate) {
-                    <ng-container [ngTemplateOutlet]="actionsTemplate"
-                      [ngTemplateOutletContext]="{ $implicit: item }"></ng-container>
+                  @if (actionsDisplay() === 'dropdown') {
+                    <app-row-actions-menu
+                      [actions]="actions()"
+                      [item]="item"
+                      [label]="getRowLabel(item)"
+                    />
                   } @else {
-                    @if (actionsDisplay() === 'dropdown') {
-                      <div class="table-actions">
-                        @if (getVisibleActions(item).length > 0) {
-                          <app-dropdown
-                            class="table-action-dropdown"
-                            #rowActionsDropdown
-                          >
-                            <span dropdown-trigger class="table-action-dropdown-trigger">
-                              <app-icon name="more-horizontal" [size]="16"></app-icon>
-                              <span class="sr-only">Acciones</span>
-                            </span>
-
-                            @for (action of getVisibleActions(item); track $index) {
-                              <button
-                                dropdown-item
-                                type="button"
-                                [class]="getActionMenuItemClasses(action, item)"
-                                [attr.aria-label]="
-                                  getActionAccessibleName(action, item)
-                                "
-                                [disabled]="isActionDisabled(action, item)"
-                                (click)="
-                                  executeAction(action, item);
-                                  rowActionsDropdown.close();
-                                  $event.stopPropagation()
-                                "
-                              >
-                                @if (getActionIcon(action, item)) {
-                                  <app-icon
-                                    [name]="getActionIcon(action, item)"
-                                    [size]="14"
-                                  ></app-icon>
-                                }
-                                <span>{{ getActionLabel(action, item) }}</span>
-                              </button>
-                            }
-                          </app-dropdown>
-                        } @else {
-                          <span class="table-action-empty">-</span>
-                        }
-                      </div>
-                    } @else {
-                      <!-- Default actions -->
-                      <div class="table-actions">
-                        @for (action of actions()!; track $index) {
-                          @if (isActionVisible(action, item)) {
-                            @if (action.tooltipComponent) {
-                              <app-tooltip
-                                [content]="getActionTooltip(action, item)"
-                                [color]="getActionTooltipColor(action, item)"
-                                position="top"
-                                size="sm">
-                                <button [class]="getActionClasses(action, item)"
-                                  [disabled]="isActionDisabled(action, item)" (click)="
-                                    executeAction(action, item); $event.stopPropagation()
-                                  " [attr.aria-label]="
-                                    getActionAccessibleName(action, item)
-                                  ">
-                                  @if (getActionIcon(action, item)) {
-                                    <app-icon [name]="getActionIcon(action, item)" [size]="12"></app-icon>
-                                  }
-                                  @if (!getActionIcon(action, item) || size() === 'lg' || action.showLabel) {
-                                    <span>{{ getActionLabel(action, item) }}</span>
-                                  }
-                                </button>
-                              </app-tooltip>
-                            } @else {
+                    <!-- Default actions -->
+                    <div class="table-actions">
+                      @for (action of actions()!; track $index) {
+                        @if (isActionVisible(action, item)) {
+                          @if (action.tooltipComponent) {
+                            <app-tooltip
+                              [content]="getActionTooltip(action, item)"
+                              [color]="getActionTooltipColor(action, item)"
+                              position="top"
+                              size="sm">
                               <button [class]="getActionClasses(action, item)"
                                 [disabled]="isActionDisabled(action, item)" (click)="
                                   executeAction(action, item); $event.stopPropagation()
-                                " [attr.title]="getActionTooltip(action, item)"
-                                [attr.aria-label]="getActionAccessibleName(action, item)">
+                                " [attr.aria-label]="
+                                  getActionAccessibleName(action, item)
+                                ">
                                 @if (getActionIcon(action, item)) {
                                   <app-icon [name]="getActionIcon(action, item)" [size]="12"></app-icon>
                                 }
@@ -265,11 +211,24 @@
                                   <span>{{ getActionLabel(action, item) }}</span>
                                 }
                               </button>
-                            }
+                            </app-tooltip>
+                          } @else {
+                            <button [class]="getActionClasses(action, item)"
+                              [disabled]="isActionDisabled(action, item)" (click)="
+                                executeAction(action, item); $event.stopPropagation()
+                              " [attr.title]="getActionTooltip(action, item)"
+                              [attr.aria-label]="getActionAccessibleName(action, item)">
+                              @if (getActionIcon(action, item)) {
+                                <app-icon [name]="getActionIcon(action, item)" [size]="12"></app-icon>
+                              }
+                              @if (!getActionIcon(action, item) || size() === 'lg' || action.showLabel) {
+                                <span>{{ getActionLabel(action, item) }}</span>
+                              }
+                            </button>
                           }
                         }
-                      </div>
-                    }
+                      }
+                    </div>
                   }
                 </td>
               }
@@ -290,7 +249,7 @@
                   <div class="h-4 bg-gray-200 rounded w-3/4"></div>
                 </td>
               }
-              @if (actions() || actionsTemplate) {
+              @if (actions()) {
                 <td class="actions-cell">
                   <div class="h-4 bg-gray-200 rounded w-12"></div>
                 </td>

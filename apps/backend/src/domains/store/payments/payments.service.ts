@@ -996,19 +996,23 @@ export class PaymentsService {
     const payment = await this.prisma.payments.findFirst({
       where: { transaction_id: paymentId },
       select: {
+        id: true,
         state: true,
         amount: true,
         order_id: true,
         orders: { select: { order_number: true, store_id: true } },
+        store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
       },
     });
     if (!payment) return null;
     await this.validateUserAccess(user, payment.orders.store_id);
     return {
+      id: payment.id,
       state: payment.state,
       amount: Number(payment.amount),
       order_id: payment.order_id,
       order_number: payment.orders.order_number,
+      method_type: payment.store_payment_method?.system_payment_method?.type ?? null,
     };
   }
 
@@ -1279,6 +1283,7 @@ export class PaymentsService {
     paymentId: number,
     user: any,
   ): Promise<{
+    order_id: number;
     state: string;
     transactionId: string | null;
     alreadyConfirmed: boolean;
@@ -1297,6 +1302,7 @@ export class PaymentsService {
     paymentId: number,
     user: any,
   ): Promise<{
+    order_id: number;
     state: string;
     transactionId: string | null;
     alreadyConfirmed: boolean;
@@ -1335,6 +1341,7 @@ export class PaymentsService {
     ];
     if (terminal.includes(payment.state)) {
       return {
+        order_id: payment.order_id,
         state: payment.state,
         transactionId: payment.transaction_id,
         alreadyConfirmed: true,
@@ -1394,6 +1401,7 @@ export class PaymentsService {
       const reference = payment.gateway_reference || payment.transaction_id;
       if (!reference) {
         return {
+          order_id: payment.order_id,
           state: payment.state,
           transactionId: payment.transaction_id,
           alreadyConfirmed: false,
@@ -1425,6 +1433,7 @@ export class PaymentsService {
         `confirmPosWompiPayment: no Wompi transaction found for paymentId=${paymentId} ref=${payment.gateway_reference}`,
       );
       return {
+        order_id: payment.order_id,
         state: payment.state,
         transactionId: payment.transaction_id,
         alreadyConfirmed: false,
@@ -1447,6 +1456,7 @@ export class PaymentsService {
     });
 
     return {
+      order_id: payment.order_id,
       state: updated?.state ?? mappedState ?? payment.state,
       transactionId: updated?.transaction_id ?? payment.transaction_id,
       alreadyConfirmed: false,

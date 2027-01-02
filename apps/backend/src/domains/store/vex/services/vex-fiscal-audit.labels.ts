@@ -71,6 +71,7 @@ export const FISCAL_TOOL_LABELS: Readonly<Record<string, string>> = {
   send_invoice_dian: 'Enviar factura a la DIAN',
   accept_invoice: 'Aceptar o rechazar factura ante la DIAN',
   create_invoice_from_order: 'Emitir factura de una orden',
+  create_support_document: 'Crear documento soporte',
   promote_dian_to_production: 'Pasar facturación a producción',
   upload_dian_certificate: 'Cargar certificado de firma',
   generate_exogenous_report: 'Generar reporte de exógena',

@@ -186,6 +186,7 @@ export class NoveltiesListComponent {
       // R4: the organization's novelties are read-only in the store.
       show: (item: PayrollNovelty) =>
         item.status === 'pending' && !isOrganizationOwned(item),
+      opensDetail: true,
       action: (item: PayrollNovelty) => this.edit.emit(item),
     },
     {

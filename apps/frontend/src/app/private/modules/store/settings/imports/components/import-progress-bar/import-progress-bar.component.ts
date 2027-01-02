@@ -20,10 +20,11 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
       [attr.aria-label]="label() || null"
       class="w-full overflow-hidden rounded-full bg-primary/10"
       [class.h-1]="compact()"
-      [class.h-2]="!compact()"
+      [class.h-2]="!compact() && !large()"
+      [class.h-3]="large()"
     >
       <div
-        class="h-full w-full origin-left rounded-full bg-primary motion-safe:transition-transform"
+        class="h-full w-full origin-left rounded-full bg-primary motion-safe:transition-transform motion-safe:duration-500"
         [style.transform]="'scaleX(' + value() / 100 + ')'"
       ></div>
     </div>
@@ -37,6 +38,9 @@ export class ImportProgressBarComponent {
   readonly label = input<string>('');
   /** Thin version of the file list. */
   readonly compact = input<boolean>(false);
+
+  /** Thick version, when following it is all the screen is for. */
+  readonly large = input<boolean>(false);
 
   readonly value = computed(() => {
     const raw = this.percent();

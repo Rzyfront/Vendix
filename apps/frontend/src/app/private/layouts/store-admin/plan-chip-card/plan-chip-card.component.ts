@@ -28,6 +28,9 @@ import { CurrencyPipe } from '../../../../shared/pipes/currency/currency.pipe';
         }
       </p>
     }
+    @if (gift(); as text) {
+      <p class="mt-0.5 font-medium text-primary-on-tint" data-testid="plan-chip-gift">{{ text }}</p>
+    }
     <app-ai-usage-summary class="mt-2.5 border-t border-border pt-2.5" [link]="false" />
     <div class="mt-3 flex justify-between gap-3 font-semibold text-primary-on-tint">
       <a [routerLink]="usageRoute" class="hover:underline">Ver uso de IA</a>
@@ -41,6 +44,12 @@ export class PlanChipCardComponent {
   readonly planName = input.required<string>();
   readonly cyclePercent = input<number | null>(null);
   protected readonly usageRoute = AI_USAGE_ROUTE;
+
+  /** Better plan Vendix gave the store, while it is using it. */
+  protected readonly gift = computed<string | null>(() => {
+    const { reward_plan: plan, reward_plan_until: until } = this.subscription.current() ?? {};
+    return plan && until ? `Regalo: plan ${plan.name} hasta el ${shortDate(new Date(until))}` : null;
+  });
 
   /** Only promises a charge that will really happen on that date. */
   protected readonly billing = computed<{ text: string; price: number | null } | null>(() => {

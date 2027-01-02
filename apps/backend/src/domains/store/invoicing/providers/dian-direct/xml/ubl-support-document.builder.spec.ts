@@ -491,4 +491,58 @@ describe('UblSupportDocumentBuilder', () => {
       );
     });
   });
+
+  /** Persona natural residente, con datos inventados. */
+  it('QUI-1549: cumple DSAZ13, DSAD03 y DSAJ08a para una persona natural', () => {
+    const xml = UblSupportDocumentBuilder.buildDocument({
+      support_document_data: {
+        ...baseDocument,
+        support_seller: { resident: true },
+      },
+      buyer,
+      seller: {
+        ...seller,
+        document_type: '31',
+        document_number: '1000000001',
+        verification_digit: '9',
+        address_line: 'Calle 1 # 2 - 3',
+        city_code: '76001',
+        city_name: 'Cali',
+        department_code: '76',
+        department_name: 'Valle del Cauca',
+        postal_code: '760001',
+      },
+      software_security,
+      cuds: 'cuds',
+      environment: 'test',
+    });
+
+    expect(xml).toContain(
+      '<cbc:ProfileID>DIAN 2.1: documento soporte en adquisiciones efectuadas a no obligados a facturar.</cbc:ProfileID>',
+    );
+    expect(xml).toContain(
+      '<cbc:ID schemeID="999" schemeName="Estándar de adopción del contribuyente">1</cbc:ID>',
+    );
+    const party = xml.slice(
+      xml.indexOf('<cac:AccountingSupplierParty>'),
+      xml.indexOf('</cac:AccountingSupplierParty>'),
+    );
+    const address = party.slice(
+      party.indexOf('<cac:PhysicalLocation>'),
+      party.indexOf('</cac:PhysicalLocation>'),
+    );
+    for (const element of [
+      '<cbc:ID>76001</cbc:ID>',
+      '<cbc:CityName>',
+      '<cbc:PostalZone>760001</cbc:PostalZone>',
+      '<cbc:CountrySubentity>',
+      '<cbc:CountrySubentityCode>76</cbc:CountrySubentityCode>',
+      '<cbc:Line>Calle 1 # 2 - 3</cbc:Line>',
+      '<cbc:IdentificationCode>CO</cbc:IdentificationCode>',
+    ]) {
+      expect(address).toContain(element);
+    }
+    expect(party).toContain('<cbc:AdditionalAccountID>2</cbc:AdditionalAccountID>');
+    expect(party).toContain('schemeID="9" schemeName="31">1000000001<');
+  });
 });

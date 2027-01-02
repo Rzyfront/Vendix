@@ -19,6 +19,7 @@ import {
   ToastService,
   DialogService,
 } from '../../../../../../shared/components';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 
 import { DispatchNoteWizardService } from '../../services/dispatch-note-wizard.service';
@@ -216,12 +217,19 @@ import {
 })
 export class DispatchNoteWizardComponent {
   private destroyRef = inject(DestroyRef);
+  private destroyed = false;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => (this.destroyed = true));
+  }
+
   readonly wizardService = inject(DispatchNoteWizardService);
   private readonly dispatchNotesService = inject(DispatchNotesService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly router = inject(Router);
   private readonly printService = inject(DispatchNotePrintService);
+  private readonly ticketPrint = inject(DispatchTicketPrintService);
   private readonly bulkUploadLog = inject(BulkUploadLogService);
 
   // Inputs
@@ -396,12 +404,13 @@ export class DispatchNoteWizardComponent {
   }
 
   private _confirmNote(note: DispatchNote, body: ConfirmDispatchNoteDto): void {
+    // Sin `takeUntilDestroyed`: salir de la pantalla no debe dejarla sin tiquete.
     this.dispatchNotesService
       .confirm(note.id, body)
-      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (confirmed) => {
-          this._finishCreated(confirmed);
+          void this.ticketPrint.printOnConfirm(confirmed);
+          if (!this.destroyed) this._finishCreated(confirmed);
           this.toast.success('Remisión confirmada y asignada a la ruta');
         },
         error: (err) => this._onConfirmError(err),

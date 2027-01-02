@@ -69,6 +69,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // FV8 · TV8: importación general fiscal (asientos y saldos iniciales).
   'ai-engine/tools/domains/fiscal-import-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/invoicing.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/support-document.tool.ts': 'fiscal',
   'ai-engine/tools/domains/payroll.tools.ts': 'fiscal',
   // FV3 · TV3: Vex en nómina.
   'ai-engine/tools/domains/payroll-vex.tools.ts': 'fiscal',
@@ -213,6 +214,7 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   send_invoice_dian: 'strict',
   accept_invoice: 'strict',
   create_invoice_from_order: 'strict',
+  create_support_document: 'strict',
   promote_dian_to_production: 'strict',
   upload_dian_certificate: 'strict',
   // Retenciones y exógena

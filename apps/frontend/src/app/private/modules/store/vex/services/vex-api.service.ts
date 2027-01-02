@@ -1,7 +1,9 @@
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
+import { printChargeTicket, recoverChargeTicket } from '../../../../../core/utils/charge-ticket.util';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import { HttpClient } from '@angular/common/http';
-import { Observable, catchError, map, of } from 'rxjs';
+import { Observable, catchError, map, of, tap } from 'rxjs';
 import {
   replayEventSource,
   replayStreamUrl,
@@ -396,6 +398,7 @@ export interface VexConversationsPage {
 @Injectable({ providedIn: 'root' })
 export class VexApiService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly streamTicket = inject(StreamTicketService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly replayStreams = new Set<string>();
@@ -443,9 +446,26 @@ export class VexApiService {
 
   /** La misma validación de Pagos, con su permiso. */
   applyPaymentCheck(checkId: number, paymentRef: string): Observable<VexPaymentCheck> {
+    const since = Date.now();
     return this.http
       .post<{ data: VexPaymentCheck }>(`${this.paymentChecksBase}/${checkId}/apply`, { payment_ref: paymentRef })
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data),
+          error: (error: unknown) =>
+            void recoverChargeTicket(this.injector, error, () =>
+              this.getPaymentCheck(checkId).pipe(
+                map((check) => ({
+                  state: check.outcome === 'answered' && check.applied_to?.payment_ref === paymentRef ? ('done' as const) : ('idle' as const),
+                  output: check,
+                })),
+              ),
+              since,
+            ),
+        }),
+        finishInBackground(),
+      );
   }
 
   /** F5: current state of a write batch (the card polls this while executing). */
@@ -462,12 +482,34 @@ export class VexApiService {
     batchId: string,
     stepIds: string[],
   ): Observable<VexWriteBatchResult> {
+    const since = Date.now();
     return this.http
       .post<{ data: VexWriteBatchResult }>(
         `${this.vexBase}/batches/${encodeURIComponent(batchId)}/approve`,
         { step_ids: stepIds },
       )
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data),
+          error: (error: unknown) =>
+            void recoverChargeTicket(this.injector, error, () =>
+              this.getBatch(batchId).pipe(
+                map(({ status, steps }) => ({
+                  state:
+                    status === 'executing'
+                      ? ('running' as const)
+                      : status === 'proposed'
+                        ? ('idle' as const)
+                        : ('done' as const),
+                  output: { tickets_cobro: steps.flatMap((step) => step.tickets_cobro ?? []) },
+                })),
+              ),
+              since,
+            ),
+        }),
+        finishInBackground(),
+      );
   }
 
   rejectBatch(batchId: string): Observable<VexWriteBatchResult> {
@@ -860,7 +902,14 @@ export class VexApiService {
             : {}),
         },
       )
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data?.output),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
+        finishInBackground(),
+      );
   }
 
   /**
@@ -897,7 +946,14 @@ export class VexApiService {
         confirmation_token: confirmationToken,
         conversation_id: conversationId,
       })
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data?.output),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
+        finishInBackground(),
+      );
   }
 
   /** Short-lived signed URL (plus mime/name) of a chat attachment handle. */

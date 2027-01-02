@@ -201,6 +201,7 @@ export class PartnerMarginsComponent implements OnInit {
       label: 'Editar',
       icon: 'edit',
       variant: 'primary',
+      opensDetail: true,
       action: (item: PartnerPlanOverride) => this.openEditModal(item),
     },
     {

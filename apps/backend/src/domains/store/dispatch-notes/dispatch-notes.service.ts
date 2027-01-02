@@ -31,6 +31,7 @@ import {
   CreatePurchaseReceiptDispatchDto,
   UpdateDispatchNoteAddressDto,
   UpdateDispatchNoteCourierDto,
+  DeliverFromOrderDto,
 } from './dto';
 import { isShippingDispatchNote } from './utils/dispatch-shipping.util';
 import {
@@ -78,10 +79,23 @@ import {
 } from './utils/order-line-value.util';
 import {
   EVERY_LINE_CANCELLED_MESSAGE,
+  LEFT_TO_DISPATCH_LINE_SELECT,
+  LEFT_TO_DISPATCH_NOTE_SELECT,
   dispatchedUnitsByLine,
+  keptUnits,
+  FREE_ITEMS_ONLY_MESSAGE,
+  hasOnlyFreeItems,
   isEveryLineCancelled,
   pendingOrderLines,
+  unitsWithoutNote,
 } from './utils/pending-order-lines.util';
+import {
+  partiallyDispatchedLines,
+  returnedUnitsByLine,
+  withReturnedUnits,
+  type PartlyOut,
+} from '../inventory/shared/helpers/partially-dispatched-lines.helper';
+import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
@@ -93,8 +107,8 @@ import {
 } from '../dispatch-routes/utils/route-stop-calc';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
-  kitchenHandoffBlocker,
-  describeKitchenHandoffBlocker,
+  kitchenDispatchBlocker,
+  kitchenDispatchError,
 } from '../orders/order-flow/order-action-policy.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import {
@@ -102,6 +116,18 @@ import {
   roundMoney2,
   scaledNoteLineBase,
 } from '../taxes/utils/final-price.util';
+import {
+  loadDeliverDishesPolicy,
+  type DeliverDishesPolicy,
+} from '../settings/utils/dispatch-kitchen-policy.util';
+import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
+import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import {
+  cleanCourierName,
+  DispatchCouriersService,
+} from '../dispatch-couriers/dispatch-couriers.service';
+import type { DispatchNoteDeliveredEvent } from './types/dispatch-note-delivered-event.type';
+import { deliverDishesInTx } from './utils/deliver-dishes.util';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { resolvePosStockScope } from '../inventory/shared/helpers/pos-stock-scope.helper';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
@@ -214,6 +240,43 @@ const DISPATCH_NOTE_INCLUDE = {
   },
 };
 
+export interface CreateFromOrderOptions {
+  /**
+   * Entrega también los platos que permita el ajuste de la tienda, solo si la
+   * remisión nace confirmada: un borrador los entrega al confirmarse. Lo piden
+   * «Despachar», el lote y el asistente; al tomar un pedido se espera a la cocina.
+   */
+  deliver_dishes?: boolean;
+  /** La remisión nace entregada, en la misma transacción. */
+  deliver?: { courier_name?: string };
+  /** Queda esperando repartidor: la orden pasa a enviada cuando él salga. */
+  awaiting_carrier?: boolean;
+  /**
+   * Corre en la misma transacción, con la orden bloqueada y antes de crear la
+   * remisión. Recibe las unidades que ella lleva y entrega sus platos en lugar de
+   * este método; devuelve los tickets de cocina tocados.
+   */
+  with_order_locked?: (
+    tx: Prisma.TransactionClient,
+    units: ReadonlyMap<number, number>,
+  ) => Promise<number[]>;
+  /** Última remisión que vio quien llama; otra más nueva es un despacho a la vez. */
+  last_note_id?: number;
+}
+
+type AttachedRouteRow = CarrierRouteNoticeRow & { status: dispatch_route_status_enum };
+
+/** Rechazos que también recibe quien repite un despacho ya hecho. */
+const ALREADY_DISPATCHED_CODES: ReadonlySet<string> = new Set([
+  ErrorCodes.DSP_ORDER_STATE_001.code,
+  ErrorCodes.DSP_ORDER_CONCURRENT_001.code,
+  ErrorCodes.DSP_VALIDATE_005.code,
+  // El primer clic ya descontó: el segundo puede no encontrar existencias.
+  ErrorCodes.DISPATCH_NOTE_INSUFFICIENT_STOCK.code,
+]);
+
+const REPLAY_AFTER_MS = 30_000;
+
 @Injectable()
 export class DispatchNotesService {
   private readonly logger = new Logger(DispatchNotesService.name);
@@ -247,6 +310,11 @@ export class DispatchNotesService {
     // the upload, shared page reader). Optional and last so the positional
     // constructor used across specs keeps working.
     private readonly receiptReader?: ReceiptScanReaderService,
+    // Despacho rápido. Opcionales y al final por la misma razón.
+    private readonly kitchenFire?: KitchenFireService,
+    private readonly orderHistory?: OrderHistoryService,
+    private readonly couriers?: DispatchCouriersService,
+    private readonly noteFlow?: DispatchNoteFlowService,
   ) {}
 
   // ───────────────────────────────────────────────────────────────────────
@@ -2210,6 +2278,7 @@ export class DispatchNotesService {
         order_items: {
           select: {
             id: true,
+            product_id: true,
             product_name: true,
             quantity: true,
             cancelled_at: true,
@@ -2232,7 +2301,11 @@ export class DispatchNotesService {
    * that must run AFTER the data is durable (the `dispatch_note.confirmed`
    * event that reserves stock) are emitted post-commit.
    */
-  async createFromOrder(order_id: number, dto: CreateFromOrderDto) {
+  async createFromOrder(
+    order_id: number,
+    dto: CreateFromOrderDto,
+    options: CreateFromOrderOptions = {},
+  ) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
     if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
@@ -2240,7 +2313,9 @@ export class DispatchNotesService {
 
     // Resolve and validate the target status up front so we fail fast with the
     // correct code before touching the DB.
-    const target_status: 'draft' | 'confirmed' = dto.target_status ?? 'draft';
+    const target_status: 'draft' | 'confirmed' = options.deliver
+      ? 'confirmed'
+      : (dto.target_status ?? 'draft');
     if (target_status !== 'draft' && target_status !== 'confirmed') {
       throw new VendixHttpException(ErrorCodes.DSP_ORDER_TARGET_STATUS_001);
     }
@@ -2331,15 +2406,21 @@ export class DispatchNotesService {
     // those orders. A line with a real (fired) ticket keeps blocking
     // regardless of the flag; a `cancelled` ticket blocks with its own
     // explanatory message instead of the generic one.
-    const kitchenBlocker = kitchenHandoffBlocker(kitchenCandidates, {
-      isRestaurant: storeIsRestaurant((order as any).stores?.industries),
+    //
+    // Despacho rápido: el camino «Despachar» (`deliver_dishes`) entrega él mismo
+    // los platos que permita el ajuste de la tienda. Aquí se avisa temprano; la
+    // transacción lo vuelve a comprobar con las filas bloqueadas.
+    const isRestaurant = storeIsRestaurant((order as any).stores?.industries);
+    const dishes_policy: DeliverDishesPolicy =
+      options.deliver_dishes &&
+      kitchenCandidates.some((item) => item.kitchen_ticket_items?.length > 0)
+        ? await loadDeliverDishesPolicy(this.prisma, store_id)
+        : 'off';
+    const kitchenBlocker = kitchenDispatchBlocker(kitchenCandidates, {
+      isRestaurant,
+      deliverDishes: dishes_policy,
     });
-    if (kitchenBlocker) {
-      throw new VendixHttpException(
-        ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS,
-        describeKitchenHandoffBlocker(kitchenBlocker),
-      );
-    }
+    if (kitchenBlocker) throw kitchenDispatchError(kitchenBlocker, dishes_policy);
 
     // A dispatch note (remisión) only makes sense for orders that are being
     // fulfilled. `processing` is the canonical state (stock reserved, goods
@@ -2408,7 +2489,7 @@ export class DispatchNotesService {
     //  - EXPLICIT: `dto.items` provided → dispatch exactly those lines (unchanged).
     //  - QUICK-ACCEPT: `dto.items` omitted/empty → dispatch ALL pending units
     //    of the lines that are not cancelled (`pendingOrderLines`).
-    //    Per order line the pending = order_item.quantity − Σ dispatched_quantity
+    //    Per order line the pending = units not refunded − Σ dispatched_quantity
     //    over the NON-VOIDED remisiones matched by `sales_order_item_id` (same
     //    accounting as getByOrder() and recomputeOrderFulfillment). Lines with
     //    pending ≤ 0 are skipped. If nothing is pending (order fully dispatched)
@@ -2424,6 +2505,9 @@ export class DispatchNotesService {
       const existingNotes = await this.prisma.dispatch_notes.findMany({
         where: { order_id, status: { not: 'voided' } },
         select: {
+          id: true,
+          status: true,
+          direction: true,
           dispatch_note_items: {
             select: {
               sales_order_item_id: true,
@@ -2434,7 +2518,9 @@ export class DispatchNotesService {
       });
       effective_items = pendingOrderLines(
         order.order_items,
-        dispatchedUnitsByLine(existingNotes),
+        dispatchedUnitsByLine(
+          await withReturnedUnits(this.prisma, order_id, existingNotes),
+        ),
       ).map(
         (line) =>
           ({
@@ -2448,7 +2534,9 @@ export class DispatchNotesService {
           ErrorCodes.DSP_ORDER_STATE_001,
           isEveryLineCancelled(order.order_items)
             ? `La orden #${order_id} no se puede remitir. ${EVERY_LINE_CANCELLED_MESSAGE}.`
-            : `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
+            : hasOnlyFreeItems(order.order_items)
+              ? `La orden #${order_id} no se puede remitir. ${FREE_ITEMS_ONLY_MESSAGE}.`
+              : `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
         );
       }
     }
@@ -2491,6 +2579,12 @@ export class DispatchNotesService {
 
       if (!order_item) {
         throw new VendixHttpException(ErrorCodes.DSP_ORDER_ITEM_001);
+      }
+      if (order_item.product_id === null) {
+        throw new VendixHttpException(
+          ErrorCodes.DSP_ORDER_ITEM_001,
+          `«${order_item.product_name}» es un ítem libre y no va en una remisión. Quítalo y vuelve a despachar.`,
+        );
       }
 
       // Bodega POR LÍNEA (QUI-557): la reserva de ESTE producto manda sobre la
@@ -2572,11 +2666,30 @@ export class DispatchNotesService {
     // blocks the remisión after a legitimate handoff (especially when the
     // store explicitly allowed overselling), even though the delivery commit
     // below is claim-once and will not consume those lines again.
+    // Una línea que otra remisión sacó solo en parte sí descuenta lo que falta.
+    const committed_lines = order.order_items
+      .filter(
+        (line) =>
+          line.inventory_committed &&
+          !line.inventory_consumed_at_fire &&
+          dispatch_items.some((item) => item.sales_order_item_id === line.id),
+      )
+      .map((line) => line.id);
+    const partly_out =
+      committed_lines.length > 0
+        ? await partiallyDispatchedLines(this.prisma.withoutScope(), {
+            order_id,
+            line_ids: committed_lines,
+          })
+        : new Map<number, PartlyOut>();
     const stockPendingItems = dispatch_items.filter((item) => {
       const source = order.order_items.find(
         (line) => line.id === item.sales_order_item_id,
       );
-      return !source?.inventory_committed && !source?.inventory_consumed_at_fire;
+      return (
+        !source?.inventory_consumed_at_fire &&
+        (!source?.inventory_committed || partly_out.has(source.id))
+      );
     });
     await this.validateDispatchItemsStock(store_id, order_id, stockPendingItems);
 
@@ -2606,14 +2719,37 @@ export class DispatchNotesService {
     // Everything below is one all-or-nothing transaction.
     // QUI-660 r4: route row updated by `attachToExistingRoute`, kept to notify
     // its carrier only AFTER the commit (a rolled-back tx emits nothing).
-    let attached_route = null as CarrierRouteNoticeRow | null;
+    let attached_route = null as AttachedRouteRow | null;
+    let kitchen_ticket_ids: number[] = [];
     const dispatch_note = await this.prisma.$transaction(async (tx) => {
       await this.assertNotDispatchedMeanwhile(tx, {
         order_id,
         store_id,
-        last_note_id: last_note?.id ?? 0,
+        last_note_id: options.last_note_id ?? last_note?.id ?? 0,
       });
       await this.assertWithinPending(tx, order, effective_items);
+      // Un borrador no toca la cocina: sus platos se entregan al confirmarlo.
+      const units = new Map<number, number>();
+      for (const { order_item_id: id, dispatched_quantity } of effective_items) {
+        units.set(id, (units.get(id) ?? 0) + Number(dispatched_quantity));
+      }
+      if (options.with_order_locked) {
+        kitchen_ticket_ids = await options.with_order_locked(tx, units);
+      } else if (is_confirmed && dishes_policy !== 'off') {
+        kitchen_ticket_ids = await deliverDishesInTx(
+          tx,
+          {
+            order_id,
+            store_id,
+            organization_id: context?.organization_id ?? null,
+            user_id: user_id ?? null,
+            units,
+            isRestaurant,
+            policy: dishes_policy,
+          },
+          this.orderHistory,
+        );
+      }
       const dispatch_number =
         await this.dispatchNumberGenerator.generateNextNumber(store_id);
 
@@ -2621,9 +2757,11 @@ export class DispatchNotesService {
         data: {
           store_id,
           dispatch_number,
-          status: is_confirmed
-            ? dispatch_note_status_enum.confirmed
-            : dispatch_note_status_enum.draft,
+          status: options.deliver
+            ? dispatch_note_status_enum.delivered
+            : is_confirmed
+              ? dispatch_note_status_enum.confirmed
+              : dispatch_note_status_enum.draft,
           // Bidirectional fields — default to outbound/customer_delivery for
           // backward compat (createFromOrder is the COD shortcut, always outbound).
           direction: (dto.direction as dispatch_note_direction_enum | undefined) ??
@@ -2660,6 +2798,13 @@ export class DispatchNotesService {
           ...(is_confirmed && {
             confirmed_by_user_id: user_id,
             confirmed_at: new Date(),
+          }),
+          // Mismos campos que sella `DispatchNoteFlowService.deliver`.
+          ...(options.deliver && {
+            delivered_by_user_id: user_id,
+            delivered_at: new Date(),
+            actual_delivery_date: new Date(),
+            courier_name: cleanCourierName(options.deliver.courier_name) || null,
           }),
           updated_at: new Date(),
           dispatch_note_items: {
@@ -2714,6 +2859,14 @@ export class DispatchNotesService {
         order_id: dispatch_note.order_id,
       });
     }
+    if (options.deliver) {
+      this.emitDelivered(dispatch_note);
+      await this.couriers?.recordUse(store_id, options.deliver.courier_name);
+    }
+    // Nunca lanza: el tablero abierto se pone al día.
+    for (const ticket_id of kitchen_ticket_ids) {
+      await this.kitchenFire?.emitTicketUpdatedEvent(ticket_id);
+    }
 
     // Bug C — recompute orders.dispatch_fulfillment inline. The DEFAULT 'draft'
     // path emits NO event, yet its non-voided draft note already counts in the
@@ -2735,7 +2888,128 @@ export class DispatchNotesService {
       }
     }
 
+    // La misma regla que al confirmar un borrador: enviada solo si con ella sale
+    // todo lo que faltaba. Entregada, su propio evento pone la orden al día.
+    // En una ruta que ya salió no hay a quién esperar: su salida ya pasó.
+    const on_road =
+      attached_route?.status === 'dispatched' || attached_route?.status === 'in_transit';
+    if (is_confirmed && !options.deliver && (!options.awaiting_carrier || on_road)) {
+      await this.noteFlow?.shipOrderSentInFull(dispatch_note);
+    }
+
     return dispatch_note;
+  }
+
+  /**
+   * «Entrega completa» en una sola operación: entrega los platos, crea la
+   * remisión con todo lo pendiente y la deja entregada. Todo o nada.
+   *
+   * Repetir la llamada (doble clic, respuesta perdida) devuelve la remisión que
+   * ya quedó, con `already_dispatched: true`, y no crea otra.
+   */
+  async deliverFromOrder(order_id: number, dto: DeliverFromOrderDto) {
+    try {
+      const note = await this.createFromOrder(
+        order_id,
+        { route_assignment: { mode: 'none' }, items: [] },
+        { deliver_dishes: true, deliver: { courier_name: dto.courier_name } },
+      );
+      return { ...note, already_dispatched: false };
+    } catch (error) {
+      if (
+        !(error instanceof VendixHttpException) ||
+        !ALREADY_DISPATCHED_CODES.has(error.errorCode)
+      ) {
+        throw error;
+      }
+      const done = await this.findCompletedDelivery(order_id);
+      if (!done) throw error;
+      return { ...done, already_dispatched: true };
+    }
+  }
+
+  /**
+   * Última remisión entregada de una orden a la que ya no le falta nada. Con todo
+   * remitido pero alguna remisión sin entregar, la mercancía sigue en la tienda:
+   * se dice cuál en vez de dar la orden por entregada.
+   */
+  private async findCompletedDelivery(order_id: number) {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: order_id },
+      select: {
+        state: true,
+        order_items: {
+          select: {
+            id: true,
+            product_id: true,
+            quantity: true,
+            refunded_qty: true,
+            cancelled_at: true,
+          },
+        },
+      },
+    });
+    if (!order || order.state === 'cancelled' || order.state === 'refunded') return null;
+    const notes = await this.prisma.dispatch_notes.findMany({
+      where: {
+        order_id,
+        status: { not: 'voided' },
+        direction: 'outbound',
+        ...NOT_ANNEXED_REPLACEMENT_WHERE,
+      },
+      include: DISPATCH_NOTE_INCLUDE,
+      orderBy: { id: 'desc' },
+    });
+    const [last] = notes;
+    if (!last) return null;
+    const current = await withReturnedUnits(this.prisma, order_id, notes);
+    if (pendingOrderLines(order.order_items, dispatchedUnitsByLine(current)).length > 0) {
+      return null;
+    }
+    const waiting = notes.filter(
+      (note) => note.status !== 'delivered' && note.status !== 'invoiced',
+    );
+    if (waiting.length > 0) {
+      const numbers = waiting.map((note) => note.dispatch_number).join(', ');
+      throw new VendixHttpException(
+        ErrorCodes.DSP_ORDER_STATE_001,
+        waiting.length === 1
+          ? `Tiene una remisión sin entregar: ${numbers}. Entrégala o anúlala.`
+          : `Tiene remisiones sin entregar: ${numbers}. Entrégalas o anúlalas.`,
+        { order_id, dispatch_note_ids: waiting.map((note) => note.id) },
+      );
+    }
+    // La remisión se guardó pero sus efectos (inventario, costo, estado de la
+    // orden) corren después, por evento. Si la orden no avanzó pasado un rato,
+    // el servidor se detuvo en medio: se repite el aviso. `replayed` hace que
+    // no se descuente dos veces. La espera evita correr a la par del original
+    // en un doble clic.
+    const stuck =
+      last.status === 'delivered' &&
+      (order.state === 'processing' || order.state === 'pending_payment') &&
+      last.delivered_at != null &&
+      Date.now() - last.delivered_at.getTime() > REPLAY_AFTER_MS;
+    if (stuck) this.emitDelivered(last, true);
+    return last;
+  }
+
+  private emitDelivered(
+    note: Pick<
+      DispatchNoteDeliveredEvent,
+      'dispatch_number' | 'store_id' | 'sales_order_id' | 'order_id'
+    > & { id: number },
+    replayed = false,
+  ): void {
+    const event: DispatchNoteDeliveredEvent = {
+      dispatch_note_id: note.id,
+      dispatch_number: note.dispatch_number,
+      store_id: note.store_id,
+      sales_order_id: note.sales_order_id,
+      order_id: note.order_id,
+      origin: 'dispatch_note_flow',
+      ...(replayed && { replayed }),
+    };
+    this.eventEmitter.emit('dispatch_note.delivered', event);
   }
 
   /**
@@ -2772,7 +3046,12 @@ export class DispatchNotesService {
     tx: Prisma.TransactionClient,
     order: {
       id: number;
-      order_items: ReadonlyArray<{ id: number; quantity: unknown; product_name: string }>;
+      order_items: ReadonlyArray<{
+        id: number;
+        quantity: unknown;
+        refunded_qty: unknown;
+        product_name: string;
+      }>;
     },
     items: ReadonlyArray<CreateFromOrderItemDto>,
   ): Promise<void> {
@@ -2790,16 +3069,20 @@ export class DispatchNotesService {
       undefined,
       tx,
     );
+    // Lo devuelto ya no está remitido: se puede volver a enviar lo que falta.
+    const back = await returnedUnitsByLine(tx, order.id, [...sent.keys()]);
     for (const line of order.order_items) {
       const units = requested.get(line.id);
-      const ordered = Number(line.quantity);
-      if (units === undefined || !(ordered > 0)) continue;
-      const pending = Math.max(0, ordered - (sent.get(line.id)?.units ?? 0));
+      if (units === undefined || !(Number(line.quantity) > 0)) continue;
+      const sent_units = (sent.get(line.id)?.units ?? 0) - (back.get(line.id) ?? 0);
+      const pending = Math.max(0, keptUnits(line) - sent_units);
       if (units <= pending) continue;
       throw new VendixHttpException(
         ErrorCodes.DSP_VALIDATE_005,
         pending === 0
-          ? `«${line.product_name}» ya está completo en otra remisión de esta orden. Revísala antes de crear otra.`
+          ? keptUnits(line) <= 0
+            ? `«${line.product_name}» ya se reembolsó completo: no hay nada que despachar.`
+            : `«${line.product_name}» ya está completo en otra remisión de esta orden. Revísala antes de crear otra.`
           : `De «${line.product_name}» solo quedan ${pending} por despachar y se pidieron ${units}. Ajusta la cantidad.`,
         { order_item_id: line.id, pending_quantity: pending, requested_quantity: units },
       );
@@ -2817,7 +3100,10 @@ export class DispatchNotesService {
    * - Idempotencia: `batch_key` deduplica reintentos (búsqueda por notes JSON
    *   que contiene el batch_key; sin tabla adicional en v1).
    */
-  async createFromOrdersBatch(dto: CreateFromOrdersBatchDto): Promise<{
+  async createFromOrdersBatch(
+    dto: CreateFromOrdersBatchDto,
+    options: Pick<CreateFromOrderOptions, 'awaiting_carrier'> = {},
+  ): Promise<{
     results: Array<
       | { status: 'created'; order_id: number; dispatch_note_id: number; dispatch_number: string }
       | { status: 'failed'; order_id: number; error_code: string; message: string }
@@ -2867,11 +3153,15 @@ export class DispatchNotesService {
         await this.prisma.$transaction(async () => {
           for (const oid of dto.orders) {
             try {
-              const note = await this.createFromOrder(oid, {
-                target_status: dto.target_status ?? 'confirmed',
-                items: dto.items_by_order?.[oid],
-                route_assignment: dto.route_assignment,
-              } as any);
+              const note = await this.createFromOrder(
+                oid,
+                {
+                  target_status: dto.target_status ?? 'confirmed',
+                  items: dto.items_by_order?.[oid],
+                  route_assignment: dto.route_assignment,
+                } as any,
+                { ...options, deliver_dishes: true },
+              );
               results.push({
                 status: 'created',
                 order_id: oid,
@@ -2896,11 +3186,15 @@ export class DispatchNotesService {
     let partial = false;
     for (const oid of dto.orders) {
       try {
-        const note = await this.createFromOrder(oid, {
-          target_status: dto.target_status ?? 'confirmed',
-          items: dto.items_by_order?.[oid],
-          route_assignment: dto.route_assignment,
-        } as any);
+        const note = await this.createFromOrder(
+          oid,
+          {
+            target_status: dto.target_status ?? 'confirmed',
+            items: dto.items_by_order?.[oid],
+            route_assignment: dto.route_assignment,
+          } as any,
+          { ...options, deliver_dishes: true },
+        );
         results.push({
           status: 'created',
           order_id: oid,
@@ -3033,7 +3327,7 @@ export class DispatchNotesService {
     store_id: number,
     route_id: number,
     dispatch_note_id: number,
-  ): Promise<CarrierRouteNoticeRow> {
+  ): Promise<AttachedRouteRow> {
     // dispatch_routes is NOT auto-scoped by StorePrismaService, so we filter
     // store_id explicitly (mirrors DispatchRoutesService.findOne).
     const route = await tx.dispatch_routes.findFirst({
@@ -3133,6 +3427,7 @@ export class DispatchNotesService {
       data: { total_to_collect, total_prepaid, updated_at: new Date() },
       select: {
         id: true,
+        status: true,
         route_number: true,
         is_carrier_route: true,
         driver_user_id: true,
@@ -3793,7 +4088,10 @@ export class DispatchNotesService {
       );
     }
 
-    return this.prisma.dispatch_notes.delete({ where: { id } });
+    const removed = await this.prisma.dispatch_notes.delete({ where: { id } });
+    // Sin ese borrador puede que ya no falte nada por salir: la orden se pone al día.
+    await this.noteFlow?.shipOrderSentInFull(removed);
+    return removed;
   }
 
   async getStats() {
@@ -3870,10 +4168,9 @@ export class DispatchNotesService {
    * evaluadas SÓLO cuando la orden aún no está pooleada:
    * - state ∈ {@link POOL_PUBLISHABLE_ORDER_STATES}
    * - delivery_type != 'direct_delivery'
-   * - si `dispatch_fulfillment === 'full'`, debe quedar al menos una remisión
-   *   viva SIN parada de ruta activa (algo que el repartidor pueda tomar).
-   * - sin remisión ACTIVA (dispatch_notes no anuladas) → se crea una; con ella,
-   *   no se crea otra (evita doble despacho).
+   * - lo que ninguna remisión lleva se remite y los borradores se confirman.
+   * - debe quedar al menos una remisión viva SIN parada de ruta activa (algo que
+   *   el repartidor pueda tomar).
    *
    * IMPORTANTE: la orden queda con `dispatch_fulfillment = 'full'` (la remisión
    * cubre todo lo pendiente). Eso es lo ESPERADO para una orden pooleada, y por
@@ -3893,8 +4190,11 @@ export class DispatchNotesService {
         state: true,
         delivery_type: true,
         shipping_method_id: true,
-        dispatch_fulfillment: true,
         dispatch_pool_at: true,
+        order_items: {
+          select: LEFT_TO_DISPATCH_LINE_SELECT,
+          orderBy: { id: 'asc' },
+        },
       },
     });
 
@@ -3918,6 +4218,7 @@ export class DispatchNotesService {
         order_id,
         pooled_at: order.dispatch_pool_at.toISOString(),
         already_pooled: true,
+        confirmed_dispatch_notes: await this.pooledNotes(order_id),
       };
     }
 
@@ -3944,112 +4245,181 @@ export class DispatchNotesService {
       throw new VendixHttpException(ErrorCodes.ORD_SHIP_REQUIRED_001);
     }
 
-    // Ya remitida al 100% → sólo se rechaza si NO queda nada que un repartidor
-    // pueda tomar. `dispatch_fulfillment === 'full'` por sí solo NO alcanza: una
-    // publicación anterior que creó la remisión y murió antes de escribir
-    // `dispatch_pool_at` (los dos pasos no comparten transacción) deja la orden
-    // en 'full' sin pool, y el guard a secas la condenaba a un 400 permanente
-    // sin más salida que anular la remisión. Lo que de verdad importa es que
-    // exista una remisión viva SIN parada de ruta activa: eso es exactamente lo
-    // que el claim del repartidor adjunta a su ruta.
-    if (order.dispatch_fulfillment === 'full') {
-      const takeableNotes = await this.prisma.dispatch_notes.count({
-        where: {
-          order_id,
-          status: { in: ['draft', 'confirmed'] },
-          dispatch_route_stops: { none: activeStopWhere() },
-          // QUI-1127 fase 2: an annexed $0 replacement is not the order's.
-          ...NOT_ANNEXED_REPLACEMENT_WHERE,
-        },
-      });
-      if (takeableNotes === 0) {
-        throw new VendixHttpException(
-          ErrorCodes.DSP_ORDER_STATE_001,
-          `La orden #${order_id} ya está remitida por completo y no tiene remisiones disponibles para el repartidor. Revise sus remisiones y paradas de ruta antes de publicarla.`,
-          {
-            order_id,
-            reason: 'order_fully_dispatched_nothing_takeable',
-          },
-        );
-      }
-    }
-
-    // Idempotencia de despacho: la remisión es la primitiva de inventario del
-    // pool. Si la orden aún NO tiene remisión ACTIVA (no anulada), la creamos
-    // ANTES de poolear (confirmada, SIN ruta) para que el carrier sólo la
-    // ADJUNTE al reclamar en vez de crearla. Si ya existe una remisión activa,
-    // NO creamos otra (idempotente): otro flujo ya la despachó.
-    const activeNotes = await this.prisma.dispatch_notes.count({
+    // Antes de leer las remisiones: dentro de la transacción, otra más nueva
+    // significa que alguien despachó a la vez.
+    const last_note = await this.prisma.dispatch_notes.findFirst({
+      where: { order_id },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    });
+    // Sale TODO lo que falta: los borradores se confirman y lo que ninguna
+    // remisión lleva se remite. Lo ya entregado o en una ruta no se toca. Si no
+    // queda ninguna remisión que el repartidor pueda tomar, no se publica: la
+    // orden aparecería en su lista y al tomarla fallaría o iría incompleta.
+    const notes = await this.prisma.dispatch_notes.findMany({
       where: {
         order_id,
         status: { not: 'voided' },
+        // QUI-1127 fase 2: an annexed $0 replacement is not the order's.
         ...NOT_ANNEXED_REPLACEMENT_WHERE,
       },
+      select: {
+        ...LEFT_TO_DISPATCH_NOTE_SELECT,
+        dispatch_route_stops: { where: activeStopWhere(), select: { id: true } },
+      },
+      orderBy: { id: 'asc' },
     });
-    if (activeNotes === 0) {
-      try {
-        // `items: []` → quick-accept de TODAS las unidades pendientes.
-        // `route_assignment.mode: 'none'` → sin parada de ruta.
-        await this.createFromOrder(order_id, {
-          target_status: 'confirmed',
-          route_assignment: { mode: 'none' },
-          items: [],
-        });
-      } catch (err) {
-        // QUI-557: un fallo tipado de `createFromOrder` (p.ej.
-        // DISPATCH_NOTE_INSUFFICIENT_STOCK o DISPATCH_NOTE_NO_SHIPPING_ADDRESS)
-        // ya trae código, mensaje y `details` accionables. Reetiquetarlo como
-        // DSP_ORDER_STATE_001 mandaba al operador a revisar el estado de la
-        // orden cuando el problema era de inventario o de dirección, y sepultaba
-        // la causa real dentro de `details.cause`. Se re-lanza tal cual.
-        if (err instanceof VendixHttpException) throw err;
+    const takeable = notes.filter(
+      (note) =>
+        note.direction !== 'inbound' &&
+        (note.status === 'draft' || note.status === 'confirmed') &&
+        note.dispatch_route_stops.length === 0,
+    );
+    const left = unitsWithoutNote(
+      order.order_items,
+      await withReturnedUnits(this.prisma, order_id, notes),
+      order.delivery_type,
+    );
+    if (notes.length > 0 && takeable.length === 0 && left.length === 0) {
+      throw new VendixHttpException(
+        ErrorCodes.DSP_ORDER_STATE_001,
+        `La orden #${order_id} ya está remitida por completo y no tiene remisiones disponibles para el repartidor. Revise sus remisiones y paradas de ruta antes de publicarla.`,
+        {
+          order_id,
+          reason: 'order_fully_dispatched_nothing_takeable',
+        },
+      );
+    }
 
-        // Solo los errores NO tipados se envuelven: ahí sí no hay contrato que
-        // preservar y el contexto del pool es lo único útil que podemos dar.
-        throw new VendixHttpException(
-          ErrorCodes.DSP_ORDER_STATE_001,
-          `No se pudo crear la remisión de la orden #${order_id} para el pool de despacho. Revise la orden e intente publicarla de nuevo.`,
+    // Todo o nada: publicar, confirmar los borradores y remitir lo que falta. Un
+    // borrador que no puede salir no deja otra remisión hecha ni platos entregados.
+    const flow = this.noteFlow!;
+    const pooled_at = new Date();
+    let drafts: Awaited<ReturnType<DispatchNoteFlowService['confirmOrderDraftsInTx']>> = {
+      confirmed: [],
+      kitchen_ticket_ids: [],
+    };
+    const publish = async (
+      tx: Prisma.TransactionClient,
+      units?: ReadonlyMap<number, number>,
+    ): Promise<number[]> => {
+      const { count } = await tx.orders.updateMany({
+        where: { id: order_id, store_id, dispatch_pool_at: null },
+        data: { dispatch_pool_at: pooled_at },
+      });
+      if (count === 0) throw new VendixHttpException(ErrorCodes.DSP_ORDER_CONCURRENT_001);
+      drafts = await flow.confirmOrderDraftsInTx(
+        tx,
+        {
+          order_id,
+          store_id,
+          draft_ids: takeable.filter((note) => note.status === 'draft').map((note) => note.id),
+        },
+        units,
+      );
+      return drafts.kitchen_ticket_ids;
+    };
+
+    const confirmed_dispatch_notes: Array<{ id: number; order_id: number }> = [];
+    const last_note_id = last_note?.id ?? 0;
+    try {
+      if (notes.length === 0 || left.length > 0) {
+        // Sin remisiones, `items: []` = todo lo pendiente (y su propio aviso si no
+        // hay nada). `route_assignment.mode: 'none'` → sin parada de ruta.
+        // Es uno de los métodos de «Despachar»: entrega los platos igual.
+        const note = await this.createFromOrder(
+          order_id,
           {
-            order_id,
-            reason: 'send_to_pool_create_note_failed',
-            cause: err instanceof Error ? err.message : String(err),
+            target_status: 'confirmed',
+            route_assignment: { mode: 'none' },
+            items:
+              notes.length === 0
+                ? []
+                : left.map(({ line, units }) => ({
+                    order_item_id: line.id,
+                    dispatched_quantity: units,
+                  })),
+          },
+          {
+            deliver_dishes: true,
+            awaiting_carrier: true,
+            with_order_locked: publish,
+            last_note_id,
           },
         );
+        confirmed_dispatch_notes.push({ id: note.id, order_id });
+      } else {
+        await this.prisma.$transaction(async (tx) => {
+          await this.assertNotDispatchedMeanwhile(tx, { order_id, store_id, last_note_id });
+          await publish(tx);
+        });
+        await flow.announceKitchen(drafts.kitchen_ticket_ids);
       }
-    }
-    // IMPORTANTE: NO re-leemos `dispatch_fulfillment` tras crear la remisión.
-    // `createFromOrder` lo recomputa (puede quedar 'full') y bloquearía el pool
-    // indebidamente; pooleamos con base en la validación de entrada de arriba.
-
-    // Inserción idempotente en el pool: sólo si aún no está pooleada.
-    const now = new Date();
-    const updated = await this.prisma.orders.updateMany({
-      where: { id: order_id, store_id, dispatch_pool_at: null },
-      data: { dispatch_pool_at: now },
-    });
-
-    let pooled_at = now;
-    let already_pooled = false;
-    if (updated.count === 0) {
-      // Sólo alcanzable por CARRERA: dos publicaciones concurrentes de la misma
-      // orden (el atajo idempotente de arriba ya atrapó el caso secuencial). El
-      // guard `dispatch_pool_at: null` decide el ganador; el perdedor devuelve el
-      // instante del ganador y NO re-notifica.
-      const existing = await this.prisma.orders.findFirst({
+    } catch (err) {
+      // Dos publicaciones a la vez: quien pierde recibe la que quedó y no avisa
+      // otra vez a los repartidores.
+      const current = await this.prisma.orders.findFirst({
         where: { id: order_id },
         select: { dispatch_pool_at: true },
       });
-      pooled_at = existing?.dispatch_pool_at ?? now;
-      already_pooled = true;
-    } else {
-      // Transición real → notificar a los carriers de la tienda.
-      this.eventEmitter.emit('order.awaiting_carrier', {
-        order_id,
-        store_id,
-      });
+      if (current?.dispatch_pool_at) {
+        return {
+          order_id,
+          pooled_at: current.dispatch_pool_at.toISOString(),
+          already_pooled: true,
+        };
+      }
+      // QUI-557: un fallo tipado (p.ej. DISPATCH_NOTE_INSUFFICIENT_STOCK o
+      // DISPATCH_NOTE_NO_SHIPPING_ADDRESS) ya trae código, mensaje y `details`
+      // accionables. Reetiquetarlo mandaba al operador a revisar el estado de la
+      // orden cuando el problema era de inventario o de dirección.
+      if (err instanceof VendixHttpException) throw err;
+
+      // Solo los errores NO tipados se envuelven: ahí sí no hay contrato que
+      // preservar y el contexto del pool es lo único útil que podemos dar.
+      throw new VendixHttpException(
+        ErrorCodes.DSP_ORDER_STATE_001,
+        `No se pudo crear la remisión de la orden #${order_id} para el pool de despacho. Revise la orden e intente publicarla de nuevo.`,
+        {
+          order_id,
+          reason: 'send_to_pool_create_note_failed',
+          cause: err instanceof Error ? err.message : String(err),
+        },
+      );
     }
 
-    return { order_id, pooled_at: pooled_at.toISOString(), already_pooled };
+    for (const payload of drafts.confirmed) {
+      this.eventEmitter.emit('dispatch_note.confirmed', payload);
+      confirmed_dispatch_notes.push({ id: payload.dispatch_note_id, order_id });
+    }
+    this.eventEmitter.emit('order.awaiting_carrier', { order_id, store_id });
+
+    // Las que confirmó esta llamada: la pantalla imprime su tiquete.
+    return {
+      order_id,
+      pooled_at: pooled_at.toISOString(),
+      already_pooled: false,
+      confirmed_dispatch_notes,
+    };
+  }
+
+  /**
+   * Remisiones confirmadas que siguen esperando repartidor. Si la respuesta de la
+   * publicación se perdió, el reintento las devuelve y su tiquete puede salir.
+   */
+  private async pooledNotes(order_id: number): Promise<Array<{ id: number; order_id: number }>> {
+    const notes = await this.prisma.dispatch_notes.findMany({
+      where: {
+        order_id,
+        status: 'confirmed',
+        direction: 'outbound',
+        dispatch_route_stops: { none: activeStopWhere() },
+        ...NOT_ANNEXED_REPLACEMENT_WHERE,
+      },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+    });
+    return notes.map(({ id }) => ({ id, order_id }));
   }
 
   async getByOrder(order_id: number) {
@@ -4073,7 +4443,8 @@ export class DispatchNotesService {
       },
     });
 
-    return dispatch_notes;
+    // Con lo que ya volvió de cada una: las ventanas calculan ahí lo pendiente.
+    return withReturnedUnits(this.prisma, order_id, dispatch_notes);
   }
 
   async getPendingInvoicing(query: DispatchNoteQueryDto) {

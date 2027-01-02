@@ -367,13 +367,34 @@ describe('Acceso a Configuración por rol', () => {
     expect(await industry('manufacturing')).toContain('pedidos-programados');
 
     expect(retail).toEqual(jasmine.arrayContaining(['despachos', 'reparto']));
-    for (const hidden of ['reservas', 'equipo-servicio', 'despachos', 'reparto']) {
+    for (const hidden of ['reservas', 'equipo-servicio', 'reparto']) {
       expect(both).withContext(hidden).not.toContain(hidden);
     }
     const service = await industry('service');
     expect(service).toEqual(jasmine.arrayContaining(['reservas', 'equipo-servicio']));
     expect(service).not.toContain('despachos');
     expect(await industry('restaurant', 'retail')).toContain('despachos');
+  });
+
+  it('un restaurante abre Despachos y sus platos, sin el resto del módulo de despacho', async () => {
+    const open = async (...industries: string[]) => accessOf({ role: 'owner', industries });
+    const restaurant = await open('restaurant');
+    expect(groupIds(restaurant)).toEqual(jasmine.arrayContaining(['despachos', 'despacho-platos']));
+    expect(groupIds(restaurant)).not.toContain('reparto');
+    expect(groupIds(restaurant)).not.toContain('envios');
+    // Destino de «Cambiar en Industria → Despachos».
+    expect(entryIds(restaurant)).toContain('tiquete-despacho');
+    const industria = restaurant.sections.find((section) => section.id === 'industria')!;
+    expect(settingsTabRoute('industria', settingsTabOf(industria.groups.find((g) => g.id === 'despachos')!).id))
+      .toContain('despachos');
+
+    const retail = groupIds(await open('retail'));
+    expect(retail).toContain('despachos');
+    expect(retail).not.toContain('despacho-platos');
+
+    const gym = groupIds(await open('gym'));
+    expect(gym).not.toContain('despachos');
+    expect(gym).not.toContain('despacho-platos');
   });
 
   it('QUI-1514 · qué incluir en la comanda está en «Cocina» si se imprime; en Virtual no (QUI-1518)', async () => {

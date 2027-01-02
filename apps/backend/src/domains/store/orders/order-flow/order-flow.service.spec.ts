@@ -1,3 +1,4 @@
+import { LEFT_TO_DISPATCH_NOTE_SELECT } from '../../dispatch-notes/utils/pending-order-lines.util';
 import { AUTO_DELIVERY_EVENT } from '../../kitchen-fire/auto-delivery.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -10,6 +11,7 @@ import {
   OrderFlowService,
   isActualCodTender,
   isManualConfirmationPending,
+  IN_STORE_NOTE_WHERE,
 } from './order-flow.service';
 import { OrderFlowController } from './order-flow.controller';
 import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
@@ -1899,19 +1901,24 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
   const STORE_ID = 10;
   const ORDER_ID = 55;
 
-  type Note = { id: number; status: string };
+  type Note = { id: number; status: string; dispatch_note_items?: unknown[] };
 
   const buildService = (opts: {
     order: {
       state: string;
       delivery_type: string;
       remaining_balance: number;
+      order_items?: unknown[];
     } | null;
     notes?: Note[];
     openRouteStop?: { id: number } | null;
+    /** Remisiones que siguen en la tienda (`IN_STORE_NOTE_WHERE`). */
+    inStore?: number;
     mode?: 'live' | 'on_close';
   }) => {
     const prismaMock: any = {
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: {
         findFirst: jest.fn().mockResolvedValue(
@@ -1923,6 +1930,7 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
       },
       dispatch_notes: {
         findMany: jest.fn().mockResolvedValue(opts.notes ?? []),
+        count: jest.fn().mockResolvedValue(opts.inStore ?? 0),
       },
       dispatch_route_stops: {
         findFirst: jest.fn().mockResolvedValue(opts.openRouteStop ?? null),
@@ -2002,7 +2010,163 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
           },
         ],
       },
-      select: { id: true, status: true },
+      select: LEFT_TO_DISPATCH_NOTE_SELECT,
+    });
+  });
+
+  // Despacho rápido: la gaseosa sale y el plato sigue en cocina.
+  describe('con unidades por remitir', () => {
+    const SODA = 11;
+    const DISH = 12;
+    const line = (id: number, over: object = {}) => ({
+      id,
+      product_id: id * 10,
+      product_variant_id: null,
+      quantity: 1,
+      refunded_qty: null,
+      cancelled_at: null,
+      delivered_at: null,
+      ...over,
+    });
+    const noteWith = (id: number, status: string, item: number, over: object = {}) => ({
+      id,
+      status,
+      dispatch_note_items: [
+        {
+          sales_order_item_id: item,
+          product_id: item * 10,
+          product_variant_id: null,
+          dispatched_quantity: 1,
+          ...over,
+        },
+      ],
+    });
+    const run = async (
+      notes: Note[],
+      order_items: unknown[] = [line(SODA), line(DISH)],
+      order: object = {},
+      inStore = 0,
+      options?: { note_voided?: boolean },
+    ) => {
+      const { service, updateSpy, prismaMock } = buildService({
+        inStore,
+        order: {
+          state: 'processing',
+          delivery_type: 'home_delivery',
+          remaining_balance: 0,
+          order_items,
+          ...order,
+        },
+        notes,
+      });
+      await service.reconcileOrderFromDispatch(ORDER_ID, STORE_ID, options);
+      if (inStore > 0) {
+        expect(prismaMock.dispatch_notes.count).toHaveBeenCalledWith({
+          where: { order_id: ORDER_ID, store_id: STORE_ID, ...IN_STORE_NOTE_WHERE },
+        });
+      }
+      return targets(updateSpy);
+    };
+
+    it('la planilla sale solo con la gaseosa: la orden no queda enviada', async () => {
+      expect(await run([noteWith(1, 'confirmed', SODA)])).toEqual([]);
+    });
+
+    it('la gaseosa ya se entregó: la orden no queda entregada ni finalizada', async () => {
+      expect(await run([noteWith(1, 'delivered', SODA)])).toEqual([]);
+    });
+
+    it('el plato solo está en un borrador: tampoco avanza', async () => {
+      expect(await run([noteWith(1, 'delivered', SODA), noteWith(2, 'draft', DISH)])).toEqual([]);
+    });
+
+    it('contra entrega ya cobrada: pasa a preparación y espera el plato', async () => {
+      expect(
+        await run([noteWith(1, 'delivered', SODA)], undefined, { state: 'pending_payment' }),
+      ).toEqual(['processing']);
+    });
+
+    it('al entregar el resto se finaliza', async () => {
+      expect(
+        await run([noteWith(1, 'delivered', SODA), noteWith(2, 'delivered', DISH)]),
+      ).toEqual(['shipped', 'delivered', 'finished']);
+    });
+
+    it('si el plato se cancela o se devuelve, lo entregado cierra la orden', async () => {
+      const full = ['shipped', 'delivered', 'finished'];
+      const soda = [noteWith(1, 'delivered', SODA)];
+      expect(await run(soda, [line(SODA), line(DISH, { cancelled_at: new Date() })])).toEqual(full);
+      expect(await run(soda, [line(SODA), line(DISH, { refunded_qty: 1 })])).toEqual(full);
+    });
+
+    it('a domicilio, un plato entregado en cocina pero sin remisión sigue faltando', async () => {
+      const items = [line(SODA), line(DISH, { delivered_at: new Date() })];
+      const soda = [noteWith(1, 'delivered', SODA)];
+      expect(await run(soda, items)).toEqual([]);
+      // Fuera de domicilio, entregado a mano es entregado al cliente.
+      expect(await run(soda, items, { delivery_type: 'other' })).toEqual([
+        'shipped', 'delivered', 'finished',
+      ]);
+    });
+
+    it('una remisión antigua sin vínculo cuenta por producto', async () => {
+      expect(
+        await run([noteWith(1, 'delivered', SODA, { sales_order_item_id: null })], [line(SODA)]),
+      ).toEqual(['shipped', 'delivered', 'finished']);
+      // Un renglón repetido no se cubre dos veces con la misma unidad.
+      expect(
+        await run(
+          [noteWith(1, 'delivered', SODA, { sales_order_item_id: null })],
+          [line(SODA), line(DISH, { product_id: SODA * 10 })],
+        ),
+      ).toEqual([]);
+    });
+
+    it('0,3 kg en remisiones de 0,1 y 0,2: el residuo decimal no frena la orden', async () => {
+      const part = (id: number, dispatched_quantity: number) =>
+        noteWith(id, 'delivered', SODA, { dispatched_quantity });
+      expect(await run([part(1, 0.1)], [line(SODA, { quantity: 0.3 })])).toEqual([]);
+      expect(
+        await run([part(1, 0.1), part(2, 0.2)], [line(SODA, { quantity: 0.3 })]),
+      ).toEqual(['shipped', 'delivered', 'finished']);
+    });
+
+    it('el plato está confirmado en otra planilla sin despachar: la orden no avanza ni se cierra', async () => {
+      const waiting = noteWith(2, 'confirmed', DISH);
+      // Sale la planilla de la gaseosa; luego se entrega.
+      expect(await run([noteWith(1, 'confirmed', SODA), waiting], undefined, {}, 1)).toEqual([]);
+      expect(await run([noteWith(1, 'delivered', SODA), waiting], undefined, {}, 1)).toEqual([]);
+      // Se anula la del plato: sigue faltando y admite otra remisión.
+      expect(await run([noteWith(1, 'delivered', SODA)])).toEqual([]);
+      // Sale su planilla: ahora sí.
+      expect(await run([noteWith(1, 'delivered', SODA), waiting])).toEqual(['shipped']);
+    });
+
+    it('la orden ya enviada no se cierra sola con algo por salir; sin nada pendiente, sí', async () => {
+      const soda = [noteWith(1, 'delivered', SODA)];
+      expect(await run(soda, undefined, { state: 'shipped' })).toEqual([]);
+      expect(await run(soda, [line(SODA)], { state: 'shipped' })).toEqual(['delivered', 'finished']);
+    });
+
+    it('anular una de dos remisiones devuelve la orden enviada a preparación', async () => {
+      const voided = { note_voided: true };
+      const shipped = { state: 'shipped' };
+      for (const status of ['confirmed', 'delivered', 'draft']) {
+        const left = [noteWith(1, status, SODA)];
+        expect(await run(left, undefined, shipped, 0, voided)).toEqual(['processing']);
+      }
+      expect(
+        await run(
+          [noteWith(1, 'confirmed', SODA)], undefined,
+          { ...shipped, remaining_balance: 5000 }, 0, voided,
+        ),
+      ).toEqual(['pending_payment']);
+      // Lo anulado ya va en otra remisión: sigue enviada.
+      expect(
+        await run(
+          [noteWith(1, 'confirmed', SODA), noteWith(2, 'confirmed', DISH)], undefined, shipped, 0, voided,
+        ),
+      ).toEqual([]);
     });
   });
 
@@ -4086,6 +4250,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
         findFirst: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
         // Línea sin adiciones descontadas, salvo que la prueba diga otra cosa.
@@ -5236,6 +5401,97 @@ describe('OrderFlowService.payOrder — finish-falla restaura estado (1060 paso 
     expect(prismaMock.payments.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ financial_idempotency_key: 'flow_pay:1:k1' }),
     });
+  });
+
+  it.each(['created', 'shipped'])(
+    'cupón agotado al cobrar en %s: rechaza, anula el pago y la orden vuelve a su estado',
+    async (from) => {
+      const { service, prismaMock, emitter } = buildService();
+      prismaMock.orders.findFirst.mockResolvedValue({
+        state: from,
+        coupon_id: 5,
+        store_id: 4,
+      });
+      prismaMock.coupons.findFirst.mockResolvedValue({
+        id: 5,
+        is_active: true,
+        current_uses: 1,
+        max_uses: 1,
+      });
+      prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) };
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+        id: 1,
+        state: from,
+        delivery_type: 'direct_delivery',
+        grand_total: 4000,
+        currency: 'COP',
+        store_id: 4,
+        payments: [],
+        remaining_balance: 4000,
+      });
+      const update = jest.spyOn(service as any, 'updateOrderState');
+
+      await expect(service.payOrder(1, DTO)).rejects.toMatchObject({
+        errorCode: 'ORD_EDIT_COUPON_COMMIT_001',
+      });
+
+      expect(prismaMock.payments.update).toHaveBeenCalledWith({
+        where: { id: 999 },
+        data: expect.objectContaining({
+          state: 'cancelled',
+          gateway_response: expect.objectContaining({
+            cancellation_reason: 'coupon_commit_blocked',
+          }),
+        }),
+      });
+      expect(prismaMock.orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 1, state: 'processing' },
+        data: expect.objectContaining({ state: from }),
+      });
+      // Una sola vez: la segunda se la quitaría a otra caja que ya la tomó.
+      expect(
+        prismaMock.orders.updateMany.mock.calls.filter(([call]: any) => call.data.state === from),
+      ).toHaveLength(1);
+      expect(update).not.toHaveBeenCalled();
+      expect(
+        emitter.emitAsync.mock.calls.filter((c: any[]) => c[0] === 'payment.received'),
+      ).toHaveLength(0);
+    },
+  );
+
+  it('cupón agotado con propina y otra transferencia en espera: el total vuelve antes de reabrir la orden', async () => {
+    const { service, prismaMock } = buildService();
+    prismaMock.orders.findFirst.mockResolvedValue({ state: 'pending_payment', coupon_id: 5, store_id: 4 });
+    prismaMock.orders.update = jest.fn().mockResolvedValue({});
+    (service as any).settingsService = {
+      getSettings: jest.fn().mockResolvedValue({ pos: { tips: { enabled: true } } }),
+    };
+    // El cobro confirma en su sitio la transferencia que esperaba.
+    prismaMock.payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    prismaMock.payments.findFirst = jest.fn().mockResolvedValue({ ...CREATED_PAYMENT, id: 7 });
+    prismaMock.coupons.findFirst.mockResolvedValue({ id: 5, is_active: true, current_uses: 1, max_uses: 1 });
+    prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      id: 1,
+      state: 'processing',
+      delivery_type: 'direct_delivery',
+      grand_total: 4000,
+      tip_amount: 0,
+      currency: 'COP',
+      store_id: 4,
+      payments: [{ id: 7, state: 'pending', amount: 4000, gateway_response: { metadata: { awaiting_bank: true } } }],
+      remaining_balance: 4000,
+    });
+
+    await expect(
+      service.payOrder(1, { ...DTO, tip_amount: 500, tip_type: 'fixed', tip_value: 500 }),
+    ).rejects.toMatchObject({ errorCode: 'ORD_EDIT_COUPON_COMMIT_001' });
+
+    const writes = prismaMock.orders.updateMany.mock.calls.map(([call]: any) => call.data);
+    const totals = writes.findIndex((data: any) => data.grand_total === 4000 && data.tip_amount === 0);
+    const reopened = writes.findIndex((data: any) => data.state === 'pending_payment');
+    expect(totals).toBeGreaterThanOrEqual(0);
+    expect(reopened).toBeGreaterThan(totals);
   });
 
   it('finish OK: NO restaura (el claim es el único updateMany)', async () => {
@@ -10689,7 +10945,7 @@ describe('OrderFlowService.confirmPayment — rechaza al personal sobre pago man
       expect(order).toMatchObject({ state: 'processing', total_paid: 100000, remaining_balance: 0 });
       expect(result.payment_confirmation_applied).toBe(true);
       // La mesa se da por pagada con el pago de Wompi; ahí se anulan los pedidos.
-      expect(project).toHaveBeenCalledWith(ORDER_ID, 5011);
+      expect(project).toHaveBeenCalledWith(ORDER_ID, 5011, true);
     });
 
     it('a crédito: el pago en línea que otro comensal dejó abierto no la detiene', async () => {
@@ -10756,7 +11012,8 @@ describe('OrderFlowService.confirmPayment — rechaza al personal sobre pago man
 
     const result: any = await service.confirmPayment(ORDER_ID);
 
-    expect(result.payment_confirmation_applied).toBe(true);
+    // Avanza la orden, pero no recibió dinero: el ticket ya salió al cobrarla («Addi me la pagó»).
+    expect(result).toMatchObject({ payment_confirmation_applied: true, payment_collected: false });
     const claim = prismaMock.orders.updateMany.mock.calls.find(
       (call: any[]) => call[0]?.data?.state === 'processing',
     );
@@ -11449,6 +11706,30 @@ describe('OrderFlowService.commitCouponUseForOrder — cupón desactivado (QUI-6
     expect(tx.coupon_uses.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['ya estaba agotado', { max_uses: 1, current_uses: 1 }, 1, 0],
+    ['se agotó en otra caja al mismo tiempo', { max_uses: 1, current_uses: 0 }, 0, 1],
+  ])('si el cupón %s, el premio de fidelidad no queda usado por su cuenta', async (_case, coupon, count, transactions) => {
+    const { tx, service } = buildCommit(coupon);
+    const order: string[] = [];
+    const inner = {
+      ...tx,
+      coupons: {
+        ...tx.coupons,
+        // Lo primero que lee el reclamo del premio.
+        findFirst: jest.fn(async () => { order.push('premio'); return { loyalty_reward_id: null, store_id: 4 }; }),
+        updateMany: jest.fn(async () => { order.push('cupón'); return { count }; }),
+      },
+    };
+    tx.$transaction = jest.fn((run: any) => run(inner));
+    await expect((service as any).commitCouponUseForOrder(70)).rejects.toMatchObject({
+      errorCode: 'ORD_EDIT_COUPON_COMMIT_001',
+    });
+    // Nunca en una transacción propia: la que falla deshace las dos cosas.
+    expect(tx.$transaction).toHaveBeenCalledTimes(transactions);
+    expect(order).toEqual(transactions ? ['premio', 'cupón'] : []);
+  });
+
   it('persiste customer_id, descuenta promociones apiladas en BRUTO (sin restar bruto de base) y es idempotente', async () => {
     const { tx, service } = buildCommit({ max_uses: 1, current_uses: 0 });
     // Ítem base 1000 + IVA 19% (190, bruto 1190): promo 50% (595 bruto) +
@@ -11593,7 +11874,7 @@ describe('OrderFlowService.resumeFinishPendingAfterPayment (B07/B11)', () => {
       { historyFromState: 'created' },
     );
     expect(spies.voidMarkers).toHaveBeenCalledWith([54]);
-    expect(spies.project).toHaveBeenCalledWith(7, 55);
+    expect(spies.project).toHaveBeenCalledWith(7, 55, false);
     expect(movements.deliverDeferredSaleCashMovement).toHaveBeenCalledWith(81);
     expect(spies.append).toHaveBeenCalledWith(
       7,

@@ -15,5 +15,5 @@ export const COMPARISON_PAGE_INDEXABLE = true;
 
 export const COMPARISON_PAGE_PATH = 'comparativas/software-pos-colombia';
 
-/** Fecha de la última revalidación en las webs oficiales (evidencias/OPS-30-revalidacion-precios-2026-12-03.md). */
-export const COMPARISON_PRICES_CHECKED_AT = '2026-12-03';
+/** Fecha de la última revalidación en las webs oficiales (evidencias/OPS-30-revalidacion-precios-2026-12-30.md). */
+export const COMPARISON_PRICES_CHECKED_AT = '2026-12-30';

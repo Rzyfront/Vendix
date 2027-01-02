@@ -120,6 +120,8 @@ export function buildMcpGuide(endpoint: string): McpGuide {
       },
     ],
     tips: [
+      'Pídele también ver o cambiar la configuración: la consulta y, si la conexión puede proponer cambios, tú apruebas cada uno en Vendix. Eso se cambia en «Conexiones» › «Cambiar modo».',
+      'Nunca le escribas contraseñas, llaves ni certificados: eso va solo en el panel de Vendix.',
       'No compartas la llave: quien la tenga consulta la tienda como tú.',
       'Desconecta lo que ya no uses.',
       'Revisa qué otros servicios tiene conectados tu inteligencia artificial: podría llevar datos de uno a otro.',

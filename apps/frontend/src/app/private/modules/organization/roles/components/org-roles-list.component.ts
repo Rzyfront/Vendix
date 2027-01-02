@@ -281,6 +281,7 @@ export class OrgRolesListComponent {
     {
       label: (role: Role) => (this.canEdit(role) ? 'Editar' : 'Ver detalle'),
       icon: (role: Role) => (this.canEdit(role) ? 'edit' : 'eye'),
+      opensDetail: true,
       action: (role: Role) => this.edit.emit(role),
       variant: 'info',
       tooltip: (role: Role) =>

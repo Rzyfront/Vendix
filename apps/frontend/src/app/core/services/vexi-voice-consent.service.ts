@@ -1,4 +1,14 @@
-import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import {
+  DestroyRef,
+  Injectable,
+  Injector,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
+import { printChargeTicket, recoverChargeTicket } from '../utils/charge-ticket.util';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../environments/environment';
@@ -43,6 +53,7 @@ const IN_COURSE: readonly ConsentState[] = [
 @Injectable()
 export class VexiVoiceConsentService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly safety = inject(VexiVoiceSafetyService);
   private readonly pipeline = inject(VexiVoicePipelineService);
   private readonly realtime = inject(VexiRealtimeService);
@@ -322,6 +333,7 @@ export class VexiVoiceConsentService {
           form,
         ),
       );
+      void printChargeTicket(this.injector, result.data.output);
       callback?.({
         context: binding.context,
         confirmationToken: binding.proposal.confirmationToken,
@@ -339,6 +351,7 @@ export class VexiVoiceConsentService {
         this.clearCapture();
       }
     } catch (error) {
+      void recoverChargeTicket(this.injector, error);
       if (generation === this.generation) this.cancel(this.errorMessage(error));
     }
   }

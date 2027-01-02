@@ -55,6 +55,8 @@ export interface InvoiceRetryStatus {
   max_attempts: number;
   last_error: string | null;
   next_retry_at: Date;
+  /** Cuándo cambió la fila por última vez. */
+  updated_at?: Date | null;
 }
 
 @Injectable()
@@ -530,6 +532,7 @@ export class InvoiceRetryQueueService {
         max_attempts: true,
         last_error: true,
         next_retry_at: true,
+        updated_at: true,
       },
     });
 
@@ -542,6 +545,7 @@ export class InvoiceRetryQueueService {
         max_attempts: row.max_attempts,
         last_error: row.last_error,
         next_retry_at: row.next_retry_at,
+        updated_at: row.updated_at,
       });
     }
 

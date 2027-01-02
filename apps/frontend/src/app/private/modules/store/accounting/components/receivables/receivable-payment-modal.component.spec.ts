@@ -1,9 +1,11 @@
+import { HttpClient } from '@angular/common/http';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 
 import { ReceivablePaymentModalComponent } from './receivable-payment-modal.component';
 import { CarteraService } from '../../services/cartera.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { AccountReceivable } from '../../interfaces/cartera.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../../../../shared/components/index';
@@ -84,5 +86,28 @@ describe('ReceivablePaymentModalComponent — método de pago obligatorio (u3-21
       50,
       jasmine.objectContaining({ amount: 1000000, payment_method: 'bank_transfer' }),
     );
+  });
+});
+
+describe('CarteraService — ticket al cobrar una venta desde Cartera', () => {
+  const charge = (source_type: string): jasmine.Spy => {
+    const ticket = jasmine.createSpy('afterCharge');
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: HttpClient, useValue: { post: () => of({ data: { ar: { source_type, source_id: 42 } } }) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
+      ],
+    });
+    TestBed.inject(CarteraService).registerArPayment(50, { amount: 1000 }).subscribe();
+    return ticket;
+  };
+
+  it('el cobro de una venta pide el ticket una vez, con la orden', () => {
+    expect(charge('credit_sale')).toHaveBeenCalledOnceWith(42, { invoice: false });
+  });
+
+  it('una cuenta que no es de una orden no lo pide', () => {
+    expect(charge('layaway')).not.toHaveBeenCalled();
   });
 });

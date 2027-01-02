@@ -1,6 +1,8 @@
 import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
-import { Injectable, inject } from '@angular/core';
-import { Observable, map } from 'rxjs';
+import { Injectable, Injector, inject } from '@angular/core';
+import { Observable, map, tap } from 'rxjs';
+import { printChargeTicket, recoverChargeTicket } from '../../../../../core/utils/charge-ticket.util';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import { environment } from '../../../../../../environments/environment';
 import {
   AiStepTestBody,
@@ -70,6 +72,7 @@ export interface WorkflowPriorityEntry {
 @Injectable({ providedIn: 'root' })
 export class WorkflowsApiService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly base = `${environment.apiUrl}/store/workflows`;
 
   // ─── Definitions ─────────────────────────────────────────────────────
@@ -347,7 +350,15 @@ export class WorkflowsApiService {
         `${this.base}/instances/${instanceId}/ai-tool-calls/${encodeURIComponent(callKey)}/confirm`,
         {},
       )
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        // Si la llamada aprobada cobró, sale el ticket aunque se salga de la pantalla.
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
+        finishInBackground(),
+      );
   }
 
   /** Rejects a pending AI tool call, with an optional reason (max 300 chars). */

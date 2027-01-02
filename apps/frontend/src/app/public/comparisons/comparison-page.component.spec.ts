@@ -42,7 +42,7 @@ describe('ComparisonPageComponent (SEO-OPS-30)', () => {
   it('discloses that Vendix publishes it and shows the date prices were checked', () => {
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('Publicado por Vendix.');
-    expect(text).toContain('Precios consultados el 3 de diciembre de 2026');
+    expect(text).toContain('Precios consultados el 30 de diciembre de 2026');
   });
 
   it('never leaves a cell empty: missing data says «no publicado»', () => {

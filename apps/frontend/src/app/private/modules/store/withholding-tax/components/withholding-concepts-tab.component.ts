@@ -7,6 +7,8 @@ import {
   ButtonComponent,
   IconComponent,
   ConfirmationModalComponent,
+  RowActionsMenuComponent,
+  TableAction,
   ToastService,
 } from '../../../../../shared/components';
 import { WithholdingConceptFormModalComponent } from './withholding-concept-form-modal.component';
@@ -15,6 +17,7 @@ import {
   OfficialConceptsModalComponent,
 } from './official-concepts-modal.component';
 import { ApiErrorService } from '../../../../../core/services/api-error.service';
+import { RowClickDirective } from '../../../../../shared/directives/row-click.directive';
 import { followsLapsedOfficial, formatRatePercent } from '../utils/withholding-rate.util';
 
 /**
@@ -27,10 +30,12 @@ import { followsLapsedOfficial, formatRatePercent } from '../utils/withholding-r
   selector: 'app-withholding-concepts-tab',
   standalone: true,
   imports: [
+    RowClickDirective,
     AlertBannerComponent,
     ButtonComponent,
     IconComponent,
     ConfirmationModalComponent,
+    RowActionsMenuComponent,
     WithholdingConceptFormModalComponent,
     OfficialConceptsModalComponent,
   ],
@@ -75,7 +80,7 @@ import { followsLapsedOfficial, formatRatePercent } from '../utils/withholding-r
           </thead>
           <tbody class="divide-y divide-[var(--color-border)]">
             @for (concept of concepts(); track concept.id) {
-              <tr class="hover:bg-[var(--color-surface-secondary)]">
+              <tr class="hover:bg-[var(--color-surface-secondary)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary" (appRowClick)="openEditModal(concept)">
                 <td class="px-4 py-3 text-sm font-mono">{{ concept.code }}</td>
                 <td class="px-4 py-3 text-sm">
                   {{ concept.name }}
@@ -97,13 +102,8 @@ import { followsLapsedOfficial, formatRatePercent } from '../utils/withholding-r
                   </span>
                 </td>
                 <td class="px-4 py-3 text-sm">
-                  <div class="flex items-center justify-end gap-1">
-                    <app-button variant="ghost" size="sm" (clicked)="openEditModal(concept)" title="Editar">
-                      <app-icon name="edit" [size]="16" slot="icon"></app-icon>
-                    </app-button>
-                    <app-button variant="ghost" size="sm" (clicked)="openDeleteModal(concept)" title="Eliminar">
-                      <app-icon name="trash" [size]="16" slot="icon"></app-icon>
-                    </app-button>
+                  <div class="flex justify-end">
+                    <app-row-actions-menu [actions]="rowActions" [item]="concept" [label]="concept.name" />
                   </div>
                 </td>
               </tr>
@@ -202,6 +202,16 @@ export class WithholdingConceptsTabComponent {
     this.editingConcept.set(null);
     this.isFormModalOpen.set(true);
   }
+
+  protected readonly rowActions: TableAction[] = [
+    { label: 'Editar', icon: 'edit', action: (concept: WithholdingConcept) => this.openEditModal(concept) },
+    {
+      label: 'Eliminar',
+      icon: 'trash',
+      variant: 'danger',
+      action: (concept: WithholdingConcept) => this.openDeleteModal(concept),
+    },
+  ];
 
   openEditModal(concept: WithholdingConcept): void {
     this.editingConcept.set(concept);

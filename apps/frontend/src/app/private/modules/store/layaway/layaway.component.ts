@@ -174,6 +174,7 @@ export class LayawayComponent {
       label: 'Ver Detalle',
       icon: 'eye',
       variant: 'secondary',
+      opensDetail: true,
       action: (item: LayawayPlan) =>
         this.router.navigate(['/admin/orders/layaway', item.id]),
     },

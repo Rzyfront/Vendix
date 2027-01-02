@@ -100,6 +100,73 @@ describe('DateRangeCalendarComponent', () => {
     expect(emitted[0].start_date).toBe(from.toISOString().slice(0, 10));
   });
 
+  describe('atajo «24H» (QUI-1555)', () => {
+    const tz = 'America/Bogota';
+    const inputs = { timezone: tz, withTime: true, last24h: true, optional: true };
+    const none: DateRangeFilter = { start_date: '', end_date: '' };
+    const labels = () =>
+      Array.from(host().querySelectorAll<HTMLButtonElement>('.range-shortcut')).map((b) =>
+        b.textContent!.trim(),
+      );
+    const pick = (label: string) =>
+      click(
+        Array.from(host().querySelectorAll<HTMLButtonElement>('.range-shortcut')).find(
+          (b) => b.textContent!.trim() === label,
+        )!,
+      );
+
+    it('sólo sale donde se pide, junto a «Hoy»', async () => {
+      await setup(none, { ...inputs, last24h: false });
+      expect(labels()).not.toContain('24H');
+      fixture.componentRef.setInput('last24h', true);
+      await fixture.whenStable();
+      expect(labels().slice(0, 3)).toEqual(['Hoy', '24H', 'Ayer']);
+    });
+
+    it('aplica de ayer a esta hora hasta ahora, con su nombre', async () => {
+      await setup(none, inputs);
+      await pick('24H');
+      expect(host().querySelector('.range-shortcut--active')!.textContent!.trim()).toBe('24H');
+      expect(q('date-range-summary')!.textContent).toContain('Últimas 24 horas');
+      await click(q('date-range-apply'));
+      const [range] = emitted;
+      expect(range.preset).toBe('last24h');
+      const hours = (Date.parse(range.end_date) - Date.parse(range.start_date)) / 3_600_000;
+      expect(hours).toBe(24);
+      fixture.componentRef.setInput('value', range);
+      await fixture.whenStable();
+      expect(q('date-range-trigger')!.textContent).toContain('24H');
+    });
+
+    it('sus horas no pasan a otro atajo ni a un día elegido a mano', async () => {
+      await setup(none, inputs);
+      await pick('24H');
+      await pick('Hoy');
+      await click(q('date-range-apply'));
+      expect(emitted[0].preset).toBe('today');
+      expect(emitted[0].start_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      await click(q('date-range-trigger'));
+      await pick('24H');
+      fixture.componentInstance.selectDay('2026-12-03');
+      fixture.componentInstance.selectDay('2026-12-04');
+      await click(q('date-range-apply'));
+      expect(emitted[1]).toEqual({
+        start_date: '2026-12-03',
+        end_date: '2026-12-04',
+        preset: 'custom',
+      });
+    });
+
+    it('cambiar la hora a mano lo vuelve un rango fijo', async () => {
+      await setup(none, inputs);
+      await pick('24H');
+      await setTime('date-range-start-time', '00:01');
+      await click(q('date-range-apply'));
+      expect(emitted[0].preset).toBe('custom');
+      expect(emitted[0].start_date).toMatch(/T00:01$/);
+    });
+  });
+
   it('se maneja con el teclado y cambia de mes al salirse', async () => {
     await setup({ start_date: '2026-12-30', end_date: '2026-12-30' });
     const months = host().querySelector('.range-months')!;

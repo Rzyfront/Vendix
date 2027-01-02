@@ -33,12 +33,13 @@ import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter 
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
 import { separatorUsesOf } from '../normalize/semantic-types';
+import { isUnitTitle } from '../normalize/unit-columns';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
 import { ImportStagingDecisionsService, decisionColumn } from './import-staging-decisions.service';
-import { ImportStagingValidationService } from './import-staging-validation.service';
+import { ImportStagingValidationService, type StagingEditBatch } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
 import { stagingRowRef } from './import-staging-writer.service';
 import {
@@ -65,6 +66,7 @@ import {
 } from './staging-layout';
 import {
   IMPORT_PENDING_ANALYSIS_KEY,
+  MEASURE_CARD,
   STAGING_IGNORED_TABLE_STATUSES,
   STOCK_HISTORY_KEY,
   importPendingAnalysis,
@@ -347,6 +349,7 @@ export class ImportStagingService {
       } else if (body.set) {
         const set = body.set;
         let cursor: bigint | null = null;
+        const batch: StagingEditBatch = {};
         for (;;) {
           // Keyset cursor by id: a row whose error survives the value is not
           // read twice, and no query carries the ids already touched.
@@ -373,9 +376,10 @@ export class ImportStagingService {
           });
           cursor = ids[ids.length - 1];
           updated += rows.length;
-          if (!whole) await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id), { documents: false });
+          if (!whole) await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id), { documents: false, batch });
           if (rows.length < PAGE) break;
         }
+        await this.validation.closeBatch(bumped, tableId, batch);
       }
       if (updated > 0 && (body.exclude || whole)) await this.validation.revalidateTable(bumped, tableId);
       else if (updated > 0 && isDocumentTable(table)) await this.validation.validateDocuments(bumped, table.source_id);
@@ -698,7 +702,7 @@ export class ImportStagingService {
         const relationOf = new Map(before.filter((c) => c.field && c.relation).map((c) => [c.field as string, c.relation]));
         const stockFields = new Set(before.filter((c) => c.field && c.movement).map((c) => c.field as string));
         history = await this.view.readsAsHistory(bumped, fresh);
-        columns = withoutStock(autoMapColumns(columns, this.fields(table)), history).map((c) =>
+        columns = withoutStock(autoMapColumns(columns, this.fields(table), await this.unitCells(bumped, fresh, columns)), history).map((c) =>
           c.field && relationOf.has(c.field) ? { ...c, relation: relationOf.get(c.field) } : c,
         );
         await this.decisions.obsoleteColumns(run.id, tableId);
@@ -1094,6 +1098,9 @@ export class ImportStagingService {
           await this.saveColumns(run.id, table.id, columns.filter((c) => split || c.split_of !== Number(column)));
           await this.refreshNotices(run, table.id);
           await this.validation.revalidateTable(bumped, table.id);
+        } else if (card.kind === 'format' && column === MEASURE_CARD) {
+          // How its products are sold (u5-55): the rows are worked out again.
+          await this.validation.revalidateTable(bumped, table.id);
         } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
           // Same outcome as `PATCH …/relation` with `to_target: null`.
           const columns = await this.view.columnsOf(bumped, table);
@@ -1356,7 +1363,7 @@ export class ImportStagingService {
       movement: undefined,
       relation: undefined,
     }));
-    const mapped = autoMapColumns(columns, fields);
+    const mapped = autoMapColumns(columns, fields, await this.unitCells(run, table, columns));
     const decidedBy = record(table.decided_by);
     const rest = { ...decidedBy };
     delete rest.ignored_reason;
@@ -1415,7 +1422,7 @@ export class ImportStagingService {
   ): Promise<unknown[]> {
     const key = IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded;
     const stored = record(table.decided_by).notices;
-    const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format');
+    const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format' && decisionColumn(d.suggested) !== MEASURE_CARD);
     const settled = formats.length > 0 && formats.every((d) => d.status !== 'open');
     const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter(
       // What a target said of its table goes with it to no other module.
@@ -1431,6 +1438,11 @@ export class ImportStagingService {
       });
     });
     return found ? [...rest, { key }] : rest;
+  }
+
+  /** Cells of the table, when only they tell whether a column says a unit or a size («Medida»). */
+  private async unitCells(run: StagingRunRecord, table: StagingTableRecord, columns: readonly StagingColumn[]): Promise<ReadonlyMap<string, readonly string[]> | undefined> {
+    return columns.some((c) => !c.field && isUnitTitle(c.header)) ? this.view.samplesOf(run, table, columns, 50) : undefined;
   }
 
   /** The notices of a table after the person answered something about its columns. */

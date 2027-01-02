@@ -196,6 +196,11 @@ describe('PlatformInvoiceCreateComponent · resumen y FacturIA (render)', () => 
 
   /** QUI-1208 — 2,5 % hasta el 31-dic-2026 y 3 % desde el 1-ene-2027. */
   describe('retención que sigue la tabla oficial', () => {
+    // La página pide al abrir las tarifas de hoy. Si hoy fuera una de las fechas
+    // de la prueba, `reply` también respondería esa petición, ya cancelada.
+    beforeEach(() => jasmine.clock().mockDate(new Date('2026-12-31T17:00:00Z')));
+    afterEach(() => jasmine.clock().uninstall());
+
     const start = () => {
       const fixture = render();
       const page = fixture.componentInstance;

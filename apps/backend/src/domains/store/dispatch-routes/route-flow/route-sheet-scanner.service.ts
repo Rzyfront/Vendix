@@ -567,6 +567,7 @@ export class RouteSheetScannerService implements OnModuleInit {
     );
 
     let settled: Array<{ stop_id: number; result: string }>;
+    const collected_order_ids = new Set<number>();
     try {
       settled = await this.routeFlow.settleStopsAtomically(
         routeId,
@@ -584,6 +585,7 @@ export class RouteSheetScannerService implements OnModuleInit {
             },
           });
         },
+        collected_order_ids,
       );
     } catch (err) {
       // Nothing was applied: drop the orphan upload (best effort).
@@ -603,6 +605,7 @@ export class RouteSheetScannerService implements OnModuleInit {
       route_id: routeId,
       planilla_pdf_key: s3Key,
       settled,
+      collected_order_ids: [...collected_order_ids],
       skipped,
       errors: [] as Array<{ stop_id: number; message: string }>,
       route: route_updated,

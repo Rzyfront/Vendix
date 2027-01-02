@@ -54,8 +54,8 @@ export interface SettingsGroupDef {
   readonly industry?: SettingsIndustry;
   /** The screen shows these settings only when the kitchen prints (`kitchen_mode` `'physical'` or `'hybrid'`). */
   readonly paperKitchen?: boolean;
-  /** The screen shows these settings only to industries that have this module. */
-  readonly industryModule?: string;
+  /** The screen shows these settings only to industries that have this module (a list: any of them). */
+  readonly industryModule?: string | readonly string[];
   /** Module the person needs, when `menu` is an entry that gathers several. */
   readonly openModule?: string;
   /** The screen shows these settings only to the owner. */
@@ -719,6 +719,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['General › Facturación', 'Emisión automática de factura'],
         settings: [
           { id: 'emision-automatica', name: 'Emisión automática', hint: 'Factura al cobrar', keywords: 'factura electrónica pos' },
+          { id: 'envio-documento-soporte', name: 'Documentos soporte', hint: 'Enviarlos a la DIAN al crearlos', keywords: 'envío automático emisión nota de ajuste' },
           { id: 'fallo-emision', name: 'Si la factura falla', hint: 'Qué hacer cuando no se emite', keywords: 'error' },
         ],
       },
@@ -1400,7 +1401,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-dispatch',
-        industryModule: 'dispatch',
+        // También restaurantes: les quedan encendidos el tiquete y los platos al despachar.
+        industryModule: ['dispatch', 'restaurant_ops'],
         former: ['General › Logística', 'Despacho y Logística'],
         settings: [
           {
@@ -1411,6 +1413,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Crear remisión con ruta de despacho', 'Entrega completa', 'Enviar a despacho',
             ],
           },
+          { id: 'metodo-despacho', name: 'Método predeterminado', hint: 'Se salta la pregunta de cómo despachar', keywords: 'despachar entrega completa remisión' },
+          { id: 'tiquete-despacho', name: 'Imprimir tiquete de despacho', hint: 'Al vender, al despachar o ambos', keywords: 'impresión automática domicilio envío' },
+          { id: 'domiciliarios-rapidos', name: 'Domiciliarios rápidos', hint: 'Nombres de quien lleva los despachos', keywords: 'domiciliario repartidor mensajero' },
+        ],
+      },
+      {
+        id: 'despacho-platos',
+        label: 'Despachos',
+        tab: DISPATCH_TAB,
+        hosted: true,
+        menu: GENERAL,
+        route: LOGISTICA,
+        fragment: 'section-dispatch',
+        industry: 'restaurant',
+        settings: [
+          { id: 'entregar-platos', name: 'Entregar los platos al despachar', hint: 'Los marca como entregados', keywords: 'cocina kds despacho' },
         ],
       },
       {

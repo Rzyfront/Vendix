@@ -52,6 +52,8 @@ import { requiresPaymentRegistration } from '../../../domains/store/orders/order
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
+import type { DispatchTicketQueueService } from '../../../domains/store/vendix-print/services/dispatch-ticket-queue.service';
+import { unprintedTicketsNotice } from '../../../domains/store/vendix-print/utils/unprinted-tickets.util';
 import {
   StockControlReader,
   describeOff,
@@ -64,6 +66,12 @@ import {
   toolFailure,
   toolNextStep,
 } from '../tool-error-guide';
+import {
+  CHARGED_BUT_FAILED_NEXT_STEP,
+  CHARGED_BUT_FAILED_SUMMARY,
+  paymentWasApplied,
+} from '../bridge/bridge-charge-tickets';
+import { hasPaymentAppliedMark } from '../../../common/errors/mark-payment-applied.util';
 import { TOOL_ERROR_MESSAGES_ES } from '../tool-error-messages.es';
 import { findCashSessionBlock } from './tool-write-helpers';
 import { ReadBack, cautionSummary, readBack, warningsLine } from './read-back';
@@ -94,6 +102,7 @@ export interface OrdersToolDeps {
   dispatchNotesService: DispatchNotesService;
   sessionsService: SessionsService;
   orderFlowService: OrderFlowService;
+  dispatchTickets: DispatchTicketQueueService;
   refundFlowService: RefundFlowService;
   stockValidatorService: StockValidatorService;
   ordersBulkService: OrdersBulkService;
@@ -517,6 +526,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
     dispatchNotesService,
     sessionsService,
     orderFlowService,
+    dispatchTickets,
     refundFlowService,
     stockValidatorService,
     ordersBulkService,
@@ -2060,9 +2070,17 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               next_step: partialBlock.next_step,
             });
           }
-          await orderFlowService.payOrder(orderId, validated.dto);
+          const paid = (await orderFlowService.payOrder(orderId, validated.dto)) as
+            | { payment?: { id?: number }; awaiting_transfer?: boolean }
+            | undefined;
+          // Solo el cobro en línea por pasarela (Wompi, billetera) devuelve el id del pago.
+          const onlineId = validated.dto.payment_type === 'online' ? paid?.payment?.id : undefined;
+          // La transferencia espera al banco: el panel la sigue para sacar el ticket al validarse.
+          const transfer = paid?.awaiting_transfer === true;
           const seen = new Set((fresh.payments ?? []).map((p: any) => p.id));
+          let paymentId: number | undefined;
           const check = await readOrderBack(orderId, (order) => {
+            paymentId = (order.payments ?? []).find((p: any) => !seen.has(p.id))?.id;
             const waiting = (order.payments ?? []).filter(
               (p: any) =>
                 (!seen.has(p.id) && ['pending', 'authorized'].includes(p.state)) ||
@@ -2080,6 +2098,14 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
           return JSON.stringify({
             cobro: { order_id: orderId },
+            // Para que el panel saque el ticket de este cobro.
+            ticket_cobro: onlineId
+              ? { order_id: orderId, payment_id: onlineId, pending: true }
+              : {
+                  order_id: orderId,
+                  payment_id: (transfer ? paid?.payment?.id : undefined) ?? paymentId,
+                  ...(transfer && { awaiting_transfer: true }),
+                },
             ...check,
             ...(check.verificado && {
               next_step: check.quedo.cobro_por_confirmar
@@ -2095,6 +2121,17 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ),
           });
         } catch (error: any) {
+          // El cobro quedó aunque falló un paso posterior: no se reporta como fallo.
+          if (hasPaymentAppliedMark(error) || paymentWasApplied(error?.getResponse?.())) {
+            return JSON.stringify({
+              applied: true,
+              payment_applied: true,
+              cobro: { order_id: orderId },
+              ticket_cobro: { order_id: orderId },
+              summary: CHARGED_BUT_FAILED_SUMMARY,
+              next_step: CHARGED_BUT_FAILED_NEXT_STEP,
+            });
+          }
           const info = describeToolError(error);
           const refusal = await refusalCode(error, orderId, before);
           if (isStockShortage(info.code)) {
@@ -2291,6 +2328,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           }
           before = orderFootprint(fresh);
           await orderFlowService.shipOrder(orderId, validated.dto);
+          // Sin pantalla que lo imprima: lo encola el servidor. Nunca lanza.
+          const tickets = await dispatchTickets.printShipped(orderId);
           const check = await readOrderBack(orderId, (order) => ({
             numero: order.order_number,
             estado: String(order.state),
@@ -2306,6 +2345,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               ['shipped', 'delivered', 'finished'],
               'La orden quedó despachada y sus reservas de stock se consumieron.',
             ),
+            ...unprintedTicketsNotice(tickets, 'La orden quedó despachada'),
           });
         } catch (error: any) {
           const info = describeToolError(error);

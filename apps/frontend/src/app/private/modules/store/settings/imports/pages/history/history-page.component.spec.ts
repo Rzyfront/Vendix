@@ -24,7 +24,6 @@ import { ImportHistoryPageComponent, type ImportHistoryItem } from './history-pa
 
 const HISTORY = `${environment.apiUrl}/store/imports/history`;
 const LOADS = `${environment.apiUrl}/store/bulk-uploads`;
-const YEAR = new Date().getFullYear();
 
 const importRow = (over: Record<string, unknown> = {}): ImportHistoryRow =>
   ({
@@ -33,7 +32,7 @@ const importRow = (over: Record<string, unknown> = {}): ImportHistoryRow =>
     number: 124,
     public_id: 'run-124',
     log_id: null,
-    created_at: `${YEAR}-01-05T03:00:00.000Z`,
+    created_at: '2026-01-05T03:00:00.000Z',
     user_name: 'Ana Ruiz',
     is_me: true,
     files: [{ name: 'productos_siigo.xlsx', chat_attachment: null }],
@@ -80,6 +79,8 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
   let permissions: string[];
 
   beforeEach(async () => {
+    // Solo la fecha queda fija (sin `install`): `settle` usa temporizadores reales.
+    jasmine.clock().mockDate(new Date('2026-12-31T17:00:00Z'));
     permissions = ['store:imports:use'];
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info']);
     TestBed.configureTestingModule({
@@ -101,7 +102,10 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     router = TestBed.inject(Router);
   });
 
-  afterEach(() => http.verify({ ignoreCancelled: true }));
+  afterEach(() => {
+    jasmine.clock().uninstall();
+    http.verify({ ignoreCancelled: true });
+  });
 
   const root = (): HTMLElement => harness.fixture.nativeElement;
   const historyRequest = (): TestRequest => http.expectOne((req) => req.url === HISTORY);
@@ -121,8 +125,24 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     harness.fixture.debugElement.query(By.directive(ResponsiveDataViewComponent)).componentInstance;
   /** The mobile cards always paint; the table waits for the viewport. */
   const cards = (): HTMLElement[] => Array.from(root().querySelectorAll<HTMLElement>('app-item-list .item-card'));
-  const labelled = (label: string, scope: ParentNode = root()): HTMLButtonElement | null =>
-    scope.querySelector<HTMLButtonElement>(`app-item-list button[aria-label="${label}"]`);
+  const menus = (): HTMLButtonElement[] =>
+    Array.from(root().querySelectorAll<HTMLButtonElement>('app-item-list [data-testid="row-actions-trigger"]'));
+  /** La acción de una tarjeta: el botón directo si es la única, o la opción de su menú «⋯» (que queda abierto). */
+  const labelled = (label: string): HTMLButtonElement | null => {
+    const direct = root().querySelector<HTMLButtonElement>(`app-item-list button[aria-label="${label}"]`);
+    if (direct) return direct;
+    for (const trigger of menus()) {
+      trigger.click();
+      harness.detectChanges();
+      const option = document.querySelector<HTMLButtonElement>(
+        `[data-testid="row-actions-menu"] [role="menuitem"][aria-label="${label}"]`,
+      );
+      if (option) return option;
+      trigger.click();
+      harness.detectChanges();
+    }
+    return null;
+  };
   const buttonByText = (text: string): HTMLButtonElement | undefined =>
     Array.from(root().querySelectorAll('button')).find((button) => button.textContent?.trim() === text);
   const stats = (): string[] =>
@@ -238,7 +258,7 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
       data: {
         id: 31, upload_type: 'customers', file_name: 'clientes.xlsx', total_rows: 230, successful_rows: 228,
         created_rows: null, failed_rows: 2, skipped_rows: 0, status: 'partial', result_reference: null,
-        user_name: 'Luis', created_at: `${YEAR}-01-05T03:00:00.000Z`,
+        user_name: 'Luis', created_at: '2026-01-05T03:00:00.000Z',
       },
     });
     await settle();
@@ -309,7 +329,8 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
       permissions.push('store:imports:archive:read');
       page().load();
       await answer(historyRequest(), [importRow({ status: 'ready' }), loadRow()]);
-      expect(root().querySelectorAll('app-item-list button[aria-label^="Archivo original"]').length).toBe(0);
+      expect(labelled(LABEL)).toBeNull();
+      expect(menus().length).toBe(0);
     });
   });
 
@@ -329,7 +350,8 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     it('solo sale en las filas que el servidor lo permite, con su nombre completo', async () => {
       await open([draft(), importRow({ key: 'import:x', public_id: 'x', number: 123, status: 'ready' }), loadRow()]);
       expect(labelled('Descartar importación #124')).not.toBeNull();
-      expect(root().querySelectorAll('app-item-list button[aria-label^="Descartar"]').length).toBe(1);
+      // Las otras dos solo ofrecen «Ver», como botón directo.
+      expect(menus().length).toBe(1);
     });
 
     it('pide confirmación; «Volver» no descarta y «Descartar» sí, y refresca la lista', async () => {

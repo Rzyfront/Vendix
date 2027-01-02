@@ -3,6 +3,7 @@ import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { DispatchNotesModule } from '../dispatch-notes/dispatch-notes.module';
 import { DispatchRoutesModule } from '../dispatch-routes/dispatch-routes.module';
+import { VendixPrintModule } from '../vendix-print/vendix-print.module';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { CarrierDeliveryController } from './carrier-delivery.controller';
 import { CarrierDeliveryService } from './carrier-delivery.service';
@@ -27,6 +28,7 @@ import { CarrierPoolSseListener } from './carrier-pool-sse.listener';
     PrismaModule,
     DispatchNotesModule,
     DispatchRoutesModule,
+    VendixPrintModule,
   ],
   controllers: [CarrierDeliveryController],
   providers: [

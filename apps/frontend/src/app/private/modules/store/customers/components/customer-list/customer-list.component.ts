@@ -534,6 +534,7 @@ export class CustomerListComponent implements OnInit {
       tooltip: 'Ver detalle',
       icon: 'eye',
       variant: 'secondary',
+      opensDetail: true,
       action: (row: any) => this.viewDetail.emit(row),
     },
     {

@@ -459,7 +459,7 @@ export class StorePaymentMethodsService {
 
     if (method._count.payments > 0) {
       throw new BadRequestException(
-        `Cannot remove payment method because it has been used in ${method._count.payments} payment(s). You can disable it instead.`,
+        `Ese método de pago ya se usó en ${method._count.payments} pago(s) y no se puede quitar. Desactívalo.`,
       );
     }
 

@@ -2,6 +2,11 @@ import { COUNTER_SALE_WHERE, isCounterSale, type SaleLaneOrder } from '../shared
 import { currentCollectorUserId } from '../../sellers/payment-collector.util';
 import { chargeSavedOrderWithSeller, readSellerCodePolicy } from '../../sellers/pos-seller.util';
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
+import {
+  LEFT_TO_DISPATCH_LINE_SELECT,
+  LEFT_TO_DISPATCH_NOTE_SELECT,
+  linesLeftToDispatch,
+} from '../../dispatch-notes/utils/pending-order-lines.util';
 import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance, liveDepositAdvanceIds } from './utils/deposit-advance-guard.util';
 import { ORDER_ITEM_CANCELLED_EVENT, OrderItemCancelledEvent } from './order-item-cancelled.event';
 import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
@@ -38,6 +43,7 @@ import {
   returnedRefunds,
 } from '../shared/emptied-order.util';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
+import { unitsNeverOut, withReturnedUnits } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { restockAtSoldCost, restockLeafAtCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
 import {
   ORDER_ITEM_RESTOCK_COST_EVENT,
@@ -89,6 +95,7 @@ import {
   canDirectDeliver,
   canCollectViaShip,
   hasKitchenLinesAwaitingHandoff,
+  kitchenDispatchBlocker,
   computePendingOrderFingerprint,
   describeKitchenHandoffBlocker,
   kitchenHandoffBlocker,
@@ -146,6 +153,7 @@ import {
   resolveTipPolicy,
 } from '@common/utils/tip.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { markPaymentApplied } from 'src/common/errors/mark-payment-applied.util';
 import type { ErrorCodeEntry } from 'src/common/errors/error-codes';
 import { FinancialSplitErrors } from 'src/common/errors/financial-split-error-codes';
 import {
@@ -222,6 +230,7 @@ import { requestAutoDelivery, type AutoDeliveryTrigger } from '../../kitchen-fir
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { DELIVERY_REOPENED_ACTION } from '../../kitchen-fire/kds-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { loadDeliverDishesPolicy } from '../../settings/utils/dispatch-kitchen-policy.util';
 import {
   autoFireSourceOf,
   autoFiresSource,
@@ -753,6 +762,35 @@ export interface KitchenBridgeResult {
   transitioned: boolean;
   previousState: order_state_enum | null;
 }
+
+/** Una orden con algo despachado que todavía puede ponerse al día. La enviada con algo por salir tampoco se cierra sola. */
+const AWAITING_DISPATCH_STATES: order_state_enum[] = ['processing', 'pending_payment', 'shipped'];
+/**
+ * Lo que ya salió de la tienda. Una remisión confirmada que espera repartidor, o
+ * en una planilla sin despachar, sigue en la tienda: la pone al día su salida.
+ */
+export const SENT_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
+  OR: [
+    { status: { in: ['delivered', 'invoiced'] } },
+    {
+      status: 'confirmed',
+      NOT: {
+        OR: [
+          { order: { dispatch_pool_at: { not: null }, claimed_by_carrier_user_id: null } },
+          { dispatch_route_stops: { some: { ...activeStopWhere(), route: { status: 'draft' } } } },
+          // Su última parada se liberó o la rechazaron: volvió a la tienda.
+          { dispatch_route_stops: { some: {}, none: activeStopWhere() } },
+        ],
+      },
+    },
+  ],
+};
+/** Lo contrario: remisiones vigentes de la orden que siguen en la tienda. */
+export const IN_STORE_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
+  status: { in: ['draft', 'confirmed'] },
+  ...NOT_ANNEXED_REPLACEMENT_WHERE,
+  NOT: SENT_NOTE_WHERE,
+};
 
 /**
  * Monotonic reconciliation ladder for `reconcileOrderFromDispatch`.
@@ -3289,8 +3327,17 @@ export class OrderFlowService {
     let draftStoreId: number | null = null;
     let paymentPersisted = false;
     let paymentCompensated = false;
+    // Ya se devolvió la orden: otra caja puede haberla tomado, no se devuelve dos veces.
+    let claimRestored = false;
     // QUI-1488 — total y propina de una orden que ya espera una transferencia.
     let awaitedTotals: Prisma.ordersUncheckedUpdateManyInput | null = null;
+    const restoreAwaitedTotals = async (): Promise<void> => {
+      if (!awaitedTotals) return;
+      await this.prisma.orders.updateMany({
+        where: { id: orderId, state: 'processing' },
+        data: { ...awaitedTotals, updated_at: new Date() },
+      });
+    };
     try {
     let order = await this.getOrder(orderId);
     draftStoreId = order.store_id;
@@ -3857,6 +3904,41 @@ export class OrderFlowService {
       routeUndelivered: routeUndelivered.gt(0),
       financialIdempotencyKey: this.buildPayIdempotencyKey(orderId, dto.idempotency_key),
     };
+    // El cupón se consume con los tramos ya guardados: si lo rechaza, se
+    // compensan y la orden vuelve a su estado («la orden NO queda pagada»).
+    const commitCouponOrCompensate = async (
+      legPayments: Parameters<OrderFlowService['cancelLegPayments']>[0],
+    ): Promise<void> => {
+      try {
+        await this.commitCouponUseForOrder(orderId);
+      } catch (error) {
+        await this.cancelLegPayments(legPayments, 'coupon_commit_blocked');
+        paymentCompensated = true;
+        // El borrador lo reabre el catch externo (libera además sus reservas).
+        if (preClaimState !== 'draft') {
+          // Antes del estado: solo se devuelve mientras la orden sigue tomada.
+          try {
+            await restoreAwaitedTotals();
+          } catch (totalsError) {
+            this.logger.error(
+              `[flow/pay coupon totals] order=${orderId}: ${(totalsError as Error)?.message ?? totalsError}`,
+            );
+          }
+          await this.restorePreClaimState(orderId, preClaimState);
+          claimRestored = true;
+        }
+        try {
+          await this.cancelDeferredCashSignalAfterRestore(
+            order.store_id, orderId, legPayments, paymentHistoryCtx, preClaimState,
+          );
+        } catch (signalError) {
+          this.logger.error(
+            `[flow/pay coupon deferred cash signal] order=${orderId}: ${(signalError as Error)?.message ?? signalError}`,
+          );
+        }
+        throw error;
+      }
+    };
     // Fase 2 paso 5 — carril "registrar pago": SÓLO aquí `dto.amount` define lo
     // cobrado. Cubre el marcador manual y los parciales siguientes (el primer
     // registro ya anuló el marcador, así que `pending_payment` + abonos
@@ -4291,15 +4373,16 @@ export class OrderFlowService {
       );
       paymentPersisted = true;
 
+      // Round 1 MAJOR #13 — cupón en `flow/pay` (shipped):
+      // si la orden trae `coupon_id` y no existe `coupon_uses` aún,
+      // crea la fila + incrementa `current_uses` UNA vez. Va antes de mover
+      // estado y marcadores para poder compensar.
+      await commitCouponOrCompensate(legPayments);
+
       // The claim temporarily moved shipped -> processing. Restore its
       // logistics state and persist the settled balance with the payment.
       await this.updateOrderState(orderId, 'shipped', settledBalanceMetadata, { historyFromState: preClaimState });
       await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
-
-      // Round 1 MAJOR #13 — cupón en `flow/pay` (shipped):
-      // si la orden trae `coupon_id` y no existe `coupon_uses` aún,
-      // crea la fila + incrementa `current_uses` UNA vez.
-      await this.commitCouponUseForOrder(orderId);
 
       const updatedOrder = await this.prisma.orders.findFirst({
         where: { id: orderId },
@@ -4356,7 +4439,7 @@ export class OrderFlowService {
       );
       paymentPersisted = true;
 
-      await this.commitCouponUseForOrder(orderId);
+      await commitCouponOrCompensate(legPayments);
 
       let updatedOrder;
       try {
@@ -4429,7 +4512,7 @@ export class OrderFlowService {
       );
       paymentPersisted = true;
 
-      await this.commitCouponUseForOrder(orderId);
+      await commitCouponOrCompensate(legPayments);
 
       let updatedOrder;
       let paymentFinishPending = false;
@@ -4503,7 +4586,7 @@ export class OrderFlowService {
 
       // Round 1 MAJOR #13 — cupón en `flow/pay` (direct):
       // consume una vez si la orden aún no tiene `coupon_uses` para este cupón.
-      await this.commitCouponUseForOrder(orderId);
+      await commitCouponOrCompensate(legPayments);
 
       // Only auto-finish for direct_delivery (POS) or other (no shipping method).
       // Orders with home_delivery or pickup need fulfillment stages.
@@ -4876,7 +4959,7 @@ export class OrderFlowService {
       // projection fails. A pre-payment failure must reopen every claimed
       // state, not only draft: otherwise an invalid payment method strands a
       // created order in processing with zero payments (and allows finishing).
-      if (!paymentPersisted || paymentCompensated) {
+      if (!claimRestored && (!paymentPersisted || paymentCompensated)) {
         try {
           if (preClaimState === 'draft' && draftStoreId != null) {
             await this.compensateClaimedDraftPayment(
@@ -4885,12 +4968,7 @@ export class OrderFlowService {
               draftReservations,
             );
           } else {
-            if (awaitedTotals) {
-              await this.prisma.orders.updateMany({
-                where: { id: orderId, state: 'processing' },
-                data: { ...awaitedTotals, updated_at: new Date() },
-              });
-            }
+            await restoreAwaitedTotals();
             await this.restorePreClaimState(orderId, preClaimState);
           }
         } catch (compensationError) {
@@ -4936,8 +5014,9 @@ export class OrderFlowService {
   }
 
   /** A projection error is reported after the payment has committed; it must
-   * never enter the charge/finish compensation path. */
-  private async projectPaidOrderToTable(orderId: number, paymentId: number | null): Promise<void> {
+   * never enter the charge/finish compensation path. The error says whether THIS
+   * call collected (`details.payment_applied`), so the screen still prints its ticket. */
+  private async projectPaidOrderToTable(orderId: number, paymentId: number | null, paymentApplied = true): Promise<void> {
     // Resolve lazily: TableSessionsService itself injects OrderFlowService, so
     // constructor injection here would create a provider (and CJS) cycle.
     // Legacy service-only specs construct this class without Nest's ModuleRef.
@@ -4956,7 +5035,11 @@ export class OrderFlowService {
         `[flow/pay table projection failed] order=${orderId} payment=${paymentId}: ${(error as Error)?.message ?? String(error)}`,
         error instanceof Error ? error.stack : undefined,
       );
-      throw new VendixHttpException(ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001);
+      throw new VendixHttpException(
+        ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001,
+        undefined,
+        paymentApplied ? { payment_applied: true } : undefined,
+      );
     }
   }
 
@@ -5373,7 +5456,7 @@ export class OrderFlowService {
       await this.emitPosSaleCompletedIfFullyPaid(orderId, 'pay_order.finish_resumed');
     }
     if (marker.payment_ids[0] != null) {
-      await this.projectPaidOrderToTable(orderId, marker.payment_ids[0]);
+      await this.projectPaidOrderToTable(orderId, marker.payment_ids[0], false);
     }
   }
 
@@ -5629,11 +5712,19 @@ export class OrderFlowService {
     if (atTable) {
       const tableSessions = this.resolveTableSessions();
       if (!tableSessions) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
-      await tableSessions.confirmBankVerifiedPayment(orderId, atTable.id, {
+      const confirmed = await tableSessions.confirmBankVerifiedPayment(orderId, atTable.id, {
         automatic: opts?.automatic,
         onConfirmed: opts?.onConfirmed,
       });
-      return { ...(await this.getOrder(orderId)), payment_confirmation_applied: true };
+      // La cuenta de la mesa sigue abierta: confirmar este pago no factura.
+      return {
+        ...(await this.getOrder(orderId)),
+        // `false`: el mesero lo confirmó a la vez, y su equipo ya sacó el ticket.
+        payment_confirmation_applied: !(
+          'payment_confirmation_applied' in confirmed && confirmed.payment_confirmation_applied === false
+        ),
+        invoice: false as const,
+      };
     }
     // QUI-1197: validar una transferencia desde Pagos es cobrar como en
     // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
@@ -5883,7 +5974,9 @@ export class OrderFlowService {
           const paymentId = settledPayments.reduce((latest, payment) =>
             payment.id > latest.id ? payment : latest,
           ).id;
-          await this.projectPaidOrderToTable(orderId, paymentId);
+          // Cobró esta llamada, o la pasarela que la originó; una orden ya saldada, no.
+          const collected = result.confirmedPaymentId != null || (result.applied && opts?.source === 'webhook');
+          await this.projectPaidOrderToTable(orderId, paymentId, collected);
         }
       } catch (error) {
         // Do not hide a committed payment or skip its remaining post-commit
@@ -5891,6 +5984,8 @@ export class OrderFlowService {
         projectionError = error instanceof VendixHttpException
           ? error
           : new VendixHttpException(ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001);
+        // El pago ya se confirmó aquí: la pantalla saca su ticket aunque falle este paso.
+        if (result.confirmedPaymentId != null) markPaymentApplied(projectionError);
       }
     }
     for (const effect of afterCommit) await effect();
@@ -6037,7 +6132,12 @@ export class OrderFlowService {
     if (projectionError) throw projectionError;
     // Explicit result for callbacks: a no-op on a cancelled order is NOT a
     // successful confirmation. Existing HTTP callers still receive an order.
-    return { ...result.order, payment_confirmation_applied: result.applied };
+    return {
+      ...result.order,
+      payment_confirmation_applied: result.applied,
+      // `false`: la orden avanzó, pero el dinero ya estaba («Addi me la pagó»). Sin cobro no hay ticket.
+      payment_collected: result.confirmedPaymentId != null,
+    };
   }
 
   /**
@@ -7195,6 +7295,14 @@ export class OrderFlowService {
     const hasPendingKitchen = hasKitchenLinesAwaitingHandoff(itemsWithKitchen, {
       isRestaurant: storeIsRestaurant((order as any).stores?.industries),
     });
+    // «Despachar» puede entregar platos por su cuenta; sin platos por entregar
+    // no hace falta leer el ajuste.
+    const hasKitchenBlockingDispatch =
+      hasPendingKitchen &&
+      kitchenDispatchBlocker(itemsWithKitchen, {
+        isRestaurant: storeIsRestaurant((order as any).stores?.industries),
+        deliverDishes: await loadDeliverDishesPolicy(this.prisma, order.store_id),
+      }) !== null;
     const offersDispatchFlow = requiresDispatch || isKitchenOrder;
 
     const snapshot: OrderActionSnapshot & {
@@ -7202,12 +7310,14 @@ export class OrderFlowService {
       shipping_method_id?: number | null;
       payment_form?: string | null;
       isKitchenOrder?: boolean;
+      hasKitchenBlockingDispatch?: boolean;
       hasOrderItems?: boolean;
       remaining_balance?: Prisma.Decimal | number | string | null;
     } = {
       ...order,
       refunds,
       hasPendingKitchen,
+      hasKitchenBlockingDispatch,
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
       // Only the refund predicate reads it: resolved for the refundable states alone.
@@ -7683,6 +7793,9 @@ export class OrderFlowService {
         state: true,
         delivery_type: true,
         order_number: true,
+        store_id: true,
+        // En la misma consulta: dice si hay despachos con los que ponerse al día.
+        _count: { select: { dispatch_notes: { where: SENT_NOTE_WHERE } } },
       },
     });
     if (!order) {
@@ -7773,12 +7886,45 @@ export class OrderFlowService {
     autoDelivery?: AutoDeliveryTrigger,
   ): Promise<void> {
     try {
-      await (autoDelivery
+      const { order, transitioned } = await (autoDelivery
         ? this.syncOrderDeliveryFromItems(orderId, direction, {}, autoDelivery)
         : this.syncOrderDeliveryFromItems(orderId, direction));
+      // Misma regla que `reconcileIfNothingLeftToDispatch`, con lo ya leído: la
+      // mayoría de las ventas no lleva remisión y no paga otra consulta.
+      if (
+        direction === 'advance' &&
+        !transitioned &&
+        AWAITING_DISPATCH_STATES.includes(order?.state) &&
+        order._count?.dispatch_notes > 0
+      ) {
+        await this.reconcileOrderFromDispatch(orderId, order.store_id);
+      }
     } catch (error) {
       this.logger.warn(
         `Delivery sync (${direction}) failed for order #${orderId}: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * La orden espera a que salga todo lo suyo. Si lo que faltaba se canceló, se
+   * reembolsó o se entregó a mano, ninguna otra remisión la moverá: se pone al
+   * día aquí. Va después de guardar y nunca falla la acción que la llama.
+   */
+  async reconcileIfNothingLeftToDispatch(orderId: number): Promise<void> {
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: {
+          id: orderId,
+          state: { in: AWAITING_DISPATCH_STATES },
+          dispatch_notes: { some: SENT_NOTE_WHERE },
+        },
+        select: { store_id: true },
+      });
+      if (order?.store_id) await this.reconcileOrderFromDispatch(orderId, order.store_id);
+    } catch (error) {
+      this.logger.warn(
+        `Dispatch reconcile failed for order #${orderId}: ${(error as Error).message}`,
       );
     }
   }
@@ -11110,10 +11256,25 @@ export class OrderFlowService {
           );
         }
       }
+      // Remitida en parte: lo que nunca salió de la tienda no vuelve, solo suelta su
+      // apartado, también con «waste»: sigue en existencias.
+      const cancelledUnits = partialUnits ?? Number(line.quantity);
+      const inStoreUnits =
+        !preparedDish && line.inventory_committed
+          ? ((
+              await unitsNeverOut(tx, {
+                order_id: orderId,
+                lines: [{ id: orderItemId, quantity: line.quantity, returning: cancelledUnits }],
+              })
+            ).get(orderItemId) ?? 0)
+          : 0;
+      // Sin la marca (remisión anulada) no hay nada afuera: tampoco vuelve nada.
+      const unitsKeptInStore =
+        !preparedDish && !line.inventory_committed ? cancelledUnits : inStoreUnits;
       // QUI-1419 — cada unidad vuelve al costo de la salida que la sacó.
       const parts =
         destination === 'restock'
-          ? await returnedParts(tx, line, partialUnits ?? Number(line.quantity))
+          ? await returnedParts(tx, line, cancelledUnits - inStoreUnits || cancelledUnits)
           : [];
       /** Costo de lo que volvió, sin los platos: esos dejan su propia auditoría. */
       let returnedCost = 0;
@@ -11155,7 +11316,11 @@ export class OrderFlowService {
         // shipped commit-on-delivery) never removed anything from on_hand —
         // adding stock back would fabricate units that were never taken.
         const unitsBefore = line.stock_units_consumed ?? line.quantity;
-        const restockQty = partial ? partial.split.releaseStockUnits : unitsBefore;
+        const cancelledStock = partial ? partial.split.releaseStockUnits : unitsBefore;
+        const inStoreStock =
+          inStoreUnits > 0 ? Math.round((cancelledStock * inStoreUnits) / cancelledUnits) : 0;
+        const releaseQty = line.inventory_committed ? inStoreStock : cancelledStock;
+        const restockQty = cancelledStock - inStoreStock;
         if (line.inventory_committed) {
           if (destination === 'restock' && restockQty > 0) {
             const locationId =
@@ -11188,7 +11353,8 @@ export class OrderFlowService {
           }
           // destination === 'waste': stock was already deducted at commit
           // and stays consumed (merma) — nothing to undo here.
-        } else if (restockQty > 0) {
+        }
+        if (releaseQty > 0) {
           // Never committed — nothing was deducted, only (maybe) reserved.
           // Release that reservation (regardless of destination) instead of
           // either inventing stock or leaving it held forever.
@@ -11197,7 +11363,7 @@ export class OrderFlowService {
             orderId,
             orderItem.product_id,
             orderItem.product_variant_id ?? undefined,
-            restockQty,
+            releaseQty,
             'cancelled',
             tx,
           );
@@ -11208,7 +11374,7 @@ export class OrderFlowService {
               orderItemId,
               comboProductId: orderItem.product_id,
               unitsBefore,
-              unitsAfter: unitsBefore - restockQty,
+              unitsAfter: unitsBefore - releaseQty,
             });
           }
         }
@@ -11296,6 +11462,8 @@ export class OrderFlowService {
             quantity_before: freshItem!.quantity,
             quantity_cancelled: partialUnits,
             quantity_after: partial.split.keepUnits,
+            // Las que seguían en la tienda: el inventario no las cuenta como devueltas.
+            ...(unitsKeptInStore > 0 ? { units_never_out: unitsKeptInStore } : {}),
             ...partial.cancelledMoney,
             ...(!preparedDish && pendingCost > 0
               ? { [DELIVERED_STOCK_COST_KEY]: -pendingCost }
@@ -11478,6 +11646,8 @@ export class OrderFlowService {
       requestKitchenPrint(this.eventEmitter, { store_id: order.store_id, order_id: orderId });
     }
     if (closesSale) await this.closeMarkedSale(orderId);
+    // A domicilio, lo «entregado» en cocina podía ser lo único que faltaba por salir.
+    await this.reconcileIfNothingLeftToDispatch(orderId);
 
     return {
       ...(await this.getOrder(orderId)),
@@ -12003,7 +12173,7 @@ export class OrderFlowService {
 
     this.validateTransition(order.state as OrderState, 'finished');
     // El abono de Cartera no pasó por la mesa: queda pagada antes de cerrar la orden.
-    if (settledCredit) await this.projectPaidOrderToTable(orderId, null);
+    if (settledCredit) await this.projectPaidOrderToTable(orderId, null, false);
     const metadata = { finished_at: new Date() };
     const updatedOrder = await (automatic
       ? this.updateOrderState(orderId, 'finished', metadata, automatic)
@@ -12090,6 +12260,14 @@ export class OrderFlowService {
    *   - Cap when an OPEN route (draft/dispatched/in_transit) still holds any of
    *     the notes: `on_close` → cap at `shipped`; `live` → cap at `delivered`.
    *     No open route → no cap.
+   *   - Cap at `processing` while units are left to dispatch and the order is
+   *     not `shipped` yet ({@link linesLeftToDispatch}), or while another
+   *     remisión is still in the store ({@link IN_STORE_NOTE_WHERE}): a partial
+   *     dispatch never ships or closes the order. One already `shipped` stays
+   *     there: a person delivers or finishes it.
+   *   - `note_voided`: a remisión was just voided. If a `shipped` order has units
+   *     left to dispatch again, it goes back to the pre-dispatch floor, where it
+   *     admits another remisión.
    *
    * Best-effort: any failure is logged and swallowed (never rethrown), mirroring
    * the dispatch-route COD listener — a reconciliation glitch must not break the
@@ -12098,6 +12276,7 @@ export class OrderFlowService {
   async reconcileOrderFromDispatch(
     order_id: number,
     store_id: number,
+    options: { note_voided?: boolean } = {},
   ): Promise<void> {
     try {
       const order = await this.prisma.orders.findFirst({
@@ -12108,7 +12287,8 @@ export class OrderFlowService {
           delivery_type: true,
           remaining_balance: true,
           order_items: {
-            select: { cancelled_at: true, quantity: true, refunded_qty: true },
+            select: LEFT_TO_DISPATCH_LINE_SELECT,
+            orderBy: { id: 'asc' },
           },
         },
       });
@@ -12149,15 +12329,27 @@ export class OrderFlowService {
           status: { not: 'voided' },
           ...NOT_ANNEXED_REPLACEMENT_WHERE,
         },
-        select: { id: true, status: true },
+        select: LEFT_TO_DISPATCH_NOTE_SELECT,
       });
-      if (notes.length === 0) {
+      const shippedRank = RECONCILE_LADDER.indexOf('shipped');
+      const hasUnitsLeft =
+        currentRank <= shippedRank &&
+        linesLeftToDispatch(
+          order.order_items,
+          await withReturnedUnits(this.prisma, order_id, notes),
+          order.delivery_type,
+        ).length > 0;
+      if (
+        notes.length === 0 ||
+        (options.note_voided && currentState === 'shipped' && hasUnitsLeft)
+      ) {
         // Cero remisiones activas que respalden la orden. Si está en un peldaño
         // derivado-de-despacho (shipped/delivered/finished), la fuente-de-verdad
         // de despacho dice "no hay despacho" → revertir al piso pre-despacho.
-        // Este es el ÚNICO caso donde el reconciliador retrocede, y sólo puede
-        // dispararse al anular la última remisión (las demás rutas siempre
-        // entran con notes>0), por lo que no introduce downgrades espurios. Va
+        // Igual si se anula una de varias y lo suyo vuelve a quedar por remitir:
+        // `createFromOrder` no admite una orden enviada, así que ahí se trababa.
+        // Son los ÚNICOS casos donde el reconciliador retrocede, y sólo al anular
+        // (las demás rutas entran con notes>0 y sin `note_voided`). Va
         // por updateOrderState directo (sin validateTransition) para no tener que
         // abrir 'shipped'→'processing' en VALID_TRANSITIONS. Idempotente: una
         // segunda corrida ve la orden ya en el piso (currentRank == floorRank) →
@@ -12167,7 +12359,6 @@ export class OrderFlowService {
           ? 'processing'
           : 'pending_payment';
         const floorRank = RECONCILE_LADDER.indexOf(floorState);
-        const shippedRank = RECONCILE_LADDER.indexOf('shipped');
         if (currentRank >= shippedRank && currentRank > floorRank) {
           await this.updateOrderState(
             order_id,
@@ -12179,7 +12370,7 @@ export class OrderFlowService {
             { source: 'listener' },
           );
           this.logger.log(
-            `[reconcileOrderFromDispatch] order #${order_id} reverted '${currentState}' → '${floorState}' (no active remisión) (store #${store_id})`,
+            `[reconcileOrderFromDispatch] order #${order_id} reverted '${currentState}' → '${floorState}' (${notes.length === 0 ? 'no active remisión' : 'units left to dispatch'}) (store #${store_id})`,
           );
         }
         return;
@@ -12230,6 +12421,26 @@ export class OrderFlowService {
             ? RECONCILE_LADDER.indexOf('delivered')
             : RECONCILE_LADDER.indexOf('shipped');
         cappedRank = Math.min(cappedRank, capRank);
+      }
+
+      // Un despacho parcial no envía la orden: con unidades por remitir, o con una
+      // remisión que sigue en la tienda, sigue en preparación y admite otra. La que
+      // ya se marcó enviada tampoco se cierra sola con algo por salir: el cierre
+      // descontaría mercancía que sigue en la tienda.
+      if (currentState === 'shipped' && hasUnitsLeft) {
+        cappedRank = currentRank;
+      }
+      if (
+        currentRank < shippedRank &&
+        (hasUnitsLeft ||
+          (!allFulfilled &&
+            (await this.prisma.dispatch_notes.count({
+              where: { order_id, store_id, ...IN_STORE_NOTE_WHERE },
+            })) > 0))
+      ) {
+        cappedRank = balanceZero
+          ? RECONCILE_LADDER.indexOf('processing')
+          : currentRank;
       }
 
       const finalRank = Math.max(currentRank, cappedRank);
@@ -13054,7 +13265,7 @@ export class OrderFlowService {
    * a contra entrega invoiced on credit before delivery: its (cancelled)
    * ON_DELIVERY promise remains (cod-auto-invoicing S6).
    */
-  private async isStandaloneCodCollectable(order: {
+  async isStandaloneCodCollectable(order: {
     id: number;
     payment_form: string | null;
   }): Promise<boolean> {
@@ -17879,8 +18090,34 @@ export class OrderFlowService {
    * last successful state. Callers should treat the exception as "partially
    * applied — resume manually from the current state" and the order remains
    * recoverable because every intermediate state is valid in the state machine.
+   *
+   * `payment_applied` tells whether THIS call collected the money, so the screen
+   * only prints the ticket of its own charge. When a later step fails after the
+   * charge, the error carries it in `details`. `shipped_now`: this call shipped it.
    */
   async fastTrackOrder(orderId: number, dto: FastTrackOrderDto) {
+    const stepsExecuted: string[] = [];
+    try {
+      const order = await this.runFastTrack(orderId, dto, stepsExecuted);
+      return order && {
+        ...order,
+        payment_applied: stepsExecuted.includes('pay'),
+        shipped_now: stepsExecuted.includes('ship'),
+      };
+    } catch (error) {
+      if (stepsExecuted.includes('pay')) {
+        markPaymentApplied(error, null, stepsExecuted.includes('ship'));
+      }
+      throw error;
+    }
+  }
+
+  /** Steps of {@link fastTrackOrder}; `stepsExecuted` keeps what was done even if one throws. */
+  private async runFastTrack(
+    orderId: number,
+    dto: FastTrackOrderDto,
+    stepsExecuted: string[],
+  ) {
     const order = await this.getOrderForPayment(orderId);
 
     const terminalStates: OrderState[] = ['finished', 'cancelled', 'refunded'];
@@ -17906,8 +18143,6 @@ export class OrderFlowService {
     ) {
       throw new VendixHttpException(ErrorCodes.ORD_SHIP_REQUIRED_FOR_FLOW_001);
     }
-
-    const stepsExecuted: string[] = [];
 
     const hasSuccessfulPayment = (order.payments || []).some(
       (p) => p.state === 'succeeded',
@@ -19463,7 +19698,6 @@ export class OrderFlowService {
         unless_returned: true,
       });
     if (transaction) await claimReward(transaction);
-    else await this.prisma.$transaction(claimReward);
 
     // Idempotencia: si ya hay un `coupon_uses` para esta orden, no
     // hacemos nada. La UNIQUE implícita `(order_id, coupon_id)` no está
@@ -19481,7 +19715,10 @@ export class OrderFlowService {
       where: { order_id: orderId, coupon_id: order.coupon_id },
       select: { id: true },
     });
-    if (existing) return;
+    if (existing) {
+      if (!transaction) await this.prisma.$transaction(claimReward);
+      return;
+    }
 
     // El cupón pudo haber sido desactivado o cambiado por el operador
     // entre el editor y el cobro. Re-leemos su estado actual bajo el
@@ -19615,8 +19852,14 @@ export class OrderFlowService {
         );
       }
     };
+    // El premio queda usado junto con el cupón: si este se rechaza, sigue apartado.
     if (transaction) await write(transaction);
-    else await this.prisma.$transaction(write);
+    else {
+      await this.prisma.$transaction(async (tx) => {
+        await claimReward(tx);
+        await write(tx);
+      });
+    }
 
     // CP-POS-CREAR-EDITAR-COBRAR-001 — Round 3.5 MAJOR.
     // Audit row AFTER commit (no antes — un fallo del `updateMany` ya

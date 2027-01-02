@@ -889,6 +889,7 @@ export class PaymentsSettingsComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (item: CombinedPaymentMethod) => this.editMethod(item),
       // Las llaves de una pasarela solo las ve quien configura pagos.
       show: (item: CombinedPaymentMethod) =>

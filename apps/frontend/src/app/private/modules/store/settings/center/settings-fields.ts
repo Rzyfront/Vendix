@@ -240,6 +240,10 @@ export const SETTINGS_FIELDS = {
       name: 'Facturar en línea', hint: 'Al cerrar cada pedido',
     },
     {
+      kind: 'toggle', setting: 'envio-documento-soporte', path: 'invoicing.support_document.auto_emit', fallback: false,
+      hint: 'Encendido: el documento y su nota de ajuste se envían a la DIAN al crearlos. Apagado: quedan en borrador y los envías desde su detalle',
+    },
+    {
       kind: 'choice', setting: 'fallo-emision', path: 'invoicing.pos.on_failure', fallback: 'queue',
       options: [
         { value: 'queue', label: 'Dejar pendiente' },

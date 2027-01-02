@@ -48,6 +48,12 @@ const RENTAL_PURPOSE = /^service_rental:(\d+)$/;
 /** QUI-1063 — online hotel booking (booking engine); its description names the H- number and room type. */
 const LODGING_HOLD_PURPOSE = /^lodging_hold:\d+$/;
 
+/** Reserva que paga un «cobro para reservar»; `null` en los demás. */
+export function rentalBookingId(purpose: string | null | undefined): number | null {
+  const id = RENTAL_PURPOSE.exec(purpose ?? '')?.[1];
+  return id ? Number(id) : null;
+}
+
 /**
  * Human label of a request purpose; `service_rental:<booking_id>` is the "Cobro para reservar" of that
  * booking and `lodging_hold:<reservation_id>` the payment of an online hotel booking.

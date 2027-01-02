@@ -153,7 +153,7 @@ export class WebhooksPanelComponent implements OnInit {
   readonly actions: TableAction[] = [
     { label: 'Entregas', icon: 'send', variant: 'info', action: (row: WebhookRow) => this.openDeliveries(row) },
     { label: 'Probar', icon: 'play', variant: 'success', show: (row: WebhookRow) => row.is_active, action: (row: WebhookRow) => this.test(row) },
-    { label: 'Editar', icon: 'pencil', variant: 'info', action: (row: WebhookRow) => this.openForm(row) },
+    { label: 'Editar', icon: 'pencil', variant: 'info', opensDetail: true, action: (row: WebhookRow) => this.openForm(row) },
     { label: 'Rotar secreto', icon: 'refresh-cw', variant: 'muted', action: (row: WebhookRow) => this.rotate(row) },
     { label: 'Desactivar', icon: 'ban', variant: 'danger', show: (row: WebhookRow) => row.is_active, action: (row: WebhookRow) => this.deactivate(row) },
     { label: 'Activar', icon: 'check', variant: 'success', show: (row: WebhookRow) => !row.is_active, action: (row: WebhookRow) => this.activate(row) },

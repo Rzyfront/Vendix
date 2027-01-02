@@ -53,5 +53,16 @@ export class ReturnCreditNoteAcceptedListener {
         (error as Error).stack,
       );
     }
+    // Lo devuelto podía ser lo único que faltaba por salir en un despacho.
+    try {
+      await this.storeContextRunner.runInStoreContext(store_id, () =>
+        this.orderFlow.reconcileIfNothingLeftToDispatch(order_id),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Refund closed but order #${order_id} was not reconciled with its dispatches (store #${store_id}): ${(error as Error).message}`,
+        (error as Error).stack,
+      );
+    }
   }
 }

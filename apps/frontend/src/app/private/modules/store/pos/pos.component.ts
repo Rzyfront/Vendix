@@ -101,6 +101,7 @@ import {
   PosCustomer,
 } from './services/pos-customer.service';
 import { PosPaymentService } from './services/pos-payment.service';
+import { SaleTicketAutoPrintService } from './services/sale-ticket-auto-print.service';
 import { PosOrderService } from './services/pos-order.service';
 import { StoreOrdersService } from '../orders/services/store-orders.service';
 import { PosProductSelectionComponent } from './components/pos-product-selection.component';
@@ -149,7 +150,7 @@ import {
 import { PaymentMethodsCatalogService } from '../../../../shared/services/payment-methods-catalog.service';
 import { OrderPaymentModalComponent } from '../orders/components/order-payment-modal/order-payment-modal.component';
 import type { Order } from '../orders/interfaces/order.interface';
-import type { PayOrderDto } from '../orders/interfaces/order.interface';
+import type { PayOrderDto, PayOrderResponse } from '../orders/interfaces/order.interface';
 import {
   PaymentMethodState,
   type StorePaymentMethod,
@@ -214,6 +215,8 @@ import { LoyaltyCardWindowComponent } from '../loyalty-counter/loyalty-card-wind
 import { LoyaltyCounterService } from '../loyalty-counter/loyalty-counter.service';
 import { isLoyaltyCardCode } from '../loyalty-counter/loyalty-counter.util';
 import { PosLoyaltyService } from './services/pos-loyalty.service';
+import { finishInBackground } from '../../../../core/utils/finish-in-background.util';
+import { chargeMayBeLost } from '../../../../core/utils/request-outcome.util';
 
 /**
  * Espera antes de enfocar el buscador al entrar al POS: deja que la vista
@@ -1504,6 +1507,7 @@ export class PosComponent {
   private readonly paymentMethodsCatalogService = inject(
     PaymentMethodsCatalogService,
   );
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   // CP-DTLP Phase E.2 — disparador POS del tiquete de despacho (cadena
   // explícita al cierre de venta, defense-in-depth del `maybeAutoPrint`).
   private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
@@ -3599,6 +3603,7 @@ export class PosComponent {
       }));
     }
     this.isCharging.set(true);
+    const since = Date.now();
     const charge = () => this.ordersService.flowPayOrder(String(order.id), dto);
     // Si el carrito es de esta misma orden, pasa por la puerta común (QUI-1435).
     const cart = this.cartService.getCurrentState();
@@ -3606,7 +3611,23 @@ export class PosComponent {
       ? this.paymentService.whenOrderSaved(cart, Number(order.id), charge)
       : charge()
     )
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        // Este cobro no abre la confirmación: el ticket sale desde aquí.
+        tap({
+          next: (response: PayOrderResponse) => {
+            const cashOnDelivery =
+              response?.payment_recorded === false && !response.awaiting_transfer;
+            void this.saleTicket.afterCharge(order.id, ...(cashOnDelivery ? [{ cashOnDelivery }] : []));
+            if (response?.awaiting_transfer) this.saleTicket.trackTransfer(order.id, response);
+          },
+          // Se perdió la respuesta: el cobro pudo quedar registrado.
+          error: (error: unknown) => {
+            if (chargeMayBeLost(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true, since });
+          },
+        }),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (response: any) => {
           this.isCharging.set(false);
@@ -3808,6 +3829,7 @@ export class PosComponent {
         // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
         kitchenExpected: this.hasUnfiredPreparedItems(),
         isCreditSale: !!paymentData.isCreditSale,
+        isSavedOrder: !!paymentData.isSavedOrder,
         isAnonymousSale: !!paymentData.isAnonymousSale,
         items:
           paymentData.order?.items ||
@@ -3907,7 +3929,7 @@ export class PosComponent {
       this.mode.set('create-draft');
       this.initialEntrega.set(this.resolveDefaultEntrega());
       if (paymentData.order) {
-        void this.printDispatchTicketIfNeededForOrder(paymentData.order);
+        this.holdDispatchTicket(paymentData.order);
       }
     }
 
@@ -4970,7 +4992,10 @@ export class PosComponent {
       this.paymentTableId.set(null);
       this.endOrderEdit();
       if (shippingData.order) {
-        void this.printDispatchTicketIfNeededForOrder(shippingData.order);
+        this.holdDispatchTicket(
+          shippingData.order,
+          shippingData.deliveryType === 'pickup' ? 'pickup' : 'shipping',
+        );
       }
     }
 
@@ -6301,10 +6326,10 @@ export class PosComponent {
   }
 
   /**
-   * Encadena el tiquete al resultado POS exitoso. La política fresca de
-   * formato y la validación del snapshot de pago viven en el servicio.
+   * Reserva el tiquete de despacho de la venta. Sale cuando la confirmación termina
+   * el ticket o la factura; la política de impresión vive en el servicio.
    */
-  private async printDispatchTicketIfNeededForOrder(order: any): Promise<void> {
+  private holdDispatchTicket(order: any, delivery?: 'shipping' | 'pickup'): void {
     if (!order) return;
     const receipts = this.settingsFacade.receipts();
     const counterEnabled =
@@ -6358,14 +6383,19 @@ export class PosComponent {
       items,
     };
 
-    try {
-      await this.dispatchTicketPrint.printFromPos(data, {
+    const pickup = delivery === 'pickup';
+    this.dispatchTicketPrint.holdForSale(
+      data,
+      {
         origin: 'sale_completed',
-        order,
+        order: {
+          ...order,
+          ...(pickup && !order.delivery_type && { delivery_type: 'pickup' }),
+          ...(delivery === 'shipping' && { isShippingSale: true }),
+        },
         counterEnabled,
-      });
-    } catch (err) {
-      console.error('[QUI-764] Error al imprimir tiquete de despacho:', err);
-    }
+      },
+      { pickup },
+    );
   }
 }

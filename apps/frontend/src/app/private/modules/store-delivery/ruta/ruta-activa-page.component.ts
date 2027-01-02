@@ -45,6 +45,7 @@ import {
 } from '../../store/planillas-rutas/utils/card-terminal-due.util';
 import { RoutePositionPublisherService } from '../../store/planillas-rutas/services/route-position-publisher.service';
 import { ActiveRouteStore } from '../state/active-route.store';
+import { warnUnprintedTickets } from '../utils/unprinted-tickets.util';
 import { RepartosService } from '../services/repartos.service';
 import type {
   CloseDispatchRouteDto,
@@ -418,7 +419,6 @@ import type { Observable } from 'rxjs';
                 [actions]="stopActions"
                 [cardConfig]="stopCardConfig"
                 [rowClass]="stopRowClass"
-                actionsDisplay="buttons"
                 emptyMessage="Tu ruta no tiene paradas."
                 emptyIcon="map-pin"
                 (rowClick)="openStopDetail($event)"
@@ -1072,10 +1072,11 @@ export class RutaActivaPageComponent {
       .dispatchRoute(this.store.selectedRouteId(), item_serials)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (route) => {
           this.actionLoading.set(false);
           this.store.refresh();
           this.toast.success('Recorrido iniciado');
+          warnUnprintedTickets(this.toast, route?.unprinted_ticket_orders);
           // Al iniciar ruta, salta al mapa para que el conductor vea por dónde ir
           // (el mapa es la vista útil ahora; el trazo por calles lo trae route-map-view).
           this.router.navigate(['/repartos/mapa']);

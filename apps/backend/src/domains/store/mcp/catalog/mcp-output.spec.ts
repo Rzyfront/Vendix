@@ -17,6 +17,7 @@ describe('lo que recibe una IA externa', () => {
     'email', 'customer_email', 'correo', 'address_line1', 'direccion', 'lat', 'longitud',
     'base_salary', 'net_pay', 'bank_account_number', 'account_holder', 'birthDate',
     'prepaid_medicine_monthly', 'payment_instructions', 'whatsapp_number', 'fiscal_address',
+    'bre_b_key', 'breBKey', 'health_plan',
   ])('oculta %s salvo que la llave lo permita', (key) => {
     expect(hide({ [key]: 'dato' })).toEqual({ [key]: HIDDEN });
     expect(show({ [key]: 'dato' })).toEqual({ [key]: 'dato' });
@@ -27,6 +28,7 @@ describe('lo que recibe una IA externa', () => {
     'document_type', 'has_email', 'payment_method', 'platform', 'unit', 'units', 'created_at',
     'category', 'latest_order', 'average', 'percentage', 'planned_total', 'items_count',
     'average_age', 'by_age', 'open_by_age', 'age_range', 'whatsapp_sales', 'phone_orders',
+    'minimum_wage', 'health_employee_rate', 'health_employer_rate', 'nombre_bodega',
   ])('deja ver %s', (key) => {
     expect(hide({ [key]: 'dato' })).toEqual({ [key]: 'dato' });
   });
@@ -42,6 +44,19 @@ describe('lo que recibe una IA externa', () => {
     expect(show({ withholding_certificate: { total: 1 } })).toEqual({
       withholding_certificate: { total: 1 },
     });
+  });
+
+  it('los filtros de un disparador de WhatsApp no son un celular', () => {
+    const trigger = { kind: 'event', event: 'whatsapp.message_received', whatsapp: { keywords: ['precio'] } };
+    expect(cleanMcpData(trigger, false)).toEqual(trigger);
+    expect(cleanMcpData({ whatsapp: '3001234567' }, false)).toEqual({ whatsapp: HIDDEN });
+  });
+
+  it('el mensaje de un cliente solo sale con permiso de datos personales', () => {
+    const message = { message_id: 1, conversation_id: 2, excerpt: 'Soy Ana Pérez, barrio Centro' };
+    expect(hide(message)).toEqual({ ...message, excerpt: HIDDEN });
+    expect(show(message)).toEqual(message);
+    expect(hide({ excerpt: 'Columna A' })).toEqual({ excerpt: 'Columna A' });
   });
 
   it('limpia contacto y documentos dentro de textos', () => {

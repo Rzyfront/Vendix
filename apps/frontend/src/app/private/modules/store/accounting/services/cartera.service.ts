@@ -1,6 +1,6 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   AccountReceivable,
@@ -29,10 +29,18 @@ import {
   toReceivable,
   toUpcomingPayable,
 } from '../utils/cartera-response.util';
+import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
+
+/** Solo una cartera de venta apunta a una orden. */
+function saleOrderOf(ar?: { source_type?: string | null; source_id?: number | null } | null): number | null {
+  return ar?.source_type === 'credit_sale' || ar?.source_type === 'order' ? (ar.source_id ?? null) : null;
+}
 
 @Injectable({ providedIn: 'root' })
 export class CarteraService {
   private http = inject(HttpClient);
+  private injector = inject(Injector);
   private ar_url = `${environment.apiUrl}/store/accounts-receivable`;
   private ap_url = `${environment.apiUrl}/store/accounts-payable`;
 
@@ -66,7 +74,29 @@ export class CarteraService {
   }
 
   registerArPayment(id: number, dto: RegisterArPaymentDto): Observable<{ data: any }> {
-    return this.http.post<{ data: any }>(`${this.ar_url}/${id}/payment`, dto);
+    const since = Date.now();
+    return this.http.post<{ data: any }>(`${this.ar_url}/${id}/payment`, dto).pipe(
+      tap({
+        next: (res) => {
+          const orderId = saleOrderOf(res?.data?.ar);
+          // Un abono no factura: el ticket no espera la factura.
+          if (orderId) void this.injector.get(SaleTicketAutoPrintService).afterCharge(orderId, { invoice: false });
+        },
+        error: (error: unknown) =>
+          void this.injector
+            .get(SaleTicketAutoPrintService)
+            .recoverCharge(
+              error,
+              // El abono no queda entre los pagos de la orden: su fecha la dice la cuenta.
+              () =>
+                this.getReceivable(id).pipe(
+                  map(({ data }) => ({ orderIds: [saleOrderOf(data)], doneAt: data.last_payment_date })),
+                ),
+              { invoice: false, since },
+            ),
+      }),
+      finishInBackground(),
+    );
   }
 
   createArAgreement(id: number, dto: CreatePaymentAgreementDto): Observable<{ data: any }> {

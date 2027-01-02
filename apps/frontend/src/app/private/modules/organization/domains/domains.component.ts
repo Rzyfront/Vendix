@@ -123,7 +123,6 @@ const PENDING_PROVISIONING_STATUSES = new Set([
             [actions]="tableActions"
             [loading]="isLoading()"
             [sortable]="true"
-            actionsDisplay="dropdown"
             [emptyTitle]="getEmptyStateTitle()"
             [emptyDescription]="getEmptyStateDescription()"
             emptyMessage="No hay dominios registrados"
@@ -383,6 +382,7 @@ export class DomainsComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (domain: Domain) => this.editDomain(domain),
       variant: 'info'},
     {

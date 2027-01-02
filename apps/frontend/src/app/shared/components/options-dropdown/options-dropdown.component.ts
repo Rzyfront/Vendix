@@ -28,7 +28,7 @@ import { DateRangeFilterComponent } from '../date-range-filter/date-range-filter
 import { CurrencyInputDirective } from '../../directives/currency-input.directive';
 import { DateRangeFilter } from '../../interfaces/date-range-filter.interface';
 
-import { describeOpenRange, shortDay } from '../../utils/date-range-presets.util';
+import { LAST_24H_LABEL, describeOpenRange, shortDay } from '../../utils/date-range-presets.util';
 
 import {
   ActiveFilterChip,
@@ -206,7 +206,8 @@ export class OptionsDropdownComponent {
 
   private describeFilterValue(filter: FilterConfig, values: FilterValues): string {
     if (filter.type === 'date-range') {
-      const { startKey, endKey } = this.dateRangeKeys(filter);
+      const { startKey, endKey, presetKey } = this.dateRangeKeys(filter);
+      if (values[presetKey] === 'last24h') return LAST_24H_LABEL;
       return describeOpenRange(values[startKey], values[endKey]);
     }
     const labelOf = (value: string) =>

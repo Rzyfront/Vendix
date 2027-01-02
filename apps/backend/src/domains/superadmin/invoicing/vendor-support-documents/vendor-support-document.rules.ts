@@ -11,10 +11,13 @@ import {
   dianLineExtension,
   dianLineExtensionTotal,
 } from '../../../store/invoicing/utils/dian-money.util';
+import { hasColombianPostalCode } from '../../../store/invoicing/utils/support-document-precheck.util';
 import { CreateVendorSupportDocumentDto } from './dto/create-vendor-support-document.dto';
 
 const NIT = '31';
 const FOREIGN_NIT = '50';
+const MISSING_POSTAL_CODE =
+  'Escribe el código postal del proveedor (6 dígitos): la DIAN lo exige para un residente en Colombia.';
 /** Lo que cabe en las columnas `Decimal(18,4)`. */
 const MAX_TOTAL = 1e14;
 
@@ -136,7 +139,9 @@ export function buildVendorSupportColumns(
   }
   // DSAJ73 (rechazo): en Colombia el código postal tiene 6 dígitos.
   const postal_code = text(dto.vendor_postal_code);
-  if (in_colombia && postal_code && !/^\d{6}$/.test(postal_code)) {
+  // DSAJ08a (rechazo): a un residente se le exige.
+  if (is_nit && !postal_code) invalidDocument(MISSING_POSTAL_CODE);
+  if (in_colombia && postal_code && !hasColombianPostalCode(postal_code)) {
     invalidDocument('El código postal en Colombia tiene 6 dígitos.');
   }
 
@@ -196,6 +201,19 @@ export function buildVendorSupportColumns(
     account_code: dto.account_code,
     description: text(dto.description),
   };
+}
+
+/** DSAJ08a: los guardados antes de exigirlo pueden no tenerlo. */
+export function assertVendorPostalCode(doc: {
+  vendor_document_type?: string | null;
+  vendor_postal_code?: string | null;
+}): void {
+  if (
+    isResidentVendor(doc) &&
+    !hasColombianPostalCode(doc.vendor_postal_code)
+  ) {
+    invalidDocument(MISSING_POSTAL_CODE);
+  }
 }
 
 /** Los documentos anteriores a QUI-1377 no tienen los datos del proveedor. */

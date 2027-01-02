@@ -35,7 +35,7 @@ import {
 import { carrierRoleWhere } from '@common/utils/role-scope.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { GeocodingService } from '../../ecommerce/geocoding/geocoding.service';
-import { RouteFlowService } from './route-flow/route-flow.service';
+import { RouteFlowService, confirmedOrderNotes } from './route-flow/route-flow.service';
 import { ORDER_DISPATCH_UPDATED_EVENT } from '../orders/services/order-sse.service';
 import { resolveStoreTimezone } from '../../../common/utils/store-timezone.util';
 import {
@@ -489,6 +489,9 @@ export class DispatchRoutesService {
         status: true,
         sales_order_id: true,
         order_id: true,
+        // Una reposición anexa no lleva tiquete de la orden.
+        reason: true,
+        related_dispatch_id: true,
         grand_total: true,
         needs_collection: true,
         invoice: { select: { id: true, status: true, payment_date: true } },
@@ -661,7 +664,10 @@ export class DispatchRoutesService {
             previous_driver: null,
           });
         }
-        return withoutRoutePaymentResponses(created);
+        return {
+          ...withoutRoutePaymentResponses(created),
+          confirmed_dispatch_notes: confirmedOrderNotes(confirmedPayloads),
+        };
       } catch (error) {
         if (
           error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -1010,6 +1016,9 @@ export class DispatchRoutesService {
         status: true,
         sales_order_id: true,
         order_id: true,
+        // Una reposición anexa no lleva tiquete de la orden.
+        reason: true,
+        related_dispatch_id: true,
         grand_total: true,
         needs_collection: true,
         invoice: { select: { id: true, status: true, payment_date: true } },
@@ -1132,7 +1141,24 @@ export class DispatchRoutesService {
     this.routeFlow.emitConfirmedNotes(confirmedPayloads);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'stops_added');
     this.announceRouteAssigned(store_id, new_notes);
-    return withoutRoutePaymentResponses(updated);
+    // La salida de esta ruta ya pasó: nadie más pondría al día estas órdenes. Las
+    // paradas ya quedaron: si falla, las pone al día su entrega.
+    if (route.status !== 'draft') {
+      try {
+        await this.routeFlow.reconcileOrdersOnRoad(
+          new_notes.map((note) => ({ dispatch_note_id: note.id, dispatch_note: note })),
+          store_id,
+        );
+      } catch (error) {
+        this.logger.error(
+          `[addStops] No se pudieron poner al día las órdenes de la ruta #${id}: ${(error as Error).message}`,
+        );
+      }
+    }
+    return {
+      ...withoutRoutePaymentResponses(updated),
+      confirmed_dispatch_notes: confirmedOrderNotes(confirmedPayloads),
+    };
   }
 
   async update(id: number, dto: UpdateDispatchRouteDto) {

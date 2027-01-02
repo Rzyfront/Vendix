@@ -74,6 +74,7 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
       mode: signal('edit'),
       chargeModalOpen: signal(false),
       isCharging: signal(false),
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge') },
       loading: signal(false),
       showCheckoutModal: signal(true),
       showCartModal: signal(false),
@@ -93,7 +94,7 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
       entregaChoiceForEditingOrder: () => 'enviar',
       focusSearchSoon: () => undefined,
       fetchPaymentMethodsCatalog: () => undefined,
-      printDispatchTicketIfNeededForOrder: () => Promise.resolve(),
+      holdDispatchTicket: () => undefined,
       restaurantIntegration: {
         currentTableSession: tableSession,
         clearTableSession: () => tableSession.set(null),
@@ -158,6 +159,8 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
   it('cobrar y cerrar la confirmación', () => {
     const pos = editing();
     pos.component.onPaymentCompleted(paid);
+    // La confirmación imprime este cobro: pedirlo aquí saldría doble.
+    expect(pos.component.saleTicket.afterCharge).not.toHaveBeenCalled();
     expect(pos.component.isEditMode()).toBeFalse();
     expect(pos.navigate.calls.mostRecent().args[1]).toEqual(
       jasmine.objectContaining({ queryParams: { editOrder: null }, replaceUrl: true }),

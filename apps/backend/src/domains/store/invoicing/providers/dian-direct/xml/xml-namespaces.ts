@@ -70,6 +70,8 @@ export const UBL_CONSTANTS = {
    * GTIN, así que declarar cualquiera de esos sería afirmar un origen falso.
    */
   ITEM_IDENTIFICATION_SCHEME_ID: '999',
+  /** `@schemeName` del 999 (tabla 16.3.5). Solo el documento soporte lo exige. */
+  ITEM_IDENTIFICATION_SCHEME_NAME: 'Estándar de adopción del contribuyente',
   /** Profile ID for standard invoicing */
   PROFILE_ID: 'DIAN 2.1: Factura Electrónica de Venta',
   /**

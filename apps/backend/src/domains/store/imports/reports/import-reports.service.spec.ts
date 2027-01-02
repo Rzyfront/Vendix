@@ -200,6 +200,17 @@ describe('ImportReportsService · «lo importado» (GET store/imports/:public_id
     expect(rowsOf(workbook, 'Clientes')[1]).toEqual(['clientes.xlsx · Hoja1 · fila 2', '91:s1:2', 'Creado', 'Vigente', 'Ana', 'ana@x.co']);
   });
 
+  it('lo que el importador escribe para sí («__measure») no es una columna del archivo (u5-55)', async () => {
+    const data = { sku: 'Q-1', quantity: '12.375', __stated_units: { quantity: 'kg' }, __measure: { unit: 'kg', stock_unit: 'g' }, __reactivate: true };
+    const { service } = setup({
+      items: [{ id: 1n, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: '90:s1:2', action: 'created', revert_status: 'pending', normalized_row: [{ row_ref: '90:s1:2', data }] }],
+    });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW));
+    const [headers, row] = rowsOf(await sheetsOf(file.buffer), 'Inventario');
+    expect(headers).toEqual(['Ubicación', 'Referencia de fila', 'Acción', 'Estado', 'SKU', 'Cantidad']);
+    expect(row.slice(4)).toEqual(['Q-1', '12.375']);
+  });
+
   it('las filas deshechas (revert_status) se marcan «Deshecho» o «Deshecho en parte»', async () => {
     const row = (id: bigint, ref: string, action: string, revert_status: string): Row => ({
       id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: ref, action, revert_status,
@@ -347,6 +358,17 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
       expect(row[2]).toEqual(expect.any(String));
       expect(row[5]).toMatch(/^IMPORT_/);
     }
+  });
+
+  it('«Sugerencia» dice qué hacer con cada fila con error; la del módulo va primero (QUI-1469)', async () => {
+    const failed = (id: bigint, errors: Row[], over: Row = {}): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${id}`, row_number: Number(id), status: 'error', excluded: false, data: {}, errors, ...over,
+    });
+    const issue = { field: 'quantity', code: 'negative_stock', message: 'x', severity: 'error' };
+    const { service } = setup({ staging: [failed(2n, [issue]), failed(3n, [{ ...issue, suggestion: 'Escribe 5' }]), failed(4n, [issue], { status: 'excluded', excluded: true })] });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error').slice(1);
+    expect(rows.map((r) => r[8] || null)).toEqual(['Escribe 0 o un número mayor.', 'Escribe 5', null]);
   });
 
   it('un producto creado sin su inventario también va, con su motivo (u6-21)', async () => {

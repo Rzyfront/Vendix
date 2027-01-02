@@ -156,6 +156,14 @@ describe('reservations.tools · contrato T4', () => {
       }
     });
 
+    it('transition_booking dice que el check-in de hotel se hace en Recepción, no en la configuración (QUI-1544)', () => {
+      const { tools } = buildTools();
+      const description = tools.find((tool) => tool.name === 'transition_booking')!.description;
+      expect(description).toMatch(
+        /check-in de [^.:]*hotel no se activa en la configuración: se hace en Recepción[^.]*titular registrado en Huéspedes/,
+      );
+    });
+
     it('cada tool declara su permiso dueño', () => {
       const { tools } = buildTools();
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
@@ -1138,6 +1146,16 @@ describe('reservations.tools · contrato T4', () => {
       expect(
         (await run(tools, 'transition_booking', args)).error_code,
       ).toBeUndefined();
+    });
+
+    it('completar pide el ticket solo si el anticipo pagó la orden', async () => {
+      const { deps, tools } = buildTools();
+      deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      const args = { booking_id: 81, action: 'complete' };
+      deps.reservationsService.complete.mockResolvedValueOnce({ ...BOOKING_ROW, deposit_order_id: 7 });
+      expect((await run(tools, 'transition_booking', args)).ticket_cobro).toEqual({ order_id: 7 });
+      deps.reservationsService.complete.mockResolvedValueOnce(BOOKING_ROW);
+      expect((await run(tools, 'transition_booking', args)).ticket_cobro).toBeUndefined();
     });
 
     it('cancelar rechazado queda por verificar: pudo cerrar enlaces de pago', async () => {

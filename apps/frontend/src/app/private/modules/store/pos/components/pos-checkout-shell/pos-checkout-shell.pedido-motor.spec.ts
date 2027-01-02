@@ -38,6 +38,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CountryService } from '../../../../../../core/services/country.service';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
+import { SaleTicketAutoPrintService } from '../../services/sale-ticket-auto-print.service';
 
 /**
  * P1-1 (review r1) — la costura que los dobles no ven: el paso «Pedido» REAL
@@ -198,6 +199,7 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve(), recoverLostCharge: () => <T>(charge$: T) => charge$ } },
         provideRouter([]),
         { provide: PosShippingService, useValue: shippingService },
         {

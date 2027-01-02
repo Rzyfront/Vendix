@@ -26,6 +26,7 @@ import { InventoryTransactionsService } from '../../inventory/transactions/inven
 import { PaymentFromDispatchRouteListener } from '../../orders/order-flow/listeners/payment-from-dispatch-route.listener';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { RefundCalculationService } from '../../orders/order-flow/services/refund-calculation.service';
+import { RefundCoverageService } from '../../orders/order-flow/services/refund-coverage.service';
 import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
 import { InvoicingService } from '../../invoicing/invoicing.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
@@ -124,7 +125,7 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     prisma, {} as any, events, {} as any, { getSettings: async () => ({}) } as any,
   );
   const carrier = new CarrierDeliveryService(
-    prisma, {} as any, {} as any, {} as any, routes, events, {} as any,
+    prisma, {} as any, {} as any, {} as any, routes, events, {} as any, {} as any,
   );
   on('payment.received', (e) => payments.handlePaymentReceived(e));
   on('dispatch_note.delivered', (e) => notes.handleDelivered(e));
@@ -144,6 +145,10 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     {} as any,
     {} as any,
     {} as any,
+    undefined,
+    undefined,
+    // Como en producción: mantiene `refunded_qty`, que el cierre lee.
+    new RefundCoverageService(prisma, {} as any),
   );
   let accounting_entity_id: number;
   const invoicing = new InvoicingService(

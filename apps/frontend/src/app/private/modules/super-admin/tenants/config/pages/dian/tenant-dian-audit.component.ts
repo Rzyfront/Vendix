@@ -334,6 +334,7 @@ export class TenantDianAuditComponent {
       label: 'Ver detalle',
       icon: 'eye',
       variant: 'secondary',
+      opensDetail: true,
       action: (row: AuditRow) => {
         this.selected.set(row);
         this.detailOpen.set(true);

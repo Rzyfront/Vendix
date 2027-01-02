@@ -146,9 +146,15 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
     );
   });
 
+  // «Cobrar cartera» never reaches the record without a clear payment method.
+  const ownArgs = (key: string, input: string) => ({
+    [input]: OWN,
+    ...(key === 'vendix.receivable.register_payment' && { payment_method: 'efectivo' }),
+  });
+
   describe.each(recordInputs)('%s (%s)', (key, input) => {
     it('runs on a record of the chat customer', async () => {
-      await expect(ask(key, { [input]: OWN })).resolves.toMatchObject({ status: 'done' });
+      await expect(ask(key, ownArgs(key, input))).resolves.toMatchObject({ status: 'done' });
       expect(ran()).toHaveBeenCalledWith(key, expect.anything(), expect.objectContaining({ [input]: OWN }));
     });
 
@@ -170,7 +176,7 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
     });
 
     it('approving or retrying checks the customer again', async () => {
-      const pending = (await ask(key, { [input]: OWN }, 'ask')) as { call_key: string };
+      const pending = (await ask(key, ownArgs(key, input), 'ask')) as { call_key: string };
       // The chat is now with somebody else (relinked, or the record moved on a merge).
       chat().customer_id = BETO;
       await expect(approve(pending.call_key)).rejects.toMatchObject(approvalRefused);
@@ -225,7 +231,9 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
   it('an action on the chat customer needs the customer still linked to the chat', async () => {
     await expect(ask('vendix.customer.add_note', { body: 'x' })).resolves.toMatchObject({ status: 'done' });
     await expect(ask('vendix.customer.add_note', { body: 'y' }, 'auto', BETO)).resolves.toEqual(refused);
-    const pending = (await ask('vendix.order.create', { product_id: 1, quantity: 1 }, 'ask')) as { call_key: string };
+    const pending = (await ask('vendix.order.create', { items: [{ product_id: 1, quantity: 1 }] }, 'ask')) as {
+      call_key: string;
+    };
     chat().customer_id = BETO;
     await expect(approve(pending.call_key)).rejects.toMatchObject(approvalRefused);
     expect(ran()).toHaveBeenCalledTimes(1);
@@ -266,5 +274,44 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
     })) as { call_key: string };
     await expect(approve(pending.call_key)).resolves.toMatchObject({ status: 'done' });
     expect(ran()).toHaveBeenCalledWith('vendix.booking.cancel', expect.anything(), { booking_id: OTHER });
+  });
+
+  describe('QUI-1547: an order in a chat', () => {
+    const ITEMS = { items: [{ product_id: 7, quantity: 2 }], contact_name: 'Carla' };
+    const order = (mode: 'auto' | 'ask' = 'auto') => {
+      const cap = workflowCapability('vendix.order.create')!;
+      const [tool] = offeredCapabilityTools({ tools: [{ capability: cap.key, mode }] }, [cap.permission], { conversation: true });
+      return kit.capabilityTools.call({
+        instance: instance(),
+        stageKey: 'responder',
+        tool,
+        rawArgs: JSON.stringify({ ...ITEMS, customer_id: BETO }),
+        chat: { conversationId: CHAT },
+      });
+    };
+
+    it('somebody the store does not know may order, and never in the name of another customer', async () => {
+      chat().customer_id = null;
+      await expect(order()).resolves.toMatchObject({ status: 'done' });
+      expect((ran().mock.calls as unknown[][])[0][2]).toEqual(ITEMS);
+    });
+
+    it('asked before the store knew the customer, it is approved for the one linked since (review r4 m3)', async () => {
+      chat().customer_id = null;
+      const pending = (await order('ask')) as { call_key: string };
+      chat().customer_id = ANA;
+      await expect(approve(pending.call_key)).resolves.toMatchObject({ status: 'done' });
+      expect((ran().mock.calls as unknown[][])[0][2]).toEqual({ ...ITEMS, customer_id: ANA });
+    });
+
+    it('the person who approves reads the products by name and the call runs with the same lines', async () => {
+      chat().customer_id = null;
+      kit.db.insert('products', { id: 7, store_id: 1, name: 'Hamburguesa', product_variants: [] });
+      const pending = (await order('ask')) as { call_key: string };
+      const [shown] = await kit.capabilityTools.listPending(instance().id);
+      expect(shown.args.items).toEqual([{ product_id: 7, quantity: 2, name: 'Hamburguesa' }]);
+      await expect(approve(pending.call_key)).resolves.toMatchObject({ status: 'done' });
+      expect((ran().mock.calls as unknown[][])[0][2]).toEqual(ITEMS);
+    });
   });
 });

@@ -5,6 +5,13 @@ import {
 } from '@common/workflows/contract';
 import { AIMessage } from '../../../../ai-engine/interfaces/ai-provider.interface';
 import { systemIdempotencyKey } from './workflow-idempotency';
+import {
+  ChatRecord,
+  closingInstructions,
+  recordsInstructions,
+  templatesInstructions,
+} from './workflow-agent-closing.logic';
+import type { AgentTemplate } from './workflow-agent-templates.service';
 
 /**
  * QUI-1215 · pure pieces of «Responder con IA» (`ai_agent` stage): the
@@ -53,6 +60,8 @@ export interface AgentChatMessage {
   channel: string;
   body: string | null;
   template_name?: string | null;
+  /** QUI-1547: what the customer read of that template, when it is known. */
+  template_text?: string;
   media?: unknown;
 }
 
@@ -61,6 +70,7 @@ const MAX_MESSAGE_TEXT = 1500;
 function textOf(m: AgentChatMessage): string {
   const body = (m.body ?? '').trim();
   if (body) return body.slice(0, MAX_MESSAGE_TEXT);
+  if (m.template_text) return m.template_text.slice(0, MAX_MESSAGE_TEXT);
   if (m.template_name) return `[Plantilla enviada: ${m.template_name}]`;
   if (Array.isArray(m.media) && m.media.length > 0) return '[Archivo adjunto]';
   return '';
@@ -98,6 +108,10 @@ export interface AgentPromptContext {
   customerName: string | null;
   customerIdentified: boolean;
   now: string;
+  /** QUI-1547: what was already made in the chat and the templates it may use. */
+  records?: readonly ChatRecord[];
+  templates?: readonly AgentTemplate[];
+  windowOpen?: boolean;
 }
 
 /**
@@ -134,6 +148,7 @@ export function agentInstructions(agent: WorkflowAgentDef, ctx: AgentPromptConte
     'Si una herramienta queda "pending_approval", dile al cliente que una persona de la tienda lo confirma; no lo des por hecho.',
     'Si pasas el chat a una persona o terminas tu turno con una herramienta, no escribas nada más.',
     'Si no debes responder nada, contesta con un texto vacío.',
+    ...closingInstructions(agent.on_close),
     `Fecha y hora actual: ${ctx.now}.`,
     ctx.customerIdentified
       ? `El cliente del chat está identificado${ctx.customerName ? `: ${ctx.customerName}` : ''}. Las herramientas del cliente ya consultan solo sus datos.`
@@ -146,6 +161,10 @@ export function agentInstructions(agent: WorkflowAgentDef, ctx: AgentPromptConte
   if (resources) {
     parts.push('', 'RECURSOS (información de la tienda para consultar):', resources);
   }
+  parts.push(
+    ...recordsInstructions(ctx.records ?? []),
+    ...templatesInstructions(ctx.templates ?? [], ctx.windowOpen !== false),
+  );
   return parts.join('\n');
 }
 

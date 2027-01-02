@@ -39,7 +39,6 @@
    <div class="relative" [attr.aria-busy]="isLoading()">
     <!-- Sticky Header Component -->
     <app-sticky-header
-      class="od-sticky"
       [title]="headerTitle()"
       [subtitle]="headerSubtitle()"
       icon="shopping-cart"
@@ -49,40 +48,12 @@
       [badgeColor]="headerBadgeColor()"
       [badgeVariant]="headerBadgeVariant()"
       badgeIcon="receipt"
+      [badgeOnMobile]="true"
       [backQueryParams]="listReturnQuery()"
       [backExplicit]="backExplicit()"
       [actions]="headerActions()"
       (actionClicked)="onHeaderAction($event)"
     ></app-sticky-header>
-
-    <!-- Celular (ronda 3, diseño móvil): fecha · tienda y los botones de
-         impresión de la cabecera a ancho completo, con los mismos handlers.
-         La barra fija conserva los suyos (como develop); en celular los del
-         Resumen de pago se ocultan para no verlos tres veces. -->
-    <div class="od-mobile-head sm:hidden" data-testid="order-mobile-head">
-      <p class="od-mobile-head-meta">{{ mobileHeaderMeta() }}</p>
-      <div class="od-mobile-head-actions">
-        @for (action of headerActions(); track action.id) {
-          @if (action.visible !== false) {
-            <app-button
-              variant="outline"
-              size="sm"
-              [fullWidth]="true"
-              [loading]="!!action.loading"
-              [disabled]="!!action.disabled"
-              [ariaLabel]="action.label"
-              (clicked)="onHeaderAction(action.id)"
-              [attr.data-mobile-action-id]="action.id"
-            >
-              @if (action.icon) {
-                <app-icon slot="icon" [name]="action.icon" size="14"></app-icon>
-              }
-              {{ action.label }}
-            </app-button>
-          }
-        }
-      </div>
-    </div>
 
     <!-- Avisos de la orden: DEBAJO del sticky header y dentro del contenido,
          para que al aparecer/desaparecer no empujen el encabezado. -->
@@ -307,181 +278,13 @@
           }
         </div>
       }
-      <!-- Order summary strip: channel + delivery + credit (ultra-thin) -->
-      <div
-        class="od-strip flex flex-wrap items-center gap-x-3 gap-y-1.5 border rounded-lg px-3 py-1 mb-2"
-        [ngClass]="paymentSealTint() || 'bg-surface border-border'"
-        data-testid="order-summary-strip"
-      >
-        <div class="od-strip-row flex min-w-0 basis-full sm:basis-0 grow items-center gap-2.5 text-[11px]">
-          <span
-            class="od-strip-label text-[10px] font-black uppercase tracking-wider text-text-secondary whitespace-nowrap"
-            >Resumen de compra</span
-          >
-          <span class="od-strip-label w-px h-3.5 bg-border"></span>
-          <div class="flex items-center gap-1.5 text-text-primary font-medium">
-            <app-icon
-              [name]="channelConfig().icon"
-              size="14"
-              class="text-text-secondary"
-            ></app-icon>
-            <span>Canal:</span>
-            <span class="text-text-secondary font-normal">{{
-              channelConfig().label
-            }}</span>
-          </div>
-          <span class="w-px h-3.5 bg-border"></span>
-          <!-- Consumo en mesa no requiere envío: texto plano, no un botón
-               siempre deshabilitado. -->
-          @if (orderData.delivery_type === 'dine_in') {
-            <span class="od-strip-delivery flex items-center gap-1.5 text-text-primary font-medium">
-              <app-icon
-                [name]="deliveryConfig().icon"
-                size="14"
-                class="text-text-secondary"
-              ></app-icon>
-              <span class="od-strip-key">Entrega:</span>
-              <span class="od-strip-value text-text-secondary font-normal">{{
-                deliveryConfig().label
-              }}</span>
-            </span>
-          } @else {
-            <button
-              type="button"
-              (click)="focusGestionEnvio()"
-              class="oi-focus od-strip-delivery flex items-center gap-1.5 rounded text-text-primary font-medium cursor-pointer hover:underline underline-offset-2"
-            >
-              <app-icon
-                [name]="deliveryConfig().icon"
-                size="14"
-                class="text-text-secondary"
-              ></app-icon>
-              <span class="od-strip-key">Entrega:</span>
-              <span class="od-strip-value text-text-secondary font-normal">{{
-                deliveryConfig().label
-              }}</span>
-              <app-icon name="pencil" size="11" class="text-text-secondary"></app-icon>
-              <span class="sr-only">(editar en Gestión de Envío)</span>
-            </button>
-          }
-          <!-- Estado de producción de la orden (antes, barra dentro de
-               «Ítems de la Orden»). QUI-1014: píldora del badge compartido con
-               la escala única de estados (pendiente neutro, en producción
-               ámbar, finalizada verde), igual que el KDS, la agenda y
-               Producción; ya no pinta el texto con el color de marca. -->
-          @if (productionStatusLabel(); as productionLabel) {
-            <span class="hidden sm:block w-px h-3.5 bg-border"></span>
-            <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="hidden sm:inline-block">
-              <span
-                class="inline-flex"
-                data-testid="production-status"
-                [attr.data-variant]="orderProductionVariant()"
-              >
-                <app-badge [variant]="orderProductionVariant()" size="sm">
-                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
-                    <app-icon
-                      [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                      [size]="12"
-                    ></app-icon>
-                    {{ productionLabel }}
-                  </span>
-                </app-badge>
-              </span>
-            </app-tooltip>
-          }
-          <!-- Celular (ronda 3): en la misma línea, la misma píldora. -->
-          @if (productionStatusLabel(); as productionLabel) {
-            <span class="sm:hidden w-px h-3.5 bg-border shrink-0"></span>
-            <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="sm:hidden shrink-0">
-              <span
-                class="inline-flex"
-                data-testid="production-status-mobile"
-                [attr.data-variant]="orderProductionVariant()"
-              >
-                <app-badge [variant]="orderProductionVariant()" size="sm">
-                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
-                    <app-icon
-                      [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                      [size]="12"
-                    ></app-icon>
-                    {{ productionLabel }}
-                  </span>
-                </app-badge>
-              </span>
-            </app-tooltip>
-          }
-          <!-- T10 B2 — la sección "Mesa" sólo aparece en tiendas restaurante
-               Y si la orden trae sesión de mesa. Hoy se pintaba con sólo
-               `tableName()`, sin preguntar la industria: una orden anómala
-               con sesión en una tienda no-restaurante mostraba "Mesa: X".
-               La industria decide si la sección tiene sentido (canónica:
-               `AuthFacade.isRestaurant` vía `isRestaurant()` computed en
-               .ts:301); la sesión decide si hay dato que mostrar. -->
-          @if (isRestaurant() && tableName()) {
-            <span class="w-px h-3.5 bg-border"></span>
-            <div class="flex items-center gap-1.5 text-text-primary font-medium">
-              <app-icon
-                name="utensils"
-                size="14"
-                class="text-amber-500"
-              ></app-icon>
-              <span>Mesa:</span>
-              <span class="font-semibold text-amber-600">{{
-                tableName()
-              }}</span>
-              @if (tableSession()?.table?.zone) {
-                <span class="text-[10px] text-text-secondary">({{ tableSession()?.table?.zone }})</span>
-              }
-            </div>
-          }
-          <!-- QUI-578: la orden saltó la máquina de estados por el carril
-               forzado; el tooltip dice de qué a qué, quién, cuándo y por qué. -->
-          @if (forcedTransitionHint(); as forcedHint) {
-            <span class="w-px h-3.5 bg-border shrink-0"></span>
-            <app-tooltip [content]="forcedHint" color="default" size="sm" class="shrink-0">
-              <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-forced-state">
-                <app-badge variant="warning" size="sm">
-                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
-                    <app-icon name="triangle-alert" [size]="12" />
-                    Estado forzado
-                  </span>
-                </app-badge>
-              </span>
-            </app-tooltip>
-          }
-          @if (isCreditOrder()) {
-            <span class="w-px h-3.5 bg-border"></span>
-            <div class="flex items-center gap-1.5">
-              <span
-                class="px-2 py-0.5 bg-blue-500 text-white text-[10px] font-black uppercase rounded tracking-wider"
-                >Crédito</span
-              >
-              <span
-                class="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded tracking-wider"
-                [ngClass]="
-                  isInstallmentCredit()
-                    ? 'bg-blue-100 text-blue-700'
-                    : 'bg-purple-100 text-purple-700'
-                "
-              >
-                {{ isInstallmentCredit() ? "Cuotas" : "Libre" }}
-              </span>
-              @if (overdueCount() > 0) {
-                <span
-                  class="px-1.5 py-0.5 bg-red-500 text-white text-[10px] font-black rounded"
-                >
-                  {{ overdueCount() }} vencida{{
-                    overdueCount() > 1 ? "s" : ""
-                  }}
-                </span>
-              }
-            </div>
-          }
-        </div>
-        @if (paymentSeal(); as seal) {
-          <app-order-payment-seal class="shrink-0" [seal]="seal" data-testid="order-strip-seal" />
-        }
-      </div>
+      <app-order-summary-strip
+        class="mb-3 sm:mb-2"
+        [items]="summaryItems()"
+        [status]="paymentStatus()"
+        [seal]="paymentSeal()"
+        (editDelivery)="focusGestionEnvio()"
+      />
 
       <!-- Celular (ronda 3): las columnas se vuelven `display: contents` y
            cada tarjeta toma su lugar con `order` (CSS .od-col / .od-o-*):
@@ -661,12 +464,14 @@
                         @if (addr.address_line2) {
                           <p class="truncate">{{ addr.address_line2 }}</p>
                         }
-                        <p class="truncate">
-                          {{ addr.city }}, {{ addr.state_province }}
-                          {{ addr.postal_code }}@if (addr.country_code) {
-                            — {{ countryName(addr.country_code) }}
-                          }
-                        </p>
+                        @if (addr.city || addr.state_province) {
+                          <p class="truncate">
+                            {{ addr.city }}, {{ addr.state_province }}
+                            {{ addr.postal_code }}@if (addr.country_code) {
+                              — {{ countryName(addr.country_code) }}
+                            }
+                          </p>
+                        }
                         @if (addr.phone_number) {
                           <p class="customer-address-phone">
                             <app-icon name="phone" size="13"></app-icon>
@@ -1794,7 +1599,7 @@
             <!-- Agente C — ancla del badge pre-despacho (`focusGestionEnvio`):
                  `tabindex="-1"` la hace enfocable sin entrar al orden de tab. -->
             <app-card
-              class="od-o-items"
+              class="od-o-items od-wide"
               shadow="sm"
               [responsivePadding]="true"
               id="gestionEnvioAnchor"
@@ -2079,19 +1884,22 @@
           }
 
           <!-- 4. PROGRESO DE LA ORDEN (QUI-1520: contraído, junto a vendedor e historial) -->
-          <app-card class="od-o-history" shadow="sm" [responsivePadding]="true" data-testid="order-progress-card">
-            <h2 class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider">
+          <!-- QUI-1551: contraído, etiqueta arriba y dato abajo, con el alto de la tarjeta de vendedor. -->
+          <app-card class="od-o-history" [class.od-wide]="!showSellerCard()" shadow="sm" [responsivePadding]="true" [fullHeight]="!progressOpen()" data-testid="order-progress-card">
+            <h2>
               <button
                 type="button"
-                class="oi-focus flex w-full items-center gap-2 rounded text-left uppercase tracking-wider"
+                class="oi-focus flex w-full items-start justify-between gap-2 rounded text-left text-sm"
                 [attr.aria-expanded]="progressOpen()"
                 aria-controls="order-progress-steps"
                 data-testid="order-progress-toggle"
                 (click)="progressOpen.set(!progressOpen())"
               >
+                <span class="min-w-0">
+                  <span class="block text-[10px] font-bold text-text-secondary uppercase tracking-wider">Progreso de la Orden</span>
+                  <span class="block font-semibold text-gray-900" data-testid="order-progress-summary">{{ progressSummary() }}</span>
+                </span>
                 <app-icon [name]="progressOpen() ? 'chevron-down' : 'chevron-right'" [size]="16" class="shrink-0 text-text-secondary" />
-                <span class="shrink-0">Progreso de la Orden</span>
-                <span class="ml-auto min-w-0 truncate text-xs font-medium normal-case tracking-normal text-text-secondary" data-testid="order-progress-summary">{{ progressSummary() }}</span>
               </button>
             </h2>
             <div id="order-progress-steps">
@@ -2102,8 +1910,8 @@
           </app-card>
 
           <!-- QUI-1284 — Vendedor y quién cobró, datos separados. -->
-          @if (sellerName() || collectorNames().length > 0 || canCorrectSeller()) {
-            <app-card class="od-o-history" shadow="sm" [responsivePadding]="true" data-testid="order-seller-card">
+          @if (showSellerCard()) {
+            <app-card class="od-o-history" shadow="sm" [responsivePadding]="true" [fullHeight]="!progressOpen()" data-testid="order-seller-card">
               <div class="flex flex-wrap items-start justify-between gap-3">
                 <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm min-w-0">
                   <div>
@@ -2136,7 +1944,7 @@
 
           <!-- 4. HISTORIAL DE LA ORDEN (cronológico ascendente) -->
           <app-card
-            class="od-o-history"
+            class="od-o-history od-wide"
             title="Historial de la Orden"
             shadow="sm"
             [responsivePadding]="true"
@@ -2408,45 +2216,11 @@
                           </span>
                         </td>
                         <td class="px-3 py-2.5 text-center">
-                          <div class="flex items-center justify-center gap-1">
-                            @if (
-                              inst.state === "pending" ||
-                              inst.state === "partial" ||
-                              inst.state === "overdue"
-                            ) {
-                              <button
-                                type="button"
-                                (click)="payInstallment(inst)"
-                                class="oi-focus p-1.5 rounded-lg hover:bg-primary/10 text-primary transition-colors"
-                                title="Pagar cuota"
-                                [attr.aria-label]="'Pagar cuota ' + inst.installment_number"
-                              >
-                                <app-icon
-                                  name="credit-card"
-                                  size="14"
-                                ></app-icon>
-                              </button>
-                              @if (isPrivilegedUser()) {
-                                <button
-                                  (click)="
-                                    forgiveInstallment(
-                                      inst.id,
-                                      inst.installment_number
-                                    )
-                                  "
-                                  type="button"
-                                  class="oi-focus p-1.5 rounded-lg hover:bg-red-50 text-red-400 hover:text-red-600 transition-colors"
-                                  title="Condonar cuota"
-                                  [attr.aria-label]="'Condonar cuota ' + inst.installment_number"
-                                >
-                                  <app-icon
-                                    name="x-circle"
-                                    size="14"
-                                  ></app-icon>
-                                </button>
-                              }
-                            }
-                          </div>
+                          <app-row-actions-menu
+                            [actions]="installmentActions"
+                            [item]="inst"
+                            [label]="'cuota ' + inst.installment_number"
+                          />
                         </td>
                       </tr>
                     }
@@ -2824,7 +2598,10 @@
             @if (paymentSeal(); as seal) {
               <div class="mb-3 space-y-1.5" data-testid="payment-status-seal">
                 <span class="block text-xs font-bold text-text-secondary uppercase">Estado del Pago</span>
-                <app-order-payment-seal [seal]="seal" />
+                <app-order-payment-seal
+                  [seal]="seal"
+                  [appearance]="seal.status === 'possible_fraud' ? 'danger' : 'default'"
+                />
                 @if (seal.status === 'validated' && seal.validated_at) {
                   <p class="text-xs text-text-secondary">Validado automáticamente el {{ formatDate(seal.validated_at) }}</p>
                 }
@@ -3370,19 +3147,19 @@
                   Historial de Pagos
                 </h3>
                 @for (payment of orderData.payments; track payment.id) {
+                  @if (paymentRowsById().get(+payment.id); as rowStatus) {
                   <div
-                    class="p-3 bg-[var(--color-surface)] rounded-lg border border-border"
+                    class="p-3 rounded-lg border"
+                    [ngClass]="rowStatus.tint"
+                    data-testid="payment-row"
                   >
                     <div class="flex items-center justify-between">
                       <span class="text-sm font-medium">{{
                         payment.amount | currency
                       }}</span>
-                      <span
-                        class="px-2 py-0.5 text-[10px] font-black uppercase rounded-md"
-                        [ngClass]="getPaymentStateClass(isAddiUnderReview(payment) ? 'pending' : payment.state)"
-                      >
-                        {{ isAddiUnderReview(payment) ? 'Por revisar con Addi' : payment.state === 'pending' && payment.store_payment_method?.system_payment_method?.type === 'addi' ? 'Esperando a Addi' : getPaymentStateLabel(payment.state) }}
-                      </span>
+                      <app-badge [variant]="rowStatus.variant" size="sm" data-testid="payment-row-status">
+                        <span class="whitespace-nowrap"><span class="font-semibold">{{ rowStatus.label }}</span>@if (rowStatus.detail; as detail) {&ngsp;<span class="font-bold tabular-nums">· {{ detail }}</span>} @else if (rowStatus.note; as note) {&ngsp;<span class="font-normal">· {{ paymentNoteView[note].label }}</span>}</span>
+                      </app-badge>
                     </div>
                     @if (reportedBy(payment); as who) {
                       <p class="text-[11px] font-semibold text-primary mt-1" data-testid="payment-reported-by">
@@ -3605,21 +3382,21 @@
                       </div>
                     }
                   </div>
+                  }
                 }
               </div>
-            } @else if (!isCancelledOrder() && !paymentSeal()) {
+            } @else if (paymentStatus() && !paymentSeal()) {
               <div
-                class="mt-4 p-3 bg-[var(--color-surface)] rounded-lg border border-border flex items-center justify-between"
+                class="mt-4 p-3 rounded-lg border flex items-center justify-between"
+                [ngClass]="paymentStripTint()"
                 data-testid="payment-status-pending"
               >
                 <span class="text-xs font-bold text-text-secondary uppercase"
                   >Estado del Pago</span
                 >
-                <span
-                  class="px-3 py-1 text-[10px] font-black uppercase rounded-lg tracking-wider bg-gray-500/20 text-gray-400"
-                >
-                  Pendiente
-                </span>
+                @if (paymentStatus(); as status) {
+                  <app-order-payment-status-badge [status]="status" />
+                }
               </div>
             }
 
@@ -4676,9 +4453,16 @@
     <app-courier-name-modal
       [isOpen]="showCourierNameModal()"
       (isOpenChange)="showCourierNameModal.set($event)"
+      [orderNumber]="order()?.order_number ?? ''"
+      [notice]="deliveryNotice()"
       (confirmed)="onCourierNameConfirmed($event)"
       (closed)="onCourierNameClosed()"
     ></app-courier-name-modal>
+
+    <app-dispatch-blocked-modal
+      [block]="dispatchBlock()"
+      (closed)="dispatchBlock.set(null)"
+    ></app-dispatch-blocked-modal>
 
     <!-- GENERATE DISPATCH NOTE WIZARD (Items → Datos/Estado → Ruta) -->
     <app-generate-dispatch-wizard
@@ -4693,7 +4477,7 @@
     <app-modal
       [isOpen]="showDispatchGeneratedModal()"
       (closed)="dismissDispatchGeneratedModal()"
-      title="Remisión generada"
+      [title]="dispatchGeneratedContext().draft ? 'Remisión en borrador' : 'Remisión generada'"
       size="sm"
     >
       <div class="p-4">
@@ -4707,10 +4491,14 @@
           ></app-icon>
           <div>
             <p class="text-sm font-bold text-emerald-800">
-              La remisión se creó correctamente
+              {{
+                dispatchGeneratedContext().draft
+                  ? draftNoteSaved
+                  : 'La remisión se creó correctamente'
+              }}
             </p>
             <p class="text-xs text-emerald-600 mt-0.5">
-              Quedo asignada a una ruta. Puedes ver la remisión o ir a la ruta.
+              Quedó asignada a una ruta. Puedes ver la remisión o ir a la ruta.
             </p>
           </div>
         </div>

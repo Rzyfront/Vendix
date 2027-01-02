@@ -13,10 +13,11 @@ import {
   Req,
   Res,
   UploadedFile,
+  UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
@@ -41,6 +42,14 @@ import {
   VendorSupportFiscalQueryDto,
 } from './dto/vendor-support-fiscal.dto';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { AiScanJobService } from '../../../../common/ai-scan-jobs/ai-scan-job.service';
+import { SupportDocumentScannerService } from '../../../store/invoicing/support-document-scan/support-document-scanner.service';
+import {
+  enqueueSupportDocumentScan,
+  SUPPORT_DOCUMENT_SCAN_UPLOAD_MAX_COUNT,
+  SUPPORT_DOCUMENT_SCAN_UPLOAD_OPTIONS,
+} from '../../../store/invoicing/support-document-scan/support-document-scan-files.util';
+import { ScanSupportDocumentDto } from '../../../store/invoicing/support-document-scan/dto/scan-support-document.dto';
 
 @Controller('super-admin/fiscal/invoicing/inbound')
 @UseGuards(PermissionsGuard, RolesGuard)
@@ -52,7 +61,38 @@ export class VendorSupportDocumentsController {
     private readonly pdfService: VendorSupportPdfService,
     private readonly adjustments: VendorSupportAdjustmentsService,
     private readonly response: ResponseService,
+    private readonly scanner: SupportDocumentScannerService,
+    private readonly aiScanJobs: AiScanJobService,
   ) {}
+
+  /**
+   * QUI-1548 — lee con IA el soporte de una compra de Vendix. Solo encola; el
+   * resultado se consulta en `GET ai-scan-jobs/:jobId` y nada se crea.
+   */
+  @Post('scan/async')
+  @Permissions('superadmin:fiscal:invoicing')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @UseInterceptors(
+    FilesInterceptor(
+      'files',
+      SUPPORT_DOCUMENT_SCAN_UPLOAD_MAX_COUNT,
+      SUPPORT_DOCUMENT_SCAN_UPLOAD_OPTIONS,
+    ),
+  )
+  async scanAsync(
+    @UploadedFiles() files: Express.Multer.File[],
+    @Body() dto: ScanSupportDocumentDto,
+  ) {
+    return this.response.success(
+      await enqueueSupportDocumentScan(
+        { scanner: this.scanner, aiScanJobs: this.aiScanJobs },
+        files,
+        dto?.text,
+        'platform',
+      ),
+      'Lectura encolada',
+    );
+  }
 
   // ─────────────────────────────────────────────────────────
   // Fiscal config + transmissions (must be declared BEFORE

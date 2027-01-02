@@ -36,24 +36,11 @@ import {
 import { publicPaymentUrl, resolveStorePublicOrigin } from '../../../../common/utils/store-public-origin.util';
 import { markPlanLine } from '../../orders/utils/plan-line-price.util';
 import { isDepositAdvancePayment } from '../../service-deposits/service-deposits.service';
+import { bookingIdFromRentalPurpose, rentalPrepayPurpose } from './rental-prepay-purpose';
+
+export { bookingIdFromRentalPurpose, rentalPrepayPurpose };
 
 type Tx = Prisma.TransactionClient;
-
-const PURPOSE_PREFIX = 'service_rental';
-
-/**
- * `payment_requests` has no metadata column, so the booking id travels in the
- * purpose tag (`service_rental:<booking id>`, 15 + digits <= VarChar(30)).
- */
-export function rentalPrepayPurpose(bookingId: number): string {
-  return `${PURPOSE_PREFIX}:${bookingId}`;
-}
-
-/** Booking id of a rental prepay purpose, or null for any other purpose. */
-export function bookingIdFromRentalPurpose(purpose: string | null | undefined): number | null {
-  const match = /^service_rental:(\d+)$/.exec(purpose ?? '');
-  return match ? Number(match[1]) : null;
-}
 
 export interface PrepayStationRules {
   booking_prepay_mode: string | null;
@@ -487,7 +474,7 @@ export class RentalPrepayService {
   async registerInPerson(
     bookingId: number,
     dto: { store_payment_method_id: number; bank_account_id?: number; amount?: number; reference?: string; request_id?: string },
-  ): Promise<{ paid_amount: number; fully_paid: boolean }> {
+  ): Promise<{ paid_amount: number; fully_paid: boolean; order_id?: number; invoice?: false }> {
     const storeId = this.requireStoreId();
     const userId = RequestContextService.getUserId() ?? null;
     const booking = await this.loadBookingForPayment(storeId, bookingId);
@@ -496,8 +483,12 @@ export class RentalPrepayService {
     const transactionId = `SVC-RENTAL-IP-${bookingId}-${dto.request_id ?? randomUUID().slice(0, 8)}`;
     const block = await this.summary(bookingId);
     // A retry of the same dialog (same key) answers with what is already registered, never pays twice.
-    if (dto.request_id && (await this.prisma.payments.findFirst({ where: { transaction_id: transactionId }, select: { id: true } }))) {
-      return this.inPersonState(block);
+    if (dto.request_id) {
+      const registered = await this.prisma.payments.findFirst({
+        where: { transaction_id: transactionId },
+        select: { id: true, order_id: true },
+      });
+      if (registered) return this.inPersonState(block, registered.order_id);
     }
     if (!PAYABLE_STATUSES.includes(booking.status)) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_004);
     const remainingCents = block ? toCents(block.remaining) : 0;
@@ -562,6 +553,7 @@ export class RentalPrepayService {
 
     const amount = new Prisma.Decimal(amountCents).div(100);
     const linkIds: number[] = [];
+    let orderId: number | undefined;
     const result = await this.registerPrepayPayment({
       storeId,
       booking,
@@ -575,6 +567,7 @@ export class RentalPrepayService {
       rejectIfExceedsRemaining: true,
       maxSettledCents: paidCents + payableMaxCents,
       inTx: async (tx, ctx) => {
+        orderId = ctx.orderId;
         // QUI-1166 «Registrar anticipo y confirmar»: the minimum is in, so a pending booking whose slot is
         // already confirmed (agenda) is reserved too. A held slot is confirmed by `registerPrepayPayment`.
         await tx.bookings.updateMany({
@@ -593,17 +586,35 @@ export class RentalPrepayService {
     });
     for (const linkId of linkIds) await this.deactivateWompiLink(linkId);
     // The same key won the race in another request: answer with the registered state.
-    if (result.duplicate && dto.request_id) return this.inPersonState(await this.summary(bookingId));
+    if (result.duplicate && dto.request_id) return this.inPersonState(await this.summary(bookingId), booking.order_id);
     if (!result.registered) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_015);
     const after = await this.summary(bookingId);
-    return { paid_amount: after?.paid_amount ?? Number(amount), fully_paid: result.fullyPaid };
+    return {
+      paid_amount: after?.paid_amount ?? Number(amount),
+      fully_paid: result.fullyPaid,
+      ...(await this.ticketOf(orderId)),
+    };
+  }
+
+  /**
+   * `order_id`: con él la pantalla que aprobó el cobro saca el ticket.
+   * `invoice: false`: se factura con la visita, así que el ticket no espera la factura.
+   */
+  private async ticketOf(orderId?: number | null): Promise<{ order_id?: number; invoice?: false }> {
+    if (orderId == null) return {};
+    const awaitsVisit = await this.awaitsStationVisit(orderId).catch(() => false);
+    return { order_id: orderId, ...(awaitsVisit && { invoice: false as const }) };
   }
 
   /** Response of an in-person payment already registered (idempotent retry). */
-  private inPersonState(block: BookingPrepayBlock | null): { paid_amount: number; fully_paid: boolean } {
+  private async inPersonState(block: BookingPrepayBlock | null, orderId?: number | null) {
     const paidCents = block ? toCents(block.paid_amount) : 0;
     const totalCents = block ? toCents(block.order_total) : 0;
-    return { paid_amount: paidCents / 100, fully_paid: !!block && totalCents - paidCents <= 0 };
+    return {
+      paid_amount: paidCents / 100,
+      fully_paid: !!block && totalCents - paidCents <= 0,
+      ...(await this.ticketOf(orderId)),
+    };
   }
 
   /**

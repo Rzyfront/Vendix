@@ -58,7 +58,7 @@ export interface StoreSettings {
    */
   services?: any;
   /**
-   * Reservations sub-section (reminders, confirmation, check_in, and
+   * Reservations sub-section (reminders, confirmation, and
    * the operator-facing `allow_direct_reschedule` toggle). Mirrors
    * `store_settings.settings.reservations.*` on the backend.
    *
@@ -550,6 +550,18 @@ export interface DispatchSettings {
   enable_dispatch_with_remision?: boolean;
   enable_dispatch_direct_delivery?: boolean;
   enable_dispatch_to_pool?: boolean;
+  /**
+   * Al despachar se entregan los platos. Ausente o `null`: encendido en cocina
+   * física, apagado en las demás. No guardar el valor resuelto si nadie lo tocó.
+   */
+  deliver_dishes_on_dispatch?: boolean | null;
+  /**
+   * Cuándo se imprime solo el tiquete de despacho. Ausente o `null`: la venta
+   * sigue `paper.auto_print`; el despacho, encendido solo en cocina física.
+   */
+  ticket_print?: 'never' | 'on_sale' | 'on_dispatch' | 'both' | null;
+  /** Método con que abre «Despachar». Ausente, `null` o inactivo: preguntar. */
+  default_method?: 'ask' | 'direct' | 'with-note' | 'to-dispatch' | null;
 }
 
 /**

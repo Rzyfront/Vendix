@@ -15,6 +15,7 @@ import { TableItemGroupsComponent } from '../../components/table-item-groups/tab
 import { TableItemLineComponent } from '../../components/table-item-line/table-item-line.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ButtonComponent, DialogService, DropdownComponent, IconComponent, StickyHeaderComponent, ToastService } from '../../../../../../../shared/components';
@@ -97,6 +98,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
         { provide: PosTicketService, useValue: jasmine.createSpyObj('PosTicketService', ['printOrderTicket']) },
         { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, isHybridKitchen: () => false, canPrintTickets: () => printsTickets } },
         { provide: TablesService, useValue: api },

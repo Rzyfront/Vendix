@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
-import { BehaviorSubject, of } from 'rxjs';
+import { BehaviorSubject, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
@@ -9,8 +9,11 @@ import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNote, ReturnReplacementView } from '../../interfaces/dispatch-note.interface';
 import { DispatchNoteDetailComponent } from '../../components/dispatch-note-detail/dispatch-note-detail.component';
 import { DispatchNoteDetailPageComponent } from './dispatch-note-detail-page.component';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 
+const ticketPrint = { printOnConfirm: jasmine.createSpy('printOnConfirm') };
 const notePrint = { printDirect: jasmine.createSpy('printDirect') };
 
 /** QUI-1023 — registrar y corregir el domiciliario desde el detalle de la remisión. */
@@ -20,6 +23,7 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
 
   beforeEach(() => {
     service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
+      'confirm',
       'deliver',
       'updateCourier',
       'getDispatchNote',
@@ -37,6 +41,7 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
         { provide: DialogService, useValue: {} },
         { provide: DispatchNotePrintService, useValue: notePrint },
+        { provide: DispatchTicketPrintService, useValue: ticketPrint },
       ],
     });
     TestBed.overrideComponent(DispatchNoteDetailPageComponent, {
@@ -57,6 +62,14 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
       actual_delivery_date: '2026-12-03',
       courier_name: 'Juan',
     });
+  });
+
+  it('al confirmar sale el tiquete de esa remisión', () => {
+    ticketPrint.printOnConfirm.calls.reset();
+    service.confirm.and.returnValue(of(note));
+    create().onSerialsConfirmed([]);
+    expect(service.confirm).toHaveBeenCalledOnceWith(5, { item_serials: [] });
+    expect(ticketPrint.printOnConfirm).toHaveBeenCalledOnceWith(note);
   });
 
   it('la corrección llama al endpoint nuevo con el nombre recortado', () => {
@@ -84,6 +97,72 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
     const page = create();
     page.handleCourierUpdate('   ');
     expect(service.updateCourier).toHaveBeenCalledWith(5, null);
+  });
+});
+
+describe('DispatchNoteDetailPageComponent ticket al cobrar y cerrar', () => {
+  let tickets: jasmine.SpyObj<SaleTicketAutoPrintService>;
+  let service: jasmine.SpyObj<DispatchNotesService>;
+
+  beforeEach(() => {
+    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge', 'recoverCharge']);
+    service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', ['invoice', 'getDispatchNote']);
+    service.invoice.and.returnValue(of({ collects_balance: true } as DispatchNote & { collects_balance: boolean }));
+    service.getDispatchNote.and.returnValue(of({} as DispatchNote));
+    TestBed.configureTestingModule({
+      imports: [DispatchNoteDetailPageComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: SaleTicketAutoPrintService, useValue: tickets },
+        { provide: DispatchNotesService, useValue: service },
+        { provide: ActivatedRoute, useValue: { paramMap: of(convertToParamMap({})) } },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: DialogService, useValue: {} },
+        { provide: DispatchNotePrintService, useValue: notePrint },
+        { provide: DispatchTicketPrintService, useValue: {} },
+      ],
+    });
+    TestBed.overrideComponent(DispatchNoteDetailPageComponent, { set: { template: '', imports: [] } });
+  });
+
+  function invoice(extra: Partial<DispatchNote>) {
+    const page = TestBed.createComponent(DispatchNoteDetailPageComponent).componentInstance;
+    page.dispatch_note.set({
+      id: 21,
+      status: 'delivered',
+      order_id: 5,
+      pending_collection_amount: 30000,
+      ...extra,
+    } as DispatchNote);
+    page.handleInvoice();
+  }
+
+  it('«Cobrar y cerrar» pide el ticket de la orden, esperando el pago', () => {
+    invoice({});
+    expect(tickets.afterCharge).toHaveBeenCalledOnceWith(5, { dispatch: false, awaitPayment: true });
+  });
+
+  it('si otro equipo ya la había cobrado, no pide ticket', () => {
+    service.invoice.and.returnValue(of({ collects_balance: false } as DispatchNote & { collects_balance: boolean }));
+    invoice({});
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('si se pierde la respuesta del cobro, revisa si la orden quedó pagada', () => {
+    const lost = { status: 504 };
+    service.invoice.and.returnValue(throwError(() => lost));
+    invoice({});
+    expect(tickets.recoverCharge).toHaveBeenCalledOnceWith(lost, 5, {
+      dispatch: false,
+      awaitPayment: true,
+      since: jasmine.any(Number),
+    });
+  });
+
+  it('«Cerrar» (sin cobro) no pide ticket', () => {
+    invoice({ sales_order_id: 9, pending_collection_amount: 0 });
+    expect(service.invoice).toHaveBeenCalledWith(21);
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 });
 
@@ -358,6 +437,7 @@ describe('Reposición desde la devolución (QUI-1127 fase 2, destino elegido)', 
           { provide: ToastService, useValue: toast },
           { provide: DialogService, useValue: {} },
           { provide: DispatchNotePrintService, useValue: notePrint },
+          { provide: DispatchTicketPrintService, useValue: ticketPrint },
         ],
       });
       TestBed.overrideComponent(DispatchNoteDetailPageComponent, {

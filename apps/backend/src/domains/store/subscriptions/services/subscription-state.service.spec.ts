@@ -4,6 +4,7 @@ import {
   LOCK_REASON_PAST_DUE,
 } from './subscription-state.service';
 import { FREE_PLAN_LAPSE_REASON } from '../contracts/free-plan-lapse.contract';
+import { readPaidPeriod } from '../types/reward-plan';
 
 /**
  * Unit tests for SubscriptionStateService.
@@ -1134,6 +1135,86 @@ describe('SubscriptionStateService', () => {
       const start = lastUpdateData().current_period_start.getTime();
       expect(start).toBeGreaterThanOrEqual(before);
       expect(start).not.toBe(anchor.getTime());
+    });
+
+    describe('a purchase while the store uses a gift (QUI-1531)', () => {
+      const NOW = new Date('2027-01-05T15:00:00Z');
+      const day = (n: number) => new Date(NOW.getTime() + n * DAY_MS);
+      const PLAN = (base_price: number) => ({ base_price, billing_cycle: 'monthly' });
+      const gift = (over: object = {}) => ({
+        state: 'active',
+        paid_plan: PLAN(60_000),
+        reward_plan: PLAN(100_000),
+        reward_plan_until: day(25),
+        ...over,
+      });
+
+      beforeEach(() => jest.useFakeTimers({ now: NOW }));
+      afterEach(() => jest.useRealTimers());
+
+      const buy = async (sub: object, giftFirst = true, from = 'pending_payment') => {
+        primeRoute({
+          from,
+          hops: from === 'active' ? [] : ['active'],
+          planId: 7,
+          currentPeriodEnd: day(40),
+        });
+        prismaMock.store_subscriptions.findFirst.mockResolvedValue({
+          auto_renew: true,
+          metadata: null,
+          ...sub,
+        });
+        prismaMock.subscription_events.create.mockClear();
+        await service.ensureOperational(STORE_ID, {
+          reason: 'plan_confirmed_invoice_1',
+          periodEnd: day(30),
+          giftFirst,
+        });
+        return prismaMock.subscription_events.create.mock.calls
+          .map(([{ data }]: any) => data)
+          .filter(({ type }: any) => type === 'renewed');
+      };
+
+      it.each(['pending_payment', 'active'])(
+        'the paid month waits for the gift and keeps its value (from %s)',
+        async (from) => {
+          const events = await buy(gift(), true, from);
+          expect(lastUpdateData()).toMatchObject({
+            current_period_start: NOW,
+            current_period_end: day(55),
+            next_billing_at: day(55),
+          });
+          expect(events).toHaveLength(1);
+
+          const left = async (at: Date) => {
+            const paid = await readPaidPeriod(
+              {
+                store_subscription_rewards: { findMany: async () => [] },
+                subscription_events: { findMany: async () => events },
+              } as any,
+              { id: SUB_ID, current_period_start: NOW, current_period_end: day(55) },
+              at,
+            );
+            return (paid!.end.getTime() - at.getTime()) / DAY_MS;
+          };
+          // Whole until the gift ends; the days given are worth nothing.
+          expect(await Promise.all([0, 15, 25, 35, 55].map((n) => left(day(n))))).toEqual([
+            30, 30, 30, 20, 0,
+          ]);
+        },
+      );
+
+      it('an equal or better plan ends the gift: nothing is added', async () => {
+        expect(await buy(gift({ paid_plan: PLAN(100_000) }))).toEqual([]);
+        expect(lastUpdateData().current_period_end).toEqual(day(30));
+      });
+
+      it('a gift already over, or a coupon, adds nothing', async () => {
+        expect(await buy(gift({ reward_plan_until: NOW }))).toEqual([]);
+        expect(lastUpdateData().current_period_end).toEqual(day(30));
+        expect(await buy(gift(), false)).toEqual([]);
+        expect(lastUpdateData().current_period_end).toEqual(day(30));
+      });
     });
 
     it('writes NOTHING when already active with an unexpired period (duplicate webhook)', async () => {

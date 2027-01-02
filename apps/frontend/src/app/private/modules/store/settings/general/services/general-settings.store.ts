@@ -18,6 +18,8 @@ import {
 } from '../../../../../../core/models/store-settings.interface';
 import { InvoicingService } from '../../../invoicing/services/invoicing.service';
 import type { DianEmissionStatus } from '../../../invoicing/interfaces/invoice.interface';
+import { enabledDispatchMethods } from '../../../orders/utils/order-dispatch.util';
+import type { DispatchSettings } from '../components/dispatch-settings-form/dispatch-settings-form.component';
 import type { EmissionStage } from '../components/receipts-settings-form/receipts-settings-form.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { StoreSlugStatus } from '../../../../../../shared/utils/store-slug-availability.validator';
@@ -391,6 +393,7 @@ export class GeneralSettingsStore {
           data.general = { ...data.general, slug: storeSlug ?? undefined };
           this.persistedSlug.set(storeSlug);
           this.settings.set(data);
+          this.forgotDispatchMethod = false;
           this.isLoading.set(false);
           this.hasUnsavedChanges.set(false);
           this.settingsLoaded.set(true);
@@ -442,6 +445,17 @@ export class GeneralSettingsStore {
     this.settings.update((s) => ({ ...s, [section]: newSettings }));
     this.hasUnsavedChanges.set(true);
     this.lastSaved.set(null);
+  }
+
+  /** Aquí se apagó el método predeterminado: hay que decírselo al servidor. */
+  private forgotDispatchMethod = false;
+
+  /** Apagar el método predeterminado también lo olvida, igual que en Industria → Despachos. */
+  onDispatchChange(dispatch: DispatchSettings): void {
+    const chosen = this.settings().dispatch?.default_method ?? 'ask';
+    const forgotten = chosen !== 'ask' && !enabledDispatchMethods(dispatch).includes(chosen);
+    if (forgotten) this.forgotDispatchMethod = true;
+    this.onSectionChange('dispatch', { ...dispatch, ...(forgotten && { default_method: 'ask' }) });
   }
 
   /**
@@ -824,6 +838,16 @@ export class GeneralSettingsStore {
         delete restaurant.kds_confirm_status_change;
         delete restaurant.kds_deliverable_types;
         sanitizedSettings.restaurant = restaurant;
+      }
+
+      // Igual con lo que se elige en Industria → Despachos: aquí solo viaja el
+      // método predeterminado cuando esta página lo apagó.
+      if (sanitizedSettings.dispatch) {
+        const dispatch = { ...sanitizedSettings.dispatch };
+        delete dispatch.deliver_dishes_on_dispatch;
+        delete dispatch.ticket_print;
+        if (!this.forgotDispatchMethod) delete dispatch.default_method;
+        sanitizedSettings.dispatch = dispatch;
       }
 
       // QUI-1441 — igual con el RNT: también se edita en Datos fiscales, y su

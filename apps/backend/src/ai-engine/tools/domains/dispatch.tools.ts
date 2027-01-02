@@ -12,6 +12,8 @@ import { confirmGone, stillExists } from './read-back-existence';
 import { DispatchRoutesService } from '../../../domains/store/dispatch-routes/dispatch-routes.service';
 import { RouteFlowService } from '../../../domains/store/dispatch-routes/route-flow/route-flow.service';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
+import type { DispatchTicketQueueService } from '../../../domains/store/vendix-print/services/dispatch-ticket-queue.service';
+import { unprintedTicketsNotice } from '../../../domains/store/vendix-print/utils/unprinted-tickets.util';
 import { VehiclesService } from '../../../domains/store/dispatch-routes/vehicles.service';
 import { DispatchRouteQueryDto } from '../../../domains/store/dispatch-routes/dto/dispatch-route-query.dto';
 import { SettleStopDto } from '../../../domains/store/dispatch-routes/dto/settle-stop.dto';
@@ -38,6 +40,8 @@ export interface DispatchToolDeps {
   routeFlowService: RouteFlowService;
   dispatchNotesService: DispatchNotesService;
   vehiclesService: VehiclesService;
+  /** Ninguna pantalla imprime lo que confirma el asistente: lo encola el servidor. */
+  dispatchTickets: DispatchTicketQueueService;
 }
 
 const ROUTE_STATUSES = Object.values(dispatch_route_status_enum);
@@ -224,6 +228,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
     routeFlowService,
     dispatchNotesService,
     vehiclesService,
+    dispatchTickets,
   } = deps;
 
   async function loadRouteOrPreviewError(
@@ -792,9 +797,13 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               );
             }
             const created = await dispatchRoutesService.create(checked.dto);
+            const tickets = await dispatchTickets.printConfirmed(
+              created.confirmed_dispatch_notes,
+            );
             return JSON.stringify({
               resumen: `Planilla ${(created as any)?.route_number ?? `#${(created as any)?.id}`} creada en borrador con ${((created as any)?.stops ?? []).length} parada(s). Despáchala con transition_route_stop(dispatch).`,
               route_id: (created as any)?.id,
+              ...unprintedTicketsNotice(tickets),
               ...(await routeNow(Number((created as any)?.id))),
             });
           }
@@ -854,9 +863,13 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               routeId,
               checked.dto,
             );
+            const tickets = await dispatchTickets.printConfirmed(
+              updated.confirmed_dispatch_notes,
+            );
             return JSON.stringify({
               resumen: `${label}: ${stops.length} parada(s) agregada(s) (${((updated as any)?.stops ?? []).length} en total).`,
               route_id: routeId,
+              ...unprintedTicketsNotice(tickets),
               ...(await routeNow(routeId)),
             });
           }
@@ -1462,10 +1475,14 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 );
               }
               const updated = await routeFlowService.dispatch(routeId);
+              const tickets = await dispatchTickets.printConfirmed(
+                updated.confirmed_dispatch_notes,
+              );
               return JSON.stringify({
                 planilla: updated.route_number ?? routeId,
                 transicion: 'draft → dispatched',
                 paradas: (updated.stops ?? []).length,
+                ...unprintedTicketsNotice(tickets),
                 next_step:
                   'En ruta, marca cada parada con start y liquídala con settle (o libérala con release).',
                 ...(await routeNow(routeId)),
@@ -1554,6 +1571,18 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 cobrado: Number(updated.collected_amount ?? 0),
                 vueltas: Number(updated.change_amount ?? 0),
                 retencion: Number(updated.withholding_amount ?? 0),
+                // Con dinero recibido, el panel saca el ticket si la orden quedó pagada.
+                // El pago de la orden lo registra un evento, después de responder.
+                ...('collected_order_id' in updated &&
+                  updated.collected_order_id != null && {
+                    ticket_cobro: {
+                      order_id: Number(updated.collected_order_id),
+                      await_payment: true,
+                      route: 'settle',
+                      // La mercancía ya está en ruta: sin tiquete de despacho.
+                      dispatch: false,
+                    },
+                  }),
                 next_step:
                   'Cuando todas las paradas estén liquidadas o liberadas, cierra con close + declared_cash.',
                 ...(await routeNow(routeId, Number(stop.id))),
@@ -1690,7 +1719,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'dispatch',
       description:
-        'Gestiona remisiones: create_from_order (desde una orden, eligiendo líneas y cantidades), create_from_orders_batch (varias órdenes a la vez, por defecto todo lo pendiente), update y remove (solo en borrador). Úsala para «haz la remisión de 5 unidades del pedido 55» o «remisiona estos pedidos». No la uses para remisionar de una todo lo pendiente de una sola orden (create_dispatch_note) ni para consultar remisiones (list_dispatch_notes). Requiere permisos de crear, editar y eliminar remisiones y, para crear, una orden en preparación o pendiente de pago, con envío y dirección de entrega, que no sea de entrega inmediata ni tenga platos pendientes en cocina. Devuelve la remisión o, en lote, cuántas se crearon y el resultado por orden (máximo 50, primero las fallidas). Ejemplo: action="create_from_order", order_id=55, items=[{"order_item_id":7,"dispatched_quantity":3}].',
+        'Gestiona remisiones: create_from_order (desde una orden, eligiendo líneas y cantidades), create_from_orders_batch (varias órdenes a la vez, por defecto todo lo pendiente), update y remove (solo en borrador). Úsala para «haz la remisión de 5 unidades del pedido 55» o «remisiona estos pedidos». No la uses para remisionar de una todo lo pendiente de una sola orden (create_dispatch_note) ni para consultar remisiones (list_dispatch_notes). Requiere permisos de crear, editar y eliminar remisiones y, para crear, una orden en preparación o pendiente de pago, con envío y dirección de entrega, que no sea de entrega inmediata. Los platos se entregan al confirmar, según el ajuste de la tienda: si la cocina lo impide, la respuesta dice cuál falta. Devuelve la remisión o, en lote, cuántas se crearon y el resultado por orden (máximo 50, primero las fallidas). Ejemplo: action="create_from_order", order_id=55, items=[{"order_item_id":7,"dispatched_quantity":3}].',
       parameters: {
         type: 'object',
         properties: {
@@ -2099,9 +2128,13 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               const created = await dispatchNotesService.createFromOrder(
                 orderId,
                 validated.dto,
+                // La misma regla del botón «Despachar» y del lote.
+                { deliver_dishes: true },
               );
+              const tickets = await dispatchTickets.printCreated([created.id]);
               return JSON.stringify({
                 remision: compactNote(created),
+                ...unprintedTicketsNotice(tickets),
                 next_step:
                   'La remisión quedó disponible para asignarla a una planilla en borrador.',
                 ...(await noteNow(Number((created as any)?.id))),
@@ -2143,7 +2176,9 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 r.status === 'created' ? [r.dispatch_note_id] : [],
               );
               const checkedIds = createdIds.slice(0, 25);
+              const tickets = await dispatchTickets.printCreated(createdIds);
               return JSON.stringify({
+                ...unprintedTicketsNotice(tickets),
                 ...(checkedIds.length
                   ? await readBack(
                       () =>

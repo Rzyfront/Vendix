@@ -7,6 +7,8 @@ import {
   signal,
   computed,
 } from '@angular/core';
+import { outputFromObservable } from '@angular/core/rxjs-interop';
+import { Subject } from 'rxjs';
 import { NgClass, NgStyle, NgTemplateOutlet } from '@angular/common';
 import { IconComponent } from '../icon/icon.component';
 import { TooltipComponent } from '../tooltip/tooltip.component';
@@ -19,6 +21,9 @@ import {
   TableAction,
 } from './item-list.interfaces';
 import { AppImageDirective } from '../../directives/app-image.directive';
+import { RowClickDirective } from '../../directives/row-click.directive';
+import { findDetailAction } from '../table/table-actions.util';
+import { RowActionsMenuComponent } from '../row-actions-menu/row-actions-menu.component';
 
 export type ItemListActionsDisplay = 'buttons' | 'dropdown';
 
@@ -26,7 +31,7 @@ export type ItemListActionsDisplay = 'buttons' | 'dropdown';
   selector: 'app-item-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AppImageDirective, NgClass, NgStyle, NgTemplateOutlet, IconComponent, TooltipComponent],
+  imports: [AppImageDirective, NgClass, NgStyle, NgTemplateOutlet, IconComponent, RowActionsMenuComponent, RowClickDirective, TooltipComponent],
   templateUrl: './item-list.component.html',
   styleUrl: './item-list.component.scss',
 })
@@ -40,8 +45,12 @@ export class ItemListComponent {
   readonly emptyMessage = input('No hay datos disponibles');
   readonly emptyIcon = input('inbox');
   readonly size = input<ItemListSize>('md');
-  readonly actionsDisplay = input<ItemListActionsDisplay>('buttons');
-  /** Number of visible actions rendered directly before mobile overflow. */
+  /**
+   * `dropdown` (por defecto): con varias acciones, todas van en un solo «⋯»; una
+   * sola acción sigue como botón directo, para no pedir un toque de más.
+   */
+  readonly actionsDisplay = input<ItemListActionsDisplay>('dropdown');
+  /** Visible actions rendered directly before the overflow menu; only with `buttons`. */
   readonly directActionsCount = input(2);
   readonly rowClass = input<(item: any, index: number) => string | undefined | null>(
     () => undefined
@@ -59,8 +68,8 @@ export class ItemListComponent {
    * repetido quince veces no dice qué se elimina.
    */
   readonly rowLabelKey = input<string | null>(null);
-  /** Opt-in: la tarjeta recibe foco con Tab y Enter emite `itemClick`. */
-  readonly rowFocusable = input<boolean>(false);
+  /** Igual que en `app-table`: sin valor, sí cuando alguien escucha `itemClick`. */
+  readonly rowFocusable = input<boolean | undefined>(undefined);
   /**
    * Two-way selection state owned by the PARENT, so it survives pagination and
    * the desktop/mobile switch. Never mutated in place — a NEW Set is published
@@ -68,13 +77,13 @@ export class ItemListComponent {
    */
   readonly selectedIds = model<Set<string | number>>(new Set<string | number>());
 
-  readonly itemClick = output<any>();
+  /** `Subject` y no `output()` para saber si alguien escucha el clic de la tarjeta. */
+  private readonly itemClick$ = new Subject<any>();
+  readonly itemClick = outputFromObservable(this.itemClick$);
   readonly actionClick = output<{
     action: TableAction;
     item: any;
   }>();
-
-  activeMenuIndex: number | null = null;
 
   // Progress ring (donut) geometry. Circle radius is 52 in a 120x120 viewBox.
   readonly donutRadius = 52;
@@ -305,14 +314,16 @@ export class ItemListComponent {
   }
 
   onItemClick(item: any): void {
-    this.itemClick.emit(item);
+    this.itemClick$.next(item);
+    findDetailAction(this.actions(), item)?.action(item);
   }
 
-  /** Enter sobre la tarjeta, no sobre un botón de adentro. */
-  onItemEnter(item: any, event: Event): void {
-    if (!this.rowFocusable() || event.target !== event.currentTarget) return;
-    event.preventDefault();
-    this.itemClick.emit(item);
+  /** La tarjeta abre algo: la escucha el padre o tiene una acción `opensDetail`. */
+  isItemClickable(item: any): boolean {
+    return (
+      (this.rowFocusable() ?? this.itemClick$.observed) ||
+      !!findDetailAction(this.actions(), item)
+    );
   }
 
   // ─── Multi-selection helpers (same names/semantics as TableComponent) ──
@@ -409,18 +420,8 @@ export class ItemListComponent {
     this.selectedIds.set(next);
   }
 
-  toggleMenu(index: number, event: Event): void {
-    event.stopPropagation();
-    this.activeMenuIndex = this.activeMenuIndex === index ? null : index;
-  }
-
-  closeMenu(): void {
-    this.activeMenuIndex = null;
-  }
-
   executeAction(action: TableAction, item: any, event: Event): void {
     event.stopPropagation();
-    this.activeMenuIndex = null;
     if (action.disabled?.(item)) {
       return;
     }
@@ -440,28 +441,18 @@ export class ItemListComponent {
    * Nombre accesible del botón de acción: la etiqueta más la tarjeta, cuando la
    * tarjeta se puede nombrar. Ver `rowLabelKey`.
    */
-  /**
-   * Nombre accesible del disparador del menú de desborde.
-   *
-   * Sin esto son N botones «Acciones» idénticos: el `title` da nombre, pero no
-   * dice de qué tarjeta, que es justo lo que un lector de pantalla necesita
-   * cuando detrás del menú hay un «Eliminar».
-   */
-  getMenuTriggerAccessibleName(item: any): string {
-    const key = this.rowLabelKey();
-    if (!key) return 'Acciones';
-    const raw = this.getNestedValue(item, key);
-    const name = raw === null || raw === undefined ? '' : String(raw).trim();
-    return name ? `Más acciones: ${name}` : 'Acciones';
-  }
-
   getActionAccessibleName(action: TableAction, item: any): string {
     const label = this.getActionLabel(action, item);
-    const key = this.rowLabelKey();
-    if (!key) return label;
-    const raw = this.getNestedValue(item, key);
-    const name = raw === null || raw === undefined ? '' : String(raw).trim();
+    const name = this.getRowLabel(item);
     return name ? `${label}: ${name}` : label;
+  }
+
+  /** Nombre de la tarjeta según `rowLabelKey`; vacío si no se declaró o no tiene. */
+  getRowLabel(item: any): string {
+    const key = this.rowLabelKey();
+    if (!key) return '';
+    const raw = this.getNestedValue(item, key);
+    return raw === null || raw === undefined ? '' : String(raw).trim();
   }
 
   getActionLabel(action: TableAction, item: any): string {
@@ -499,14 +490,6 @@ export class ItemListComponent {
     return `action-${variant}`;
   }
 
-  getMenuItemVariant(action: TableAction, item: any): string {
-    const variant =
-      typeof action.variant === 'function'
-        ? action.variant(item)
-        : action.variant || 'ghost';
-    return `menu-item-${variant}`;
-  }
-
   getVisibleActions(item: any): TableAction[] {
     const acts = this.actions();
     if (!acts) return [];
@@ -514,16 +497,16 @@ export class ItemListComponent {
   }
 
   getDirectActions(item: any): TableAction[] {
-    return this.actionsDisplay() === 'dropdown'
-      ? []
-      : this.getVisibleActions(item).slice(0, this.directActionsCount());
+    return this.getVisibleActions(item).slice(0, this.directCount(item));
   }
 
   getMenuActions(item: any): TableAction[] {
-    const visibleActions = this.getVisibleActions(item);
-    return this.actionsDisplay() === 'dropdown'
-      ? visibleActions
-      : visibleActions.slice(this.directActionsCount());
+    return this.getVisibleActions(item).slice(this.directCount(item));
+  }
+
+  private directCount(item: any): number {
+    if (this.actionsDisplay() === 'buttons') return this.directActionsCount();
+    return this.getVisibleActions(item).length === 1 ? 1 : 0;
   }
 
   getSizeClasses(): string {

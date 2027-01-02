@@ -128,6 +128,7 @@ export class PaymentMethodsListComponent {
       label: 'Edit',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (row: StorePaymentMethod) => this.edit.emit(row),
       show: (row: StorePaymentMethod) => row.state !== 'archived',
     },

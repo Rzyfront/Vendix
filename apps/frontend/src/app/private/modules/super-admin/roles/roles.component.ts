@@ -224,6 +224,7 @@ export class RolesComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (role: Role) => this.editRole(role),
       variant: 'info',
     },
@@ -246,6 +247,10 @@ export class RolesComponent implements OnInit {
       variant: 'danger',
       disabled: (role: Role) =>
         role.is_system_role || (role._count?.user_roles ?? 0) > 0,
+      disabledReason: (role: Role) =>
+        role.is_system_role
+          ? 'Es un rol del sistema'
+          : 'No se puede eliminar un rol con usuarios asignados',
     },
   ];
 

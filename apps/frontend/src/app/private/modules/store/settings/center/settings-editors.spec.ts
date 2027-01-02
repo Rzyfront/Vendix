@@ -248,6 +248,25 @@ describe('Configuración · editores de General', () => {
     expect(sent).toEqual([{ invoicing: { pos: { on_failure: 'ignore' } } }]);
   });
 
+  it('QUI-1511 · Documentos soporte viene apagado, respeta lo guardado y envía solo su valor', async () => {
+    fields = 'emision';
+    TestBed.inject(ActivatedRoute).snapshot.data = { fields };
+    const toggle = (el: HTMLElement) =>
+      row(el, 'Documentos soporte').querySelector<HTMLButtonElement>('app-toggle button')!;
+
+    const { fixture, el, store } = await open(FieldsEditor);
+    expect(toggle(el).getAttribute('aria-pressed')).toBe('false');
+    toggle(el).click();
+    await settle(fixture);
+    await store.save();
+    expect(sent).toEqual([{ invoicing: { support_document: { auto_emit: true } } }]);
+    fixture.destroy();
+
+    const again = await open(FieldsEditor);
+    expect(toggle(again.el).getAttribute('aria-pressed')).toBe('true');
+    expect(drafts().dirty()).toBeFalse();
+  });
+
   it('un número fuera de límites se queda escrito, avisa y no se guarda', async () => {
     const { store, el, fixture } = await open(FieldsEditor);
     const input = row(el, 'Porcentaje sugerido').querySelector('input')!;

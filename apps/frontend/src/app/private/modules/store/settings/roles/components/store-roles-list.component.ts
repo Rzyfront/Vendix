@@ -261,6 +261,7 @@ export class StoreRolesListComponent {
       label: 'Editar',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (row: StoreRole) => {
         if (!this.isManageable(row)) return;
         this.edit.emit(row);

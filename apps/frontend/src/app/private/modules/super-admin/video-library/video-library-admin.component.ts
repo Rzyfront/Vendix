@@ -347,6 +347,7 @@ export class VideoLibraryAdminComponent implements OnInit {
       label: 'Editar',
       icon: 'edit-2',
       variant: 'ghost',
+      opensDetail: true,
       action: (item: Video) => {
         this.router.navigate(['/super-admin/video-library', item.id, 'edit']);
       },

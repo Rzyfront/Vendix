@@ -528,6 +528,7 @@ describe('OrderFlowService — emisión de factura POS al completar el pago', ()
 
       await expect(service.confirmPayment(ORDER_ID)).rejects.toMatchObject({
         errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',
+        response: { details: { payment_applied: true } },
       });
 
       expect(txMock.payments.updateMany).toHaveBeenCalledTimes(1);

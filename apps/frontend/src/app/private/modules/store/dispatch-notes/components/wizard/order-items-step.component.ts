@@ -331,7 +331,12 @@ export class OrderItemsStepComponent {
               if (!line?.dispatched_quantity) continue;
               const key = line.sales_order_item_id;
               if (typeof key === 'number') {
-                dispatched.set(key, (dispatched.get(key) ?? 0) + Number(line.dispatched_quantity));
+                dispatched.set(
+                  key,
+                  (dispatched.get(key) ?? 0) +
+                    Number(line.dispatched_quantity) -
+                    (line.returned_quantity ?? 0),
+                );
               }
             }
           }

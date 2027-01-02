@@ -74,6 +74,26 @@ describe('StoreOrdersService — período de la lista', () => {
     expect(file.searchParams.get('date_to')).toBe('2026-12-05T17:30');
   });
 
+  it('«24H» a las 02:00 incluye la noche anterior y se recalcula en cada consulta; «Hoy» no', () => {
+    // 2-ene 02:00 en Bogotá: la ventana arranca el 1-ene a las 02:00.
+    jasmine.clock().mockDate(new Date('2027-01-02T07:00:00Z'));
+    expect(sent('last24h')).toEqual(['2027-01-01T02:00', null]);
+    expect(sent('today')).toEqual(['2027-01-02', '2027-01-02']);
+    jasmine.clock().mockDate(new Date('2027-01-02T07:30:00Z'));
+    expect(sent('last24h')).toEqual(['2027-01-01T02:30', null]);
+  });
+
+  it('«Exportar» con «24H» lleva el mismo período que la lista', () => {
+    const service = TestBed.inject(StoreOrdersService);
+    service.getOrders({ date_range: 'last24h' }).subscribe();
+    service.exportOrders({ date_range: 'last24h' }).subscribe();
+    const [list, file] = http.match((req) => req.url.includes('/store/orders')).map(
+      ({ request }) => new URL(request.urlWithParams, 'http://localhost').search,
+    );
+    expect(list).toContain('date_from=');
+    expect(file).toBe(list);
+  });
+
   it('un período desconocido no filtra', () => {
     expect(sent('otro')).toEqual([null, null]);
   });

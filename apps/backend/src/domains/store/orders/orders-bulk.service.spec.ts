@@ -28,7 +28,7 @@ describe('OrdersBulkService', () => {
     orders: { findMany: jest.Mock; findFirst: jest.Mock };
     dispatch_notes: { findMany: jest.Mock };
     cash_register_sessions: { findFirst: jest.Mock };
-    store_settings: { findUnique: jest.Mock };
+    store_settings: { findUnique: jest.Mock; findFirst: jest.Mock };
   };
   let lease_keys: Map<string, string>;
   let ordersServiceMock: { assignShipping: jest.Mock };
@@ -57,7 +57,7 @@ describe('OrdersBulkService', () => {
       },
       dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       cash_register_sessions: { findFirst: jest.fn() },
-      store_settings: { findUnique: jest.fn() },
+      store_settings: { findUnique: jest.fn(), findFirst: jest.fn() },
     };
     ordersServiceMock = {
       assignShipping: jest.fn().mockResolvedValue(undefined),
@@ -600,6 +600,8 @@ describe('OrdersBulkService', () => {
 
       expect(dispatchNotesService.createFromOrdersBatch).toHaveBeenCalledWith(
         expect.objectContaining({ orders: [2] }),
+        // Va a una planilla: la orden no queda enviada hasta que salga.
+        { awaiting_carrier: true },
       );
       expect(result).toMatchObject({ total: 2, successful: 1, failed: 1 });
       expect(result.results.find((r) => r.id === 1)).toMatchObject({
@@ -677,18 +679,44 @@ describe('OrdersBulkService', () => {
       expect(items[2].message).toContain('comanda cancelada');
     });
 
+    it('despacho rápido: anticipa lo mismo que hará la remisión según el ajuste y la cocina', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1 } as any);
+      const dish = (status: string) =>
+        line({ products: { product_type: 'prepared' }, kitchen_ticket_items: [{ status }] });
+      const rows = [order(1, [dish('in_preparation')]), order(2, [dish('ready')])];
+      const statuses = async (kitchen_mode: string, deliver_dishes_on_dispatch: boolean) => {
+        prisma.store_settings.findFirst.mockResolvedValue({
+          settings: { restaurant: { kitchen_mode }, dispatch: { deliver_dishes_on_dispatch } },
+        });
+        return preview(rows);
+      };
+
+      expect((await statuses('physical', true)).map((item) => item.status)).toEqual(['ok', 'ok']);
+      const screen = await statuses('virtual', true);
+      expect(screen.map((item) => item.status)).toEqual(['error', 'ok']);
+      expect(screen[0].message).toContain('Falta que la cocina marque listo: Pizza');
+      const off = await statuses('physical', false);
+      expect(off.map((item) => item.message)).toEqual([
+        'Cocina todavía no ha entregado «Pizza»',
+        'Cocina todavía no ha entregado «Pizza»',
+      ]);
+    });
+
     it('frena envío sin método, dirección vacía y productos fuera del catálogo', async () => {
       const items = await preview([
         order(1, [line()], { delivery_type: 'other' }),
         order(2, [line()], { delivery_type: 'other', shipping_method_id: 3 }),
         order(3, [line()], { shipping_address_snapshot: { phone: '300' } }),
         order(4, [line({ product_id: null })]),
+        // Con otro producto, el ítem libre no frena la orden.
+        order(5, [line(), line({ product_id: null })]),
       ]);
       expect(items.map((item) => item.code)).toEqual([
         'ORD_SHIP_REQUIRED_001',
         undefined,
         'DISPATCH_NOTE_NO_SHIPPING_ADDRESS',
         'ORD_BULK_CUSTOM_LINE',
+        undefined,
       ]);
     });
 
@@ -736,6 +764,26 @@ describe('OrdersBulkService', () => {
       expect(items[1].message).toContain('Ya va en ruta');
       expect(items[2].message).toContain('Ya va en ruta');
       expect(items[3].message).not.toContain('Ya va en ruta');
+    });
+
+    it('lo reembolsado no queda por remitir', async () => {
+      prisma.dispatch_notes.findMany.mockResolvedValue([
+        { order_id: 1, dispatch_note_items: [{ sales_order_item_id: 1, dispatched_quantity: 1 }] },
+      ]);
+      const row = order(1, [line({ refunded_qty: 1 })]);
+      // Como la base: solo devuelve los campos pedidos.
+      prisma.orders.findMany.mockImplementation(async ({ select }: any) => [
+        {
+          ...row,
+          order_items: row.order_items.map((item) =>
+            Object.fromEntries(
+              Object.entries(item).filter(([field]) => select.order_items.select[field]),
+            ),
+          ),
+        },
+      ]);
+      const { items } = await service.previewAssignRoute({ ids: [1], route_id: 0 });
+      expect(items[0]).toMatchObject({ status: 'skipped', code: 'ORD_BULK_ALREADY_DISPATCHED' });
     });
 
     it('pregunta existencias solo por lo pendiente sin descontar', async () => {
@@ -799,6 +847,7 @@ describe('OrdersBulkService', () => {
 
       expect(dispatchNotesService.createFromOrdersBatch).toHaveBeenCalledWith(
         expect.objectContaining({ orders: [1, 2], target_status: 'confirmed' }),
+        { awaiting_carrier: true },
       );
       expect(dispatchRoutesService.addStops).toHaveBeenCalledTimes(1);
       expect(dispatchRoutesService.addStops).toHaveBeenCalledWith(

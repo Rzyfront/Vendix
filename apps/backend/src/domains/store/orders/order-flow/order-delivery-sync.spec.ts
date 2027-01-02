@@ -301,6 +301,62 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
     );
   });
 
+  it('domicilio: si lo que faltaba se canceló, la orden se pone al día con sus remisiones', async () => {
+    const { service, prismaMock } = buildService(
+      { state: 'processing', delivery_type: 'home_delivery' },
+      [delivered(), cancelled()],
+    );
+    const reconcile = jest
+      .spyOn(service, 'reconcileOrderFromDispatch')
+      .mockResolvedValue(undefined);
+    const withNotes = (dispatch_notes: number, state = 'processing') =>
+      prismaMock.orders.findFirst.mockResolvedValue({
+        id: ORDER_ID, store_id: STORE_ID, state, delivery_type: 'home_delivery',
+        _count: { dispatch_notes },
+      });
+    // Sin remisiones vigentes (o ya entregada) no se toca, ni cuesta otra consulta.
+    prismaMock.orders.findFirst.mockClear();
+    withNotes(0);
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
+    expect(prismaMock.orders.findFirst).toHaveBeenCalledTimes(1);
+    // Confirmada pero esperando repartidor, o en una planilla sin despachar: no ha salido.
+    expect(prismaMock.orders.findFirst.mock.calls[0][0].select._count.select.dispatch_notes.where).toEqual({
+      OR: [
+        { status: { in: ['delivered', 'invoiced'] } },
+        {
+          status: 'confirmed',
+          NOT: {
+            OR: [
+              { order: { dispatch_pool_at: { not: null }, claimed_by_carrier_user_id: null } },
+              {
+                dispatch_route_stops: {
+                  some: { status: { notIn: ['released', 'rejected'] }, route: { status: 'draft' } },
+                },
+              },
+              // Rechazada o liberada de su planilla: volvió a la tienda.
+              { dispatch_route_stops: { some: {}, none: { status: { notIn: ['released', 'rejected'] } } } },
+            ],
+          },
+        },
+      ],
+    });
+    withNotes(1, 'delivered');
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
+    expect(reconcile).not.toHaveBeenCalled();
+    // Enviada con unidades por remitir que ahora se cancelaron: ya puede avanzar.
+    withNotes(1, 'shipped');
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
+    expect(reconcile).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
+    reconcile.mockClear();
+
+    withNotes(1);
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
+    expect(reconcile).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
+    reconcile.mockClear();
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'reopen');
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+
   it('best-effort: si la transición falla no lanza (el ítem ya quedó entregado)', async () => {
     const { service, orderSse, updateSpy } = buildService({ state: 'processing' }, [delivered()]);
     updateSpy.mockRejectedValueOnce(new Error('INV_STOCK_002'));

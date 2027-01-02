@@ -3,7 +3,9 @@ import { of, Subject, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { StoreOrdersService } from '../../services/store-orders.service';
+import { CarteraService } from '../../../accounting/services/cartera.service';
 import { CreditSurplusModalComponent } from './credit-surplus-modal.component';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 
 /** QUI-1360 — devolver o abonar lo que el cliente pagó de más en línea. */
 describe('CreditSurplusModalComponent', () => {
@@ -11,6 +13,9 @@ describe('CreditSurplusModalComponent', () => {
   let orders: jasmine.SpyObj<StoreOrdersService>;
   let toast: jasmine.SpyObj<ToastService>;
   let events: string[];
+  let afterCharge: jasmine.Spy;
+  let recoverCharge: jasmine.Spy;
+  let getReceivable: jasmine.Spy;
 
   const open = (balance = 8000, can = { canReturn: true, canApply: true }) => {
     Object.entries(can).forEach(([name, value]) => fixture.componentRef.setInput(name, value));
@@ -31,10 +36,15 @@ describe('CreditSurplusModalComponent', () => {
   beforeEach(() => {
     orders = jasmine.createSpyObj('orders', ['getCreditSurplus', 'returnCreditSurplus', 'applyCreditSurplus']);
     toast = jasmine.createSpyObj('toast', ['success', 'error']);
+    afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
+    recoverCharge = jasmine.createSpy('recoverCharge').and.resolveTo();
+    getReceivable = jasmine.createSpy('getReceivable').and.returnValue(of({ data: { last_payment_date: '2026-12-31T20:00:00Z' } }));
     TestBed.configureTestingModule({
       imports: [CreditSurplusModalComponent],
       providers: [
         { provide: StoreOrdersService, useValue: orders },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge, recoverCharge } },
+        { provide: CarteraService, useValue: { getReceivable } },
         { provide: ToastService, useValue: toast },
         { provide: CurrencyFormatService, useValue: { format: (n: number) => `$${n}`, loadCurrency: () => undefined } },
       ],
@@ -64,6 +74,7 @@ describe('CreditSurplusModalComponent', () => {
     expect(orders.returnCreditSurplus).toHaveBeenCalledOnceWith(77, { amount: 20000, method: 'cash' });
     answer.next({ resolution: { amount: 20000 } });
     expect(events).toEqual(['resolved', 'closed']);
+    expect(afterCharge).not.toHaveBeenCalled();
   });
 
   it('abona hasta lo que debe la venta y dice cuánto sigue por conciliar', () => {
@@ -76,6 +87,37 @@ describe('CreditSurplusModalComponent', () => {
     );
     modal.submit();
     expect(orders.applyCreditSurplus).toHaveBeenCalledOnceWith(77, { amount: 8000, accounts_receivable_id: 92 });
+    expect(afterCharge).toHaveBeenCalledOnceWith(2, { invoice: false });
+  });
+
+  it('si se pierde la respuesta del abono, revisa si la venta quedó pagada', () => {
+    const lost = { status: 504 };
+    orders.applyCreditSurplus.and.returnValue(throwError(() => lost));
+    open();
+    fixture.componentInstance.choice.set('ar:92');
+    fixture.componentInstance.submit();
+    expect(recoverCharge).toHaveBeenCalledOnceWith(lost, jasmine.any(Function), {
+      invoice: false,
+      since: jasmine.any(Number),
+    });
+    // La fecha del abono distingue este cobro del que haya hecho otro equipo.
+    let found: unknown;
+    recoverCharge.calls.mostRecent().args[1]().subscribe((value: unknown) => (found = value));
+    expect(getReceivable).toHaveBeenCalledOnceWith(92);
+    expect(found).toEqual({ orderIds: [2], doneAt: '2026-12-31T20:00:00Z' });
+    expect(afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('cerrar antes de la respuesta no pierde el ticket', () => {
+    const answer = new Subject<any>();
+    orders.applyCreditSurplus.and.returnValue(answer);
+    open();
+    fixture.componentInstance.choice.set('ar:92');
+    fixture.componentInstance.submit();
+    fixture.destroy();
+    answer.next({ resolution: { amount: 8000 } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(2, { invoice: false });
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('solo ofrece lo que la persona tiene permiso de hacer', () => {

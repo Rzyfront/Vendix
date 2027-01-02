@@ -36,7 +36,8 @@ import {
 } from '../../../../../../core/utils/payment-confirm-permission.util';
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { OrderAutoFinishNoteComponent } from '../../../payment-center/components/order-auto-finish-note/order-auto-finish-note.component';
-import { TransferMarkComponent } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
+import { TransferMarkComponent, TransferMarksStore } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
+import { SaleTicketAutoPrintService, notShippedYet } from '../../../pos/services/sale-ticket-auto-print.service';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
@@ -91,7 +92,21 @@ import {
   OrderPaymentSealComponent,
   OrderPaymentSealsReader,
 } from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
-import type { OrderPaymentSeal } from '../../../payment-center/interfaces/payment-center.interface';
+import {
+  PAYMENTS_VIEW_PERMISSION,
+  type OrderPaymentSeal,
+  type TransferMark,
+} from '../../../payment-center/interfaces/payment-center.interface';
+import { type OrderSummaryItem, OrderSummaryStripComponent } from '../../components/order-summary-strip/order-summary-strip.component';
+import { OrderPaymentStatusBadgeComponent } from '../../components/order-payment-status-badge/order-payment-status-badge.component';
+import {
+  ORDER_PAYMENT_STATUS_VIEW,
+  orderPaymentStatus,
+  orderPaymentStatusView,
+  PAYMENT_NOTE_VIEW,
+  paymentRowStatus,
+  type PaymentRowStatus,
+} from '../../utils/order-payment-status.util';
 import { agreedPaymentLabel, orderChatOrigin } from './order-chat-origin.util';
 import {
   canCorrectOrderSeller,
@@ -112,7 +127,7 @@ import {
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { REPLACE_ORDER_PARAM } from '../../../pos/utils/credit-sale-replacement.util';
 import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
-import { defer, EMPTY, forkJoin, firstValueFrom, of, Subject, timer } from 'rxjs';
+import { defer, EMPTY, forkJoin, firstValueFrom, of, Subject, timer, tap } from 'rxjs';
 import { debounceTime, switchMap, finalize, catchError, filter, map, retry, take } from 'rxjs/operators';
 import {
   StoreOrdersService,
@@ -171,6 +186,14 @@ import {
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CreditSurplusModalComponent } from '../../components/credit-surplus-modal/credit-surplus-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
+import { DispatchBlockedModalComponent } from '../../components/dispatch-blocked-modal/dispatch-blocked-modal.component';
+import {
+  deliverDishesPolicy,
+  dispatchBlockFromError,
+  dispatchBlockFromOrder,
+  dispatchDishesNotice,
+  type DispatchBlock,
+} from '../../utils/dispatch-dishes.util';
 import {
   canModifyEmptiedOrder,
   isEmptiedOrder,
@@ -181,9 +204,13 @@ import {
 } from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
+  DRAFT_NOTE_SAVED,
   deliverWholeOrder,
-  enabledDispatchMethods,
-  shipAfterDispatchNote,
+  injectOrderDispatchMethods,
+  noDispatchMethodMessage,
+  presetDispatchMethod,
+  NOTE_GENERATED,
+  generatedNoteMessage,
   showDispatchError,
 } from '../../utils/order-dispatch.util';
 import {
@@ -211,7 +238,6 @@ import {
   OrderInvoiceSnapshot,
   OrderAccountInvoice,
   OrderTableSession,
-  Address,
   OrderAvailableAction,
   OrderEvent,
   OrderEventType,
@@ -351,6 +377,8 @@ import {
   ORDER_REVIEW_SOURCE_LABELS,
 } from '../../../customers/reviews/models/review.model';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { RowActionsMenuComponent } from '../../../../../../shared/components/row-actions-menu/row-actions-menu.component';
+import type { TableAction } from '../../../../../../shared/components/table/table.component';
 import {
   StickyHeaderComponent,
   StickyHeaderActionButton,
@@ -455,7 +483,7 @@ import { DocumentPrintService } from '../../../../../../shared/services/print/do
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import type { DispatchTicketData } from '../../../dispatch-ticket/models/dispatch-ticket-data.model';
-import { dispatchTicketLineTexts } from '../../../dispatch-ticket/utils/dispatch-ticket-line.util';
+import { orderDispatchTicketData } from '../../../dispatch-ticket/utils/dispatch-ticket-data.util';
 import { isTipPolicyActive } from '../../../../../../core/utils/tip-policy.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -1662,6 +1690,8 @@ import { AppImageDirective } from '../../../../../../shared/directives/app-image
 import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 import { panelHour, prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
 import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
+import { mayHaveCharged, shippedBeforeFailing } from '../../../../../../core/utils/request-outcome.util';
 
 /** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
 export function isInternalReturnUrl(url: string | null | undefined): url is string {
@@ -1690,6 +1720,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     StoreUserSelectComponent,
     CardComponent,
     IconComponent,
+    RowActionsMenuComponent,
     StickyHeaderComponent,
     // T9p6 — `item.delivered_at | date:'short'` en el template requiere el
     // pipe explícito en `imports:`. Es standalone: meter CommonModule
@@ -1705,6 +1736,8 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     ReportPaymentLauncherComponent,
     OrderCouponSectionComponent,
     OrderPaymentSealComponent,
+    OrderPaymentStatusBadgeComponent,
+    OrderSummaryStripComponent,
     CreditInvoiceModalComponent,
     CustomerHolderCompletionModalComponent,
     OrderItemsEditModalComponent,
@@ -1721,6 +1754,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     GenerateDispatchWizardComponent,
     DispatchMethodSelectorModalComponent,
     CourierNameModalComponent,
+    DispatchBlockedModalComponent,
     CreditSurplusModalComponent,
     ShippingAddressModalComponent,
     ResendDishModalComponent,
@@ -1747,6 +1781,8 @@ export class OrderDetailsPageComponent {
     return `Datos escritos al comprar sin sesión. La ficha del cliente no se cambió. Difiere en: ${differences.join(', ')}.`;
   });
   private destroyRef = inject(DestroyRef);
+  /** Se salió de la orden: lo que ya se despachó termina, sin recargarla. */
+  private destroyed = false;
   private injector = inject(Injector);
   private vexiHosts = inject(VexiUiHostRegistry);
   orderId: string | null = null;
@@ -1754,22 +1790,46 @@ export class OrderDetailsPageComponent {
 
   // QUI-1520 — sello de Vendix de esta orden; se vuelve a leer con cada relectura.
   private readonly sealsReader = inject(OrderPaymentSealsReader);
+  private readonly transferMarksStore = inject(TransferMarksStore);
   private readonly paymentSeals = toSignal(
     toObservable(this.order).pipe(switchMap((order) => this.sealsReader.read(order ? [order] : []))),
     { initialValue: new Map<number, OrderPaymentSeal>() as ReadonlyMap<number, OrderPaymentSeal> },
   );
   readonly paymentSeal = computed(() => this.paymentSeals().get(Number(this.order()?.id)) ?? null);
-  /** Fondo y borde de la franja y del «Resumen de pago»; vacío sin sello. */
-  readonly paymentSealTint = computed(() => {
-    const seal = this.paymentSeal();
-    if (!seal) return '';
-    return seal.status === 'validated' ? 'bg-success/10 border-success/25' : 'bg-warning/10 border-warning/25';
+
+  // QUI-1551 — estado de pago de la barra y de cada pago. Las marcas son las mismas que pinta
+  // `app-transfer-mark`: una sola petición por orden, y solo si hay transferencias.
+  private readonly transferMarks = toSignal(
+    toObservable(this.order).pipe(
+      switchMap((order) =>
+        order?.payments?.some((p) => p.store_payment_method?.system_payment_method?.type === 'bank_transfer') &&
+        this.authFacade.hasPermission(PAYMENTS_VIEW_PERMISSION)
+          ? this.transferMarksStore.of(order)
+          : of<TransferMark[]>([]),
+      ),
+    ),
+    { initialValue: [] as TransferMark[] },
+  );
+  readonly paymentStatus = computed(() => orderPaymentStatus(this.order(), this.transferMarks()));
+  /** Color del pago, igual al de la barra; el sello se ve aparte y no lo cambia. */
+  readonly paymentStripTint = computed(() => {
+    const status = this.paymentStatus();
+    return status ? orderPaymentStatusView(status).tint : ORDER_PAYMENT_STATUS_VIEW.unpaid.tint;
   });
-  /** El mismo tinte por encima del fondo propio de `app-card` (clases literales para Tailwind). */
+  protected readonly paymentNoteView = PAYMENT_NOTE_VIEW;
+  readonly paymentRowsById = computed<ReadonlyMap<number, PaymentRowStatus>>(() => {
+    const payments = this.order()?.payments ?? [];
+    const marks = this.transferMarks();
+    const seal = this.paymentSeal();
+    return new Map(payments.map((payment) => [Number(payment.id), paymentRowStatus(payment, marks, seal)]));
+  });
+  /** Tinte del sello en la tarjeta de pago, por encima del fondo propio de `app-card` (clases literales para Tailwind). */
   readonly paymentSealCardTint = computed(() => {
     const seal = this.paymentSeal();
     if (!seal) return '';
-    return seal.status === 'validated' ? '!bg-success/10 !border-success/25' : '!bg-warning/10 !border-warning/25';
+    return seal.status === 'validated'
+      ? '!bg-success/10 !border-success/25'
+      : '!bg-error/15 !border-error/40';
   });
   readonly progressOpen = signal(false);
 
@@ -2457,15 +2517,24 @@ export class OrderDetailsPageComponent {
   showDispatchModal = signal(false);
   /** Chooser modal: "con remisión" vs "sin remisión" (single dispatch entry). */
   showDispatchSelector = signal(false);
-  /**
-   * QUI-844 — dispatch methods the store offers, read with `?? true` so
-   * stores persisted before these flags behave as before (all enabled).
-   */
-  readonly enabledDispatchMethods = computed<DispatchMethod[]>(() =>
-    enabledDispatchMethods(this.settingsFacade.dispatch()),
-  );
+  /** Formas de despacho activas en la tienda que además puede usar esta persona. */
+  readonly enabledDispatchMethods = injectOrderDispatchMethods();
   /** Courier-name modal: asked on "Entrega completa" before directFullDelivery. */
   showCourierNameModal = signal(false);
+  /** «Aún no se puede despachar»: qué platos faltan en cocina. */
+  readonly dispatchBlock = signal<DispatchBlock | null>(null);
+  private readonly dishesPolicy = computed(() =>
+    deliverDishesPolicy(this.settingsFacade.settings()),
+  );
+  /** Qué pasará con los platos y el tiquete al confirmar la entrega completa. */
+  readonly deliveryNotice = computed(() => {
+    const order = this.order();
+    return dispatchDishesNotice(
+      order,
+      this.dishesPolicy(),
+      this.dispatchTicketPrint.announcesOnDispatch(order),
+    );
+  });
   /**
    * Post-generación de remisión: modal "Remisión generada" cuando la remisión
    * quedó asignada a una ruta (planilla). Ofrece navegar a la remisión o a la
@@ -2477,10 +2546,14 @@ export class OrderDetailsPageComponent {
   dispatchGeneratedContext = signal<{
     dispatchNoteId: number;
     routeId: number | null;
+    /** En borrador todavía no se ha despachado nada. */
+    draft: boolean;
   }>({
     dispatchNoteId: 0,
     routeId: null,
+    draft: false,
   });
+  readonly draftNoteSaved = DRAFT_NOTE_SAVED;
   /** A3-edit: modal de captura de dirección de envío en página. */
   showShippingAddressModal = signal(false);
   /** True mientras se persiste la dirección (POST address + PATCH order). */
@@ -3097,6 +3170,60 @@ export class OrderDetailsPageComponent {
     );
   });
 
+  /** QUI-1551 — datos de «Resumen de compra», del más al menos usado. */
+  readonly summaryItems = computed<OrderSummaryItem[]>(() => {
+    const channel = this.channelConfig();
+    const delivery = this.deliveryConfig();
+    const items: OrderSummaryItem[] = [
+      { id: 'channel', icon: channel.icon, label: 'Canal', shortLabel: 'Canal', value: channel.label },
+      {
+        id: 'delivery', icon: delivery.icon, label: 'Entrega', shortLabel: 'Entrega', value: delivery.label,
+        // Consumo en mesa no requiere envío: no hay nada que editar.
+        editable: this.order()?.delivery_type !== 'dine_in',
+      },
+    ];
+    const production = this.productionStatusLabel();
+    if (production) {
+      const variant = this.orderProductionVariant();
+      items.push({
+        id: 'production', icon: this.order()?.production_status === 'completed' ? 'check-circle' : 'flame',
+        label: 'Producción', shortLabel: 'Prod.', value: production, tone: variant, badges: [{ text: production, variant }],
+        hint: `Producción de la orden: ${production}`,
+      });
+    }
+    // T10 B2 — la mesa solo tiene sentido en un restaurante y con sesión.
+    const table = this.isRestaurant() ? this.tableName()?.replace(/^mesa\s+(?=\S)/i, '') : null;
+    if (table) {
+      const zone = this.tableSession()?.table?.zone;
+      items.push({
+        id: 'table', icon: 'utensils', label: 'Mesa', shortLabel: 'Mesa', value: zone ? `${table} (${zone})` : table, tone: 'warning',
+        count: table.match(/(?:^|\D)(\d{1,3})\s*$/)?.[1],
+      });
+    }
+    if (this.isCreditOrder()) {
+      const type = this.isInstallmentCredit() ? 'Cuotas' : 'Libre';
+      const overdue = this.overdueCount();
+      const overdueText = `${overdue} vencida${overdue > 1 ? 's' : ''}`;
+      items.push({
+        id: 'credit', icon: 'credit-card', label: 'Crédito', shortLabel: 'Créd.', value: overdue ? `${type} · ${overdueText}` : type,
+        tone: overdue ? 'error' : 'primary',
+        badges: [
+          { text: `Crédito · ${type}`, variant: 'primary' },
+          ...(overdue ? [{ text: overdueText, variant: 'error' as const }] : []),
+        ],
+      });
+    }
+    // QUI-578: la orden saltó el flujo normal; el detalle dice de qué a qué, quién y por qué.
+    const forced = this.forcedTransitionHint();
+    if (forced) {
+      items.push({
+        id: 'forced', icon: 'triangle-alert', label: 'Estado forzado', shortLabel: 'Forz.', value: forced, tone: 'warning',
+        badges: [{ text: 'Estado forzado', variant: 'warning' }], hint: forced,
+      });
+    }
+    return items;
+  });
+
   readonly showShippingAssignment = computed(() => {
     const order = this.order();
     if (!order) return false;
@@ -3353,10 +3480,28 @@ export class OrderDetailsPageComponent {
     });
   });
 
-  readonly kitchenBlocksWholeOrder = computed<boolean>(
-    () =>
-      this.unfiredKitchenItems().length > 0 ||
-      this.undeliveredKitchenItems().length > 0,
+  /**
+   * La cocina no deja despachar toda la orden. Lo decide el servidor, que sabe qué
+   * platos entrega el despacho; sin su acción se mira la orden, como siempre.
+   */
+  readonly kitchenBlocksWholeOrder = computed<boolean>(() => {
+    const dispatch = this.order()?.available_actions?.find(
+      (action) => action.code === 'dispatch_order',
+    );
+    // Si el servidor deja despachar, no manda la copia de ajustes de este equipo,
+    // que puede estar vieja.
+    if (dispatch?.enabled) return false;
+    if (dispatch && this.dishesPolicy() !== 'off') {
+      return dispatch.reason === 'ORDER_HAS_PENDING_KITCHEN_ITEMS';
+    }
+    return this.unfiredKitchenItems().length > 0 || this.undeliveredKitchenItems().length > 0;
+  });
+
+  /** Qué plato falta, cuando el despacho entrega platos y aun así hay bloqueo. */
+  private readonly kitchenDispatchBlock = computed<DispatchBlock | null>(() =>
+    this.kitchenBlocksWholeOrder()
+      ? dispatchBlockFromOrder(this.order(), this.dishesPolicy(), this.isRestaurant())
+      : null,
   );
 
   /**
@@ -3522,7 +3667,7 @@ export class OrderDetailsPageComponent {
         type: 'alert',
         color: 'info',
         icon: 'chef-hat',
-        label: `Hay ${this.unfiredKitchenItems().length + this.undeliveredKitchenItems().length} plato(s) pendientes de cocina. Entrega o cancela esos platos antes de despachar toda la orden; los productos directos se pueden entregar por separado.`,
+        label: this.kitchenDispatchBlock()?.message ?? `Hay ${this.unfiredKitchenItems().length + this.undeliveredKitchenItems().length} plato(s) pendientes de cocina. Entrega o cancela esos platos antes de despachar toda la orden; los productos directos se pueden entregar por separado.`,
       } as OrderActionConfig);
     }
 
@@ -3566,7 +3711,16 @@ export class OrderDetailsPageComponent {
       ? buttons.filter((b) => b.id !== 'finish')
       : buttons;
 
-    return [...alerts, ...visibleButtons];
+    // Con el despacho entregando platos, «Despachar» abre qué falta en cocina.
+    const kitchenBlock = this.kitchenDispatchBlock();
+    return [
+      ...alerts,
+      ...visibleButtons.map((button) =>
+        kitchenBlock && button.id === 'dispatch-order' && button.enabled === false
+          ? { ...button, enabled: true }
+          : button,
+      ),
+    ];
   });
 
   /** Aviso de una orden sin productos activos: qué pasó y qué puede hacer la persona. */
@@ -3985,14 +4139,6 @@ export class OrderDetailsPageComponent {
     return `${date} • Tienda: ${store}`;
   });
 
-  /** Celular (ronda 3): «fecha · tienda» bajo la barra fija. */
-  readonly mobileHeaderMeta = computed(() => {
-    const order = this.order();
-    if (!order) return '';
-    const store = order.stores?.name || order.store_id;
-    return `${this.formatDate(order.created_at)} · ${store}`;
-  });
-
   readonly headerBadgeText = computed(() => {
     const order = this.order();
     return order ? this.formatStatus(order.state) : '';
@@ -4179,15 +4325,17 @@ export class OrderDetailsPageComponent {
   // desde acá sólo lanzamos el manual al pulsar el botón del header o de
   // la card "Gestión de Envío".
   private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   private readonly countryService = inject(CountryService);
   // CP-DTLP Phase E.3 — guard del disparador manual (default true ADR-7).
   readonly settingsFacade = inject(StoreSettingsFacade);
 
   constructor() {
     this.vexiHosts.register(this.vexiHostAdapter);
-    this.destroyRef.onDestroy(() =>
-      this.vexiHosts.unregister(this.vexiHostAdapter),
-    );
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.vexiHosts.unregister(this.vexiHostAdapter);
+    });
 
     this.currencySymbol = this.currencyService.currencySymbol;
     this.isPrivilegedUser.set(
@@ -4380,6 +4528,7 @@ export class OrderDetailsPageComponent {
           untracked(() => this.applyProductionOrderEvent(evt.raw));
         }
         untracked(() => this.splitRefreshKey.update((value) => value + 1));
+        void this.saleTicket.checkPending(this.orderId);
         this.loadData();
       }
     });
@@ -4500,7 +4649,7 @@ export class OrderDetailsPageComponent {
   }
 
   loadData(): void {
-    if (!this.orderId) return;
+    if (!this.orderId || this.destroyed) return;
 
     this.isLoading.set(true);
     this.error.set(null);
@@ -4837,9 +4986,14 @@ export class OrderDetailsPageComponent {
   verifyOnlineAbono(paymentId: number): void {
     if (this.verifyingPaymentId() !== null || this.discardingPaymentId() !== null) return;
     this.verifyingPaymentId.set(paymentId);
+    const ticket = this.abonoTicket(this.orderId);
     this.ordersService
       .verifyOnlineAbono(paymentId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(ticket),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (status) => {
           this.verifyingPaymentId.set(null);
@@ -4866,9 +5020,14 @@ export class OrderDetailsPageComponent {
     if (!confirmed) return;
     const paymentId = Number(payment.id);
     this.discardingPaymentId.set(paymentId);
+    const ticket = this.abonoTicket(this.orderId);
     this.ordersService
       .discardOnlineAbono(paymentId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(ticket),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (status) => {
           this.discardingPaymentId.set(null);
@@ -4914,9 +5073,24 @@ export class OrderDetailsPageComponent {
     if (!confirmed || this.answeringAddi() !== null) return;
     const paymentId = Number(payment.id);
     this.answeringAddi.set({ paymentId, answer });
+    const orderId = this.orderId;
+    const since = Date.now();
     this.ordersService
       .answerAddiLatePayment(paymentId, answer)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap({
+          next: ({ payment_applied }) => {
+            // `false`: la orden ya estaba pagada y este dinero quedó por devolver.
+            if (paid && payment_applied !== false) void this.saleTicket.afterCharge(orderId);
+          },
+          // Se perdió la respuesta: pudo quedar pagada.
+          error: (error: unknown) => {
+            if (paid && mayHaveCharged(error)) void this.saleTicket.afterCharge(orderId, { uncertain: true, since });
+          },
+        }),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: ({ message }) => {
           this.answeringAddi.set(null);
@@ -4929,6 +5103,26 @@ export class OrderDetailsPageComponent {
           this.loadData();
         },
       });
+  }
+
+  /** Falló «Confirmar pago» en esta pantalla: el reintento sí pide el ticket. */
+  private confirmFailed: { orderId: string; since: number } | null = null;
+
+  /** El abono en línea ya se resolvió: pide el ticket aunque se salga de la orden. */
+  private abonoTicket(orderId: string | null) {
+    const since = Date.now();
+    return {
+      next: (status: OnlineAbonoStatus) => {
+        if (status.state !== 'succeeded' && status.state !== 'captured') return;
+        void this.saleTicket.afterCharge(orderId, { invoice: false });
+      },
+      // Se perdió la respuesta: el pago pudo quedar aplicado.
+      error: (error: unknown) => {
+        if (mayHaveCharged(error)) {
+          void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since });
+        }
+      },
+    };
   }
 
   /** Muestra lo que de verdad pasó con el pago y refresca la orden si cambió. */
@@ -5220,7 +5414,31 @@ export class OrderDetailsPageComponent {
       ? this.ordersService.flowCreditPayment(this.orderId, dto)
       : this.ordersService.flowPayOrder(this.orderId, dto);
 
-    request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    const orderId = this.orderId;
+    const since = Date.now();
+    request$.pipe(
+      tap({
+        next: (res) => {
+          const online = res.online_payment;
+          const cashOnDelivery =
+            !isCredit && res.payment_recorded === false && !res.awaiting_transfer && !online;
+          // Un abono a crédito no emite la factura: el ticket no la espera.
+          void this.saleTicket.afterCharge(orderId, { invoice: !isCredit, ...(cashOnDelivery && { cashOnDelivery }) });
+          if (res.awaiting_transfer) this.saleTicket.trackTransfer(orderId, res);
+          if (online?.state === 'pending' || online?.state === 'authorized') {
+            this.saleTicket.trackPending(orderId, online.payment_id, { invoice: !isCredit });
+          }
+        },
+        // Se perdió la respuesta: el cobro pudo quedar registrado.
+        error: (error: unknown) => {
+          if (mayHaveCharged(error)) {
+            void this.saleTicket.afterCharge(orderId, { uncertain: true, since, ...(isCredit && { invoice: false }) });
+          }
+        },
+      }),
+      finishInBackground(),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (res) => {
         this.showPayModal.set(false);
         this.isProcessingAction.set(false);
@@ -5332,11 +5550,13 @@ export class OrderDetailsPageComponent {
     });
 
     const isManual = this.isManualShipMode();
+    const order = this.order();
     const request$ = isManual
       ? this.ordersService.updateOrderStatus(this.orderId, 'shipped')
       : this.ordersService.flowShipOrder(this.orderId, dto);
 
-    request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    // Sin `takeUntilDestroyed`: salir de la orden no debe dejarla sin tiquete.
+    request$.subscribe({
       next: () => {
         this.showShipModal.set(false);
         this.isProcessingAction.set(false);
@@ -5346,6 +5566,9 @@ export class OrderDetailsPageComponent {
             ? 'Orden despachada sin confirmar pago'
             : 'Orden marcada como enviada',
         );
+        if (order && this.dispatchTicketPrint.printsOnDispatch(order)) {
+          void this.autoPrintDispatchTicket(order, 'dispatch');
+        }
         this.loadData();
       },
       error: (err) => {
@@ -5370,6 +5593,11 @@ export class OrderDetailsPageComponent {
    * straight away. This is what collapses the old two-button UX into one flow.
    */
   openDispatchSelector(): void {
+    const block = this.kitchenDispatchBlock();
+    if (block) {
+      this.dispatchBlock.set(block);
+      return;
+    }
     if (this.kitchenBlocksWholeOrder()) {
       this.toastService.warning(
         'Entrega o cancela los platos pendientes de cocina antes de despachar toda la orden.',
@@ -5389,17 +5617,16 @@ export class OrderDetailsPageComponent {
       this.startShipWithoutNote();
       return;
     }
-    // QUI-844 — single enabled method skips the chooser and runs directly;
-    // with none enabled (stale data) there is nothing to run.
+    // QUI-844 — single enabled method (or the store's default) skips the chooser
+    // and runs directly; with none enabled (stale data) there is nothing to run.
     const enabled = this.enabledDispatchMethods();
-    if (enabled.length === 1) {
-      this.onDispatchMethodSelected(enabled[0]);
+    const preset = presetDispatchMethod(enabled, this.settingsFacade.dispatch());
+    if (preset) {
+      this.onDispatchMethodSelected(preset);
       return;
     }
     if (enabled.length === 0) {
-      this.toastService.warning(
-        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Configuración → Industria → Despachos.',
-      );
+      this.toastService.warning(noDispatchMethodMessage(this.settingsFacade.dispatch()));
       return;
     }
     this.showDispatchSelector.set(true);
@@ -5458,8 +5685,10 @@ export class OrderDetailsPageComponent {
     latitude?: string | number | null;
     longitude?: string | number | null;
   }): void {
-    const id = addr.id != null ? Number(addr.id) : null;
-    if (id == null || isNaN(id)) return;
+    // QUI-1547 — la dirección de un pedido de chat es solo texto (sin fila que
+    // editar): se abre precargada y al guardar se crea y se asigna a la orden.
+    const parsed = addr.id != null ? Number(addr.id) : NaN;
+    const id = isNaN(parsed) ? null : parsed;
     const lat = addr.latitude != null ? Number(addr.latitude) : null;
     const lng = addr.longitude != null ? Number(addr.longitude) : null;
     this.editingAddressId.set(id);
@@ -5594,6 +5823,7 @@ export class OrderDetailsPageComponent {
         // Rapid dispatch asks for the courier name FIRST; the modal's
         // confirm handler runs directFullDelivery(name). Cancel aborts
         // without creating anything.
+        void this.dispatchTicketPrint.checkFormat();
         this.showCourierNameModal.set(true);
         break;
       case 'to-dispatch':
@@ -5614,11 +5844,12 @@ export class OrderDetailsPageComponent {
    * reflejar el nuevo estado.
    */
   private publishOrderToPool(): void {
-    if (!this.orderId) return;
+    const orderId = this.orderId;
+    if (!orderId) return;
     this.isProcessingAction.set(true);
+    // Sin `takeUntilDestroyed`: salir de la orden no debe dejarla sin tiquete.
     this.repartosService
-      .publishToPool(Number(this.orderId))
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .publishToPool(Number(orderId))
       .subscribe({
         next: (res) => {
           this.isProcessingAction.set(false);
@@ -5631,10 +5862,17 @@ export class OrderDetailsPageComponent {
           } else {
             this.toastService.success('Orden enviada a despacho');
           }
+          // Un tiquete por cada remisión que confirmó el envío, una tras otra.
+          void this.dispatchTicketPrint.printConfirmed(res?.confirmed_dispatch_notes);
           this.loadData();
         },
         error: (err: RepartosApiError) => {
           this.isProcessingAction.set(false);
+          const block = dispatchBlockFromError(err, this.order(), this.dishesPolicy());
+          if (block && !this.destroyed) {
+            this.dispatchBlock.set(block);
+            return;
+          }
           this.toastService.error(
             err?.message || 'No se pudo enviar la orden a despacho',
           );
@@ -5654,39 +5892,46 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * "Envío directo" (entrega completa): en un solo gesto crea una remisión
-   * confirmada SIN ruta y la marca como entregada. Encadena DOS endpoints:
-   *   1. `POST /store/dispatch-notes/from-order/:orderId`  (confirmed, mode:none;
-   *      `items: []` = quick-accept de todo lo pendiente).
-   *   2. `POST /store/dispatch-notes/:id/deliver` (con `courier_name` del modal).
-   *
-   * NO se llama a `flow/confirm-delivery`. Ese tercer paso forzaba la orden a
-   * `finished` y era el bug del flujo de despacho en restaurante: al tener
-   * platos en cocina sin entregar, `confirmDelivery` lanza
-   * `ORDER_HAS_PENDING_KITCHEN_ITEMS` y el gesto moría DESPUÉS de haber creado
-   * y entregado la remisión — orden a medio camino y sin botón para
-   * recuperarla. El estado correcto lo deriva el reconciliador único
-   * (`reconcileOrderFromDispatch`, disparado por `dispatch_note.delivered`):
-   * remisión entregada + saldo 0 → Finalizada; con saldo pendiente →
-   * Entregada. Una sola fuente de verdad para el estado de la orden.
-   *
-   * Ante un fallo en cualquier paso mostramos el toast y abortamos; al terminar
-   * recargamos la orden para reflejar el nuevo estado. Reutiliza el mismo
-   * `isProcessingAction` de los demás flujos para el loading.
+   * "Entrega completa": platos, remisión SIN ruta y entrega en una sola operación
+   * del servidor (`POST /store/dispatch-notes/from-order/:orderId/deliver`). El
+   * estado de la orden lo deriva el reconciliador único a partir de la remisión
+   * entregada: saldo 0 → Finalizada; con saldo pendiente → Entregada. Ante un
+   * fallo no queda nada a medias: se avisa y se aborta.
    */
   private async directFullDelivery(courierName: string): Promise<void> {
     const orderId = this.orderId;
-    if (!orderId) return;
+    const order = this.order();
+    if (!orderId || this.isProcessingAction()) return;
     this.isProcessingAction.set(true);
     try {
-      await deliverWholeOrder(
+      const note = await deliverWholeOrder(
         this.dispatchNotesService,
         Number(orderId),
         courierName,
       );
-      this.toastService.success('Orden entregada');
+      this.toastService.success(
+        order?.order_number ? `Orden #${order.order_number} entregada` : 'Orden entregada',
+      );
+      // Reintento de una entrega cuya respuesta se perdió: su tiquete aún no salió.
+      const printed =
+        note.already_dispatched &&
+        this.dispatchTicketPrint.dispatchTicketPrinted(orderId, note.id);
+      if (order && !printed) {
+        void this.dispatchTicketPrint.printOnDispatch({
+          orderId,
+          noteId: note.id,
+          courierName,
+          order,
+        });
+      }
       this.loadData();
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const block = dispatchBlockFromError(err, order, this.dishesPolicy());
+      if (block) {
+        this.dispatchBlock.set(block);
+        this.loadData();
+        return;
+      }
       this.showDeliveryStockError(
         err,
         'No se pudo completar la entrega directa',
@@ -5714,60 +5959,53 @@ export class OrderDetailsPageComponent {
   /**
    * Called by the generate-dispatch wizard once the dispatch note (and, if
    * requested, its route) is created in a single backend transaction. The
-   * remisión is the document; here we make the flow converge by advancing the
-   * order to `shipped`, then offer navigation to the new remisión.
+   * server already brought the order up to date; here we show how it ended up
+   * and offer navigation to the new remisión. A draft dispatches nothing yet:
+   * confirming it does (dishes, ticket, order state).
    */
-  onDispatchGenerated(dispatchNoteId: number): void {
+  onDispatchGenerated({ id: dispatchNoteId, status }: Pick<DispatchNote, 'id' | 'status'>): void {
     this.showDispatchModal.set(false);
-    this.shipAfterDispatch(dispatchNoteId);
-  }
-
-  /**
-   * Advance the order to `shipped` after a remisión was generated, so the
-   * "con remisión" path converges with "sin remisión". Picks the right
-   * transition: `processing` → flow ship; COD `pending_payment` → manual
-   * state change (no payment confirmation). If the order is already past
-   * shipment we skip straight to the navigation prompt. A failed ship is
-   * non-fatal: the remisión already exists, so we surface a warning and still
-   * offer to view it.
-   */
-  private shipAfterDispatch(dispatchNoteId: number): void {
+    if (status === 'draft') {
+      void this.promptViewDispatchNote(dispatchNoteId, true);
+      return;
+    }
     const order = this.order();
-    if (!order || !this.orderId) {
-      this.promptViewDispatchNote(dispatchNoteId);
-      return;
+    if (order) {
+      void this.dispatchTicketPrint.printOnDispatch({
+        orderId: order.id,
+        noteId: dispatchNoteId,
+        order,
+      });
     }
-
-    const ship$ = shipAfterDispatchNote(
-      this.ordersService,
-      this.orderId,
-      order.state,
-    );
-    if (!ship$) {
-      this.promptViewDispatchNote(dispatchNoteId);
-      return;
-    }
-
-    this.isProcessingAction.set(true);
-    ship$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => {
-        this.isProcessingAction.set(false);
-        this.toastService.success('Orden despachada y marcada como enviada');
-        this.promptViewDispatchNote(dispatchNoteId);
-      },
-      error: (err) => {
-        this.isProcessingAction.set(false);
-        // The remisión was created; only the state advance failed.
-        this.toastService.warning(
-          err?.message ||
-            'Remisión creada. No se pudo marcar la orden como enviada automáticamente.',
-        );
-        this.promptViewDispatchNote(dispatchNoteId);
-      },
-    });
+    this.announceGeneratedNote(dispatchNoteId);
   }
 
-  private async promptViewDispatchNote(dispatchNoteId: number): Promise<void> {
+  /** Relee la orden para decir si quedó enviada o falta despachar el resto. */
+  private announceGeneratedNote(dispatchNoteId: number): void {
+    if (!this.orderId) {
+      void this.promptViewDispatchNote(dispatchNoteId);
+      return;
+    }
+    const finish = (message: string) => {
+      this.isProcessingAction.set(false);
+      this.toastService.success(message);
+      this.loadData();
+      void this.promptViewDispatchNote(dispatchNoteId);
+    };
+    this.isProcessingAction.set(true);
+    this.ordersService
+      .getOrderById(this.orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order) => finish(generatedNoteMessage(order)),
+        error: () => finish(NOTE_GENERATED),
+      });
+  }
+
+  private async promptViewDispatchNote(
+    dispatchNoteId: number,
+    draft = false,
+  ): Promise<void> {
     // La remisión recién creada puede haber quedado asignada a una ruta
     // (planilla) en la misma transacción. Para ofrecer "Ver ruta" necesitamos
     // sus `dispatch_route_stops`, que el evento del wizard no entrega (solo el
@@ -5786,22 +6024,25 @@ export class OrderDetailsPageComponent {
     if (routeId != null) {
       // Hay ruta activa: el dialog de 2 botones no alcanza para 3 acciones, así
       // que usamos un app-modal pequeño con dos navegaciones + cerrar.
-      this.dispatchGeneratedContext.set({ dispatchNoteId, routeId });
+      this.dispatchGeneratedContext.set({ dispatchNoteId, routeId, draft });
       this.showDispatchGeneratedModal.set(true);
       return;
     }
 
     // Sin ruta: comportamiento clásico (solo "Ver remisión").
     const confirmed = await this.dialogService.confirm({
-      title: 'Remisión generada',
-      message: 'La remisión se creó correctamente. Deseas verla ahora?',
+      title: draft ? 'Remisión en borrador' : 'Remisión generada',
+      message: draft
+        ? DRAFT_NOTE_SAVED
+        : 'La remisión se creó correctamente. ¿Deseas verla ahora?',
       confirmText: 'Ver remisión',
       cancelText: 'Seguir aquí',
       confirmVariant: 'primary',
     });
     if (confirmed) {
       this.router.navigate(['/admin/orders/dispatch-notes', dispatchNoteId]);
-    } else {
+    } else if (draft) {
+      // La confirmada ya se recargó al generarla.
       this.loadData();
     }
   }
@@ -5926,24 +6167,67 @@ export class OrderDetailsPageComponent {
       .then((confirmed: boolean) => {
         if (!confirmed || !this.orderId) return;
 
+        const id = this.orderId;
+        const since = Date.now();
         this.isProcessingAction.set(true);
         this.ordersService
-          .flowConfirmPayment(this.orderId)
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe({
-            next: () => {
+          .flowConfirmPayment(id)
+          .pipe(
+            // Si se pierde la respuesta, el ticket y su tiquete salen cuando la orden aparece pagada.
+            this.saleTicket.recoverLostCharge(Number(id)),
+            tap((confirmed) => {
               const order = this.order();
-              this.isProcessingAction.set(false);
-              this.toastService.success('Pago confirmado exitosamente');
-              this.loadData();
               // QUI-731 (D.2): auto-imprimir tiquete de despacho tras confirmar
               // el pago. Se desacopla de `isProcessingAction` para no congelar
               // el resto de acciones mientras el print (hasta 18 s) corre; la
               // cola FIFO de `DispatchTicketPrintService` serializa y el toast
               // de éxito/error informa al operador del resultado de cada una.
-              if (order) void this.autoPrintDispatchTicket(order);
+              // El ticket de venta sale primero; el de despacho, detrás.
+              // Si otra caja ya lo había confirmado, ella imprimió los dos; tras un
+              // error aquí, la fecha del pago dice si fue el intento perdido.
+              // Un fallo de otra orden vista antes aquí no cuenta.
+              const lostSince = this.confirmFailed?.orderId === id ? this.confirmFailed.since : null;
+              this.confirmFailed = null;
+              if (confirmed?.payment_confirmation_applied === false) {
+                if (lostSince === null || this.saleTicket.attended(id)) return;
+                void this.saleTicket
+                  .afterCharge(id, { dispatch: false, uncertain: true, since: lostSince })
+                  .then(() => {
+                    if (order && this.saleTicket.attended(id)) void this.autoPrintDispatchTicket(order, 'sale');
+                  });
+                return;
+              }
+              if (confirmed?.payment_collected === false) {
+                // El dinero ya estaba, y su ticket salió al cobrarlo. Con «Addi me la pagó»
+                // también salió el tiquete de despacho «Al vender», quizás en otro equipo.
+                const answered = (confirmed.payments ?? order?.payments ?? []).some(
+                  (payment) => !!payment.gateway_response?.late_return?.answered_by_user_id,
+                );
+                const dispatchOut =
+                  !!order &&
+                  (this.dispatchTicketPrint.saleTicketPrinted(order.id) ||
+                    (answered && this.dispatchTicketPrint.saleDecision(order) === true));
+                if (order && !dispatchOut) void this.autoPrintDispatchTicket(order, 'sale');
+                return;
+              }
+              void this.saleTicket.afterCharge(id, { dispatch: false }).then(() => {
+                if (order) void this.autoPrintDispatchTicket(order, 'sale');
+              });
+            }),
+            finishInBackground(),
+            takeUntilDestroyed(this.destroyRef),
+          )
+          .subscribe({
+            next: () => {
+              this.isProcessingAction.set(false);
+              this.toastService.success('Pago confirmado exitosamente');
+              this.loadData();
             },
             error: (err) => {
+              // Un rechazo no confirmó nada: si luego lo confirma otra caja, ella imprime.
+              if (mayHaveCharged(err) && this.confirmFailed?.orderId !== id) {
+                this.confirmFailed = { orderId: id, since };
+              }
               this.isProcessingAction.set(false);
               this.toastService.error(
                 err.message || 'Error al confirmar el pago',
@@ -5987,7 +6271,7 @@ export class OrderDetailsPageComponent {
               // QUI-731 (D.2): auto-imprimir tiquete de despacho tras finalizar
               // la entrega. Mismo desacople de `isProcessingAction` (ver
               // `confirmPayment`): la cola FIFO + toasts informan el resultado.
-              if (order) void this.autoPrintDispatchTicket(order);
+              if (order) void this.autoPrintDispatchTicket(order, 'finish');
             },
             error: (err) => {
               this.isProcessingAction.set(false);
@@ -6673,7 +6957,31 @@ export class OrderDetailsPageComponent {
             ),
           )
       : this.ordersService.flowFastTrack(this.orderId, submission.flow);
-    process$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    const orderId = this.orderId;
+    const since = Date.now();
+    const shippable = notShippedYet(this.order()?.state);
+    process$.pipe(
+      tap({
+        next: (result) => {
+          const shippedNow = result?.shipped_now === true;
+          // Sin `payment` no se cobró nada; con él, otro equipo pudo cobrar antes y sacar su ticket.
+          const charged = !!submission.flow.payment && result?.payment_applied !== false;
+          const receipt = charged ? this.saleTicket.afterCharge(orderId, { shippedNow }) : Promise.resolve();
+          // Cobrada por transferencia, queda esperando al banco.
+          if (charged && orderId && result?.state === 'pending_payment') this.saleTicket.trackTransfer(orderId);
+          if (shippedNow) void receipt.then(() => this.printFastTrackDispatch(orderId));
+        },
+        // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
+        error: (error: unknown) => {
+          if (submission.flow.payment && mayHaveCharged(error)) {
+            const receipt = this.saleTicket.afterCharge(orderId, { uncertain: true, since, shippedNow: shippable });
+            if (shippedBeforeFailing(error)) void receipt.then(() => this.printFastTrackDispatch(orderId));
+          }
+        },
+      }),
+      finishInBackground(),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (result) => {
         this.isProcessingAction.set(false);
         this.showFastTrackModal.set(false);
@@ -6692,6 +7000,22 @@ export class OrderDetailsPageComponent {
         this.toastService.error(err.message || 'Error al procesar la orden');
       },
     });
+  }
+
+  /**
+   * «Procesar orden completa» despachó la orden: detrás del ticket y del tiquete de la
+   * venta (`afterCharge`) va el del despacho, según el ajuste. Se relee: el envío pudo
+   * asignarse aquí.
+   */
+  private async printFastTrackDispatch(orderId: string): Promise<void> {
+    const before = this.order();
+    const order = await firstValueFrom(this.ordersService.getOrderById(orderId)).catch(() =>
+      String(before?.id) === String(orderId) ? before : null,
+    );
+    if (!order || order.delivery_type !== 'home_delivery') return;
+    if (this.dispatchTicketPrint.printsOnDispatch(order)) {
+      await this.autoPrintDispatchTicket(order, 'dispatch');
+    }
   }
 
   openRefundModal(): void {
@@ -6953,9 +7277,24 @@ export class OrderDetailsPageComponent {
     const session = this.tableSession();
     if (!session || this.isConfirmingTablePayment()) return;
     this.isConfirmingTablePayment.set(true);
+    const orderId = this.orderId;
+    const since = Date.now();
     this.tablesService
-      .confirmPayment(session.id, paymentId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .confirmPayment(session.id, paymentId, {}, () =>
+        void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since }))
+      .pipe(
+        tap((result) => {
+          // Otro equipo ya confirmó este pago y sacó su ticket.
+          if (result?.payment_confirmation_applied !== false) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false });
+            if (result?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, result);
+          } else if (result.lost_since !== undefined) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since: result.lost_since });
+          }
+        }),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (result) => {
           this.isConfirmingTablePayment.set(false);
@@ -7104,7 +7443,31 @@ export class OrderDetailsPageComponent {
    * resuelve `DispatchTicketPrintService.autoPrintDispatchTicket`. Aquí solo
    * dejamos rastro por si el servicio re-lanza.
    */
-  private async autoPrintDispatchTicket(order: Order): Promise<void> {
+  private async autoPrintDispatchTicket(
+    order: Order,
+    moment: 'sale' | 'dispatch' | 'finish',
+  ): Promise<void> {
+    // En envíos manda «Imprimir tiquete de despacho». Sin elección sigue como
+    // siempre; despachar y finalizar no repiten el del despacho si ya salió.
+    const onSale = this.dispatchTicketPrint.saleDecision(order);
+    const onDispatch = this.dispatchTicketPrint.printsOnDispatch(order);
+    // La marca vive en cada equipo: si la remisión salió desde otro, su tiquete
+    // ya se imprimió allá.
+    const leftWithNote = ownDispatchNotes(this.dispatchNotes()).some(
+      (note) =>
+        note.direction !== 'inbound' &&
+        ['confirmed', 'delivered', 'invoiced'].includes(note.status),
+    );
+    const alreadyDispatched =
+      moment !== 'sale' &&
+      (this.dispatchTicketPrint.dispatchTicketPrinted(order.id) ||
+        (moment === 'finish' && onDispatch && leftWithNote));
+    const decided =
+      moment === 'sale'
+        ? onSale === true && !this.dispatchTicketPrint.saleTicketPrinted(order.id)
+        : moment === 'dispatch' && onDispatch && !alreadyDispatched;
+    if (!decided && (onSale !== null || alreadyDispatched)) return;
+
     const context: ShouldAutoPrintDispatchTicketContext = {
       // The central document-print service owns activation and auto-print
       // settings for dispatch_ticket.
@@ -7125,6 +7488,12 @@ export class OrderDetailsPageComponent {
     try {
       await this.dispatchTicketPrint.autoPrintDispatchTicket(
         this.buildDispatchTicketData(order),
+        {
+          decided,
+          onDispatch: moment === 'dispatch',
+          ...(moment === 'sale' &&
+            decided && { saleTotal: order.grand_total, saleTip: order.tip_amount }),
+        },
       );
     } catch (err) {
       // El servicio ya mostró el toast persistente; aquí sólo dejamos rastro.
@@ -7136,61 +7505,14 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * CP-DTLP Phase E.3 — mapea `Order → DispatchTicketData`. Mapea SKU y
+   * CP-DTLP Phase E.3 — `Order → DispatchTicketData`, con el domiciliario y la
+   * hora de sus remisiones. Mapea SKU y
    * nombre del producto desde `products.sku`/`product_variants.sku` cuando
    * la línea del order no los trae planos. `orderedQty` y `dispatchedQty`
    * salen iguales de `quantity` (el tiquete resume la orden a despachar;
    * las cantidades reales se ajustan en la remisión).
    */
   private buildDispatchTicketData(order: Order): DispatchTicketData {
-    const activeItems = (order.order_items || []).filter((item) => item.cancelled_at == null);
-    const items = activeItems.map((item) => ({
-      sku:
-        item.products?.sku ||
-        item.product_variants?.sku ||
-        item.variant_sku ||
-        '',
-      productName: item.product_name,
-      orderedQty: Number(item.quantity || 0),
-      dispatchedQty: Number(item.quantity || 0),
-      ...dispatchTicketLineTexts(item),
-    }));
-
-    const relationAddress =
-      order.addresses_orders_shipping_address_idToaddresses;
-    let address: Address | null = null;
-    if (relationAddress?.address_line1?.toString().trim()) {
-      address = relationAddress;
-    } else {
-      // Órdenes ecommerce de invitado: solo existe el snapshot (string JSON u objeto).
-      let snapshot: unknown = (order as any).shipping_address_snapshot;
-      if (typeof snapshot === 'string' && snapshot.trim()) {
-        try {
-          snapshot = JSON.parse(snapshot);
-        } catch {
-          snapshot = { address_line1: snapshot };
-        }
-      }
-      if (snapshot && typeof snapshot === 'object') {
-        address = snapshot as Address;
-      }
-    }
-    const storeName = order.stores?.name || 'Vendix';
-
-    // Paso 3 (extiende Carril B - B1): alias > legal_name > first+last > CF.
-    // Mismo orden que customerDisplayName en el detalle para que el ticket de
-    // despacho refleje lo que el operador ve en pantalla. Cristian renderiza el
-    // ticket impreso final en order-ticket.service.ts (fuera de mi scope).
-    const alias = order.customer_alias?.trim();
-    const legal = order.users?.legal_name?.trim();
-    const customerName =
-      alias ||
-      legal ||
-      (order.users
-        ? `${order.users.first_name || ''} ${order.users.last_name || ''}`.trim() ||
-          'Consumidor Final'
-        : 'Consumidor Final');
-
     // Domiciliario de la entrega rápida: la remisión MÁS RECIENTE que
     // traiga nombre. `getByOrder` devuelve `orderBy: { created_at: 'desc' }`
     // — la más nueva primero —, así que la primera coincidencia es la
@@ -7220,24 +7542,10 @@ export class OrderDetailsPageComponent {
       ? new Date(latestDispatch.confirmed_at ?? latestDispatch.created_at)
       : null;
 
-    return {
-      orderId: order.id,
-      orderNumber: order.order_number,
-      // Va al tiquete: sin la hora de 12 o 24 de la persona (QUI-1395).
-      dateFormatted: (!dispatchAt || Number.isNaN(dispatchAt.getTime())
-        ? new Date()
-        : dispatchAt
-      ).toLocaleString(),
-      storeName,
-      customer: {
-        name: customerName,
-        addressLine1: address?.address_line1 || '',
-        addressLine2: address?.address_line2,
-        city: address?.city,
-      },
-      items,
-      ...(courierName ? { courierName } : {}),
-    };
+    return orderDispatchTicketData(order, {
+      courierName,
+      dispatchedAt: dispatchAt,
+    });
   }
 
   // ── Bug 4: order → dispatch note → route traceability ──────
@@ -7444,6 +7752,28 @@ export class OrderDetailsPageComponent {
 
   // ── Installment Actions ─────────────────────────────────────
 
+  /** Acciones de cada cuota del crédito en la tabla de escritorio. */
+  protected readonly installmentActions: TableAction[] = [
+    {
+      label: 'Pagar',
+      icon: 'credit-card',
+      show: (inst: any) => this.isOpenInstallment(inst),
+      action: (inst: any) => this.payInstallment(inst),
+    },
+    {
+      label: 'Condonar',
+      icon: 'x-circle',
+      variant: 'danger',
+      tooltip: 'Elimina el saldo pendiente de esta cuota',
+      show: (inst: any) => this.isOpenInstallment(inst) && this.isPrivilegedUser(),
+      action: (inst: any) => this.forgiveInstallment(inst.id, inst.installment_number),
+    },
+  ];
+
+  private isOpenInstallment(inst: any): boolean {
+    return ['pending', 'partial', 'overdue'].includes(inst.state);
+  }
+
   forgiveInstallment(installmentId: number, installmentNumber: number): void {
     if (!this.orderId) return;
 
@@ -7609,34 +7939,6 @@ export class OrderDetailsPageComponent {
     return map[type] || 'bg-gray-100 text-gray-700';
   }
 
-  getPaymentStateClass(state: string): string {
-    const classes: Record<string, string> = {
-      pending: 'bg-yellow-500/20 text-yellow-400',
-      succeeded: 'bg-green-500/20 text-green-400',
-      failed: 'bg-red-500/20 text-red-400',
-      cancelled: 'bg-gray-500/20 text-gray-400',
-      refunded: 'bg-orange-500/20 text-orange-400',
-      authorized: 'bg-blue-500/20 text-blue-400',
-      captured: 'bg-green-500/20 text-green-400',
-      partially_refunded: 'bg-orange-500/20 text-orange-400',
-    };
-    return classes[state] || 'bg-gray-500/20 text-gray-400';
-  }
-
-  getPaymentStateLabel(state: string): string {
-    const labels: Record<string, string> = {
-      pending: 'Pendiente',
-      succeeded: 'Exitoso',
-      failed: 'Fallido',
-      cancelled: 'Cancelado',
-      refunded: 'Reembolsado',
-      authorized: 'Autorizado',
-      captured: 'Capturado',
-      partially_refunded: 'Reembolso Parcial',
-    };
-    return labels[state] || state;
-  }
-
   /** QUI-1406 — lo que hay que saber de un pago con Addi: aprobó otro valor o llegó tarde. */
   addiPaymentNote(payment: Payment): string | null {
     const saved = payment.gateway_response;
@@ -7646,12 +7948,6 @@ export class OrderDetailsPageComponent {
     return ['pending', 'cancelled', 'failed'].includes(payment.state) && saved?.addi?.review
       ? `${saved.addi.message ?? 'Addi aprobó otro valor.'} No se dio por pagado: revísalo con Addi.`
       : null;
-  }
-
-  /** QUI-1406 — Addi lo aprobó tarde y todavía no se sabe si lo paga: no es dinero recibido. */
-  isAddiUnderReview(payment: Payment): boolean {
-    const status = payment.gateway_response?.late_return?.status;
-    return !!status && !['kept', 'returned'].includes(status);
   }
 
   /** QUI-1406 — Addi no confirmó que lo canceló: la tienda dice cómo quedó. */
@@ -8585,6 +8881,9 @@ export class OrderDetailsPageComponent {
 
   // ── QUI-1284 — Vendedor y «Cobrado por» ─────────────────────────────
   readonly sellerName = computed(() => this.order()?.seller?.name?.trim() || null);
+  readonly showSellerCard = computed(
+    () => !!this.sellerName() || this.collectorNames().length > 0 || this.canCorrectSeller(),
+  );
   readonly registeredByName = computed(
     () => this.order()?.registered_by?.name?.trim() || null,
   );
@@ -9756,7 +10055,7 @@ export class OrderDetailsPageComponent {
         // QUI-731 (D.2): al despachar (enviar a domicilio) el tiquete
         // acompaña la entrega. La guard compartida (`shouldAutoPrintDispatchTicket`)
         // decide; la cola FIFO + toasts informan el resultado.
-        if (order) void this.autoPrintDispatchTicket(order);
+        if (order) void this.autoPrintDispatchTicket(order, 'dispatch');
       },
       error: (err: any) => {
         this.toastService.error(
