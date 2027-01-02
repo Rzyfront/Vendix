@@ -400,7 +400,8 @@
 
 // Size variants for badges
 .status-badge-sm {
-  padding: 2px 6px;
+  // `--table-badge-padding` (opcional): relleno de la etiqueta chica.
+  padding: var(--table-badge-padding, 2px 6px);
   font-size: 10px;
   min-width: var(--table-badge-min-width, 60px);
 }
@@ -962,7 +963,7 @@
       }
 
       .status-badge {
-        padding: 2px 6px;
+        padding: var(--table-badge-padding, 2px 6px);
         font-size: 10px;
         min-width: var(--table-badge-min-width, 60px);
       }

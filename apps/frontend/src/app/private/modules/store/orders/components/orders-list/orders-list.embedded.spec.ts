@@ -551,9 +551,45 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
           el().querySelectorAll('thead th, tbody tr:first-child td'),
           (node) => getComputedStyle(node),
         )) {
-          expect(parseFloat(cell.paddingLeft)).withContext(width).toBeCloseTo(side * rem, 0);
+          expect(parseFloat(cell.paddingLeft)).withContext(width).toBeCloseTo(side * rem, 1);
           expect(cell.paddingRight).withContext(width).toBe(cell.paddingLeft);
         }
+      }
+    });
+
+    it('QUI-1554: «Consumidor Final» se lee entero en portátil aunque haya una orden «Online»', async () => {
+      await document.fonts.load('12px Inter');
+      getOrders.and.callFake(() =>
+        page(
+          ['pos', 'ecommerce'].map((channel, i) => ({
+            ...row(i + 1, 125000),
+            order_number: `POS-2026-076${i}`,
+            created_at: '2026-12-26T11:00:00.000Z',
+            state: 'finished',
+            channel,
+            net_total: 125000,
+            table_sessions: [{ id: i + 1, table: { id: i + 1, name: 'Mesa 12' } }],
+          })),
+        ),
+      );
+      const currency = TestBed.inject(CurrencyFormatService) as unknown as {
+        format: (v: number) => string;
+      };
+      currency.format = () => '$125.000';
+      component.loadOrders();
+      el().style.width = '559px';
+      TestBed.tick();
+      // `app-table` anima el relleno de celdas y etiquetas: se mide el valor final.
+      void el().offsetWidth;
+      for (const animation of el().getAnimations({ subtree: true })) {
+        if (animation instanceof CSSTransition) animation.finish();
+      }
+      const badges = Array.from(el().querySelectorAll('tbody td:nth-child(4) .status-badge'));
+      expect(badges.map((badge) => badge.textContent?.trim())).toEqual(['POS', 'Online']);
+      expect(cells(3).length).toBe(2);
+      for (const cell of cells(3)) {
+        expect(cell.textContent?.trim()).toBe('Consumidor Final');
+        expect(cell.scrollWidth).toBeLessThanOrEqual(cell.clientWidth);
       }
     });
 
