@@ -3,6 +3,7 @@ import { ForbiddenException, Injectable } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { importUndoneEmployeeIds } from '@common/utils/import-undone-employees.util';
 import { FiscalProcessReadinessService } from '@common/services/fiscal-process-readiness.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
@@ -318,8 +319,11 @@ export class OrgPayrollService {
       store_id,
     } = query;
     if (store_id) await this.assertStore(store_id);
+    // Quien salió al deshacer su importación no está en ninguna tienda ni en la nómina: tampoco en esta lista.
+    const undone = await importUndoneEmployeeIds(this.globalPrisma, organization_id);
     const where = {
       organization_id,
+      ...(undone.length && { id: { notIn: undone } }),
       ...(store_id && {
         employee_stores: { some: { store_id, status: 'active' as const } },
       }),

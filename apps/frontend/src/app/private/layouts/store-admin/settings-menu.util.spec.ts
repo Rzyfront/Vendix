@@ -72,6 +72,7 @@ describe('Menú lateral · Configuración como modal de secciones (QUI-1228)', (
         // Una importación abierta no es ninguna de sus opciones, pero está dentro de Configuración (u5-55).
         ['/admin/settings/imports/imp_abc123', true],
         ['/admin/settings/imports/imp_abc123?return=%2Fadmin%2Fproducts', true],
+        ['/admin/settings/imports/imp_abc123/reconciliation', true],
         ['/admin/settings/imports/new', true],
         ['/admin/settings/imports/history', true],
         ['/admin/settings/imports/archive', false],
