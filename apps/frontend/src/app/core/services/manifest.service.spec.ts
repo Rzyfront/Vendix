@@ -33,6 +33,6 @@ describe('ManifestService: color de la barra del navegador', () => {
     service.applyManifest(config(AppType.STORE_ECOMMERCE, '#AA3300'));
     expect(themeColor()).toBe('#AA3300');
     service.applyManifest(config(AppType.STORE_ECOMMERCE));
-    expect(themeColor()).toBe('#2F6F4E');
+    expect(themeColor()).toBe('#092D20');
   });
 });
