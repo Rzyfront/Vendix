@@ -695,6 +695,7 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
     .filter((clause) => TO_PAY.test(clause) || OF_THE_RECORD.test(clause) || (!ofAProduct && !namesProduct(clause, ctx)));
   if (!clauses.length) return null;
   const totals = records.map(({ saved }) => saved?.total ?? 0);
+  const sum = (amounts: readonly number[]) => amounts.reduce((all, amount) => all + amount, 0);
   const totalsValid = [...totals, ...(totals.length > 1 ? [sum(totals)] : [])];
   const owed = records.flatMap(({ saved }) => (saved?.pending === undefined ? [] : [saved.pending]));
   const owedValid = [...owed, ...(owed.length > 1 ? [sum(owed)] : [])];
