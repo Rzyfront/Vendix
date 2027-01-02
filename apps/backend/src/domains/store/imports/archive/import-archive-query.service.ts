@@ -1291,6 +1291,7 @@ export class ImportArchiveQueryService {
           deferred_kind: null,
           unsupported_kind: set.kind,
           column_map: columnNames(set.columns).map((header) => ({ header })),
+          name: set.name,
         };
         const unread = wholeFile(set) ? mine.every((t) => t.is_manual) : mine.length === 0;
         const needed = importArchivePayrollPermissions([...mine, kept], cards.filter((c) => c.table_id !== null && ids.has(c.table_id)), { unread });

@@ -16,6 +16,7 @@ import {
   maskArchiveColumns,
   maskArchiveLabel,
   readImportName,
+  voucherSeries,
 } from './import-archive-index';
 import { importArchivePayrollPermissions } from './import-archive-payroll';
 import { ImportArchiveReader, type ArchiveFilePart } from './import-archive-reader';
@@ -780,6 +781,34 @@ describe('Índice de una fila archivada (u6-02)', () => {
       // Without a number that may be shown, its prefix says nothing either.
       expect(read(['Prefijo', 'Número', 'Total'], ['CC', '52123456', '100'])).toMatchObject({ document_number: null, document_prefix: null });
     });
+  });
+
+  it('QUI-1471 · «Comprobante» FV-1 y «Consecutivo» 1, 2, 3…: cada factura queda con su número', () => {
+    const headers = ['Comprobante', 'Consecutivo', 'Cliente', 'Total'];
+    const rows = Array.from({ length: 200 }, (_, i) => ['FV-1', String(i + 1), 'Ana Ruiz', '100']);
+    const index = new ImportArchiveIndexer(headers, rows, false, owner, 'historical_sales');
+    for (const at of [0, 1, 199]) expect(index.read(rows[at])).toMatchObject({ document_number: String(at + 1), document_prefix: 'FV-1' });
+    const pair = (pairs: [string, string][]) => voucherSeries(headers, pairs.map(([a, b]) => [a, b, '', '']));
+    // Whole vouchers next to their own number, or to the count of the rows.
+    expect(pair([['FV-1', '1'], ['FV-2', '2'], ['FV-3', '3']])).toBeNull();
+    expect(pair([['FV-1', '1'], ['FV-1', '2'], ['FV-2', '3'], ['FV-3', '4']])).toBeNull();
+    expect(pair([['FV-1', '1'], ['FV-1', '2'], ['FV-2', '1'], ['FV-2', '2']])).toEqual({ series: 0, number: 1 });
+  });
+
+  it('QUI-1471 · el documento escrito junto al nombre dentro de «Cliente» también se encuentra', () => {
+    const headers = ['Factura', 'Cliente', 'Total'];
+    const found = (cliente: string) => indexer(headers, [['FV-120', cliente, '100']]).read(['FV-120', cliente, '100']).document_hmac;
+    for (const cliente of ['52123456 - Laura Gómez', '52.123.456 Laura Gómez', 'CC 52123456 - Laura Gómez', 'Laura Gómez - 52123456', 'Laura Gómez (52123456)']) {
+      expect([cliente, found(cliente)]).toEqual([cliente, hmac('52123456')]);
+    }
+    expect(found('900.123.456-7 Ferretería El Clavo')).toBe(hmac('900123456'));
+    for (const cliente of ['Laura Gómez', '12 - Laura Gómez', 'Tienda 24']) expect([cliente, found(cliente)]).toEqual([cliente, null]);
+  });
+
+  it('QUI-1471 · una hoja guardada como pagos que se llama «Nómina» pide el permiso de Nómina', () => {
+    const table = { target_key: 'payments_history', deferred_kind: null, unsupported_kind: 'payments_history', column_map: [{ header: 'Cédula' }, { header: 'Valor pagado' }] };
+    expect(importArchivePayrollPermissions([{ ...table, name: 'Nómina marzo' }])).toEqual(['store:payroll:runs:read']);
+    expect(importArchivePayrollPermissions([{ ...table, name: 'Pagos marzo' }])).toEqual([]);
   });
 
   it('si el número de la factura es el mismo documento de la persona, no queda en claro', () => {

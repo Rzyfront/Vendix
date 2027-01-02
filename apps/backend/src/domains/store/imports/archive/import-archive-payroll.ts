@@ -1,5 +1,5 @@
 import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from '../classify/cascade/classifier-level';
-import { SETTLED_PAYROLL, headerSignature, isEmployeeHeader, mayHoldStaffAdvances } from '../classify/cascade/signatures';
+import { SETTLED_PAYROLL, headerSignature, isEmployeeHeader, mayHoldStaffAdvances, namesPayroll } from '../classify/cascade/signatures';
 import type { ImportUnsupportedKind } from '../contracts/imports-contract';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_TARGET_READ_PERMISSIONS } from '../reports/import-report-permissions';
@@ -24,6 +24,8 @@ export interface ImportArchiveTable {
   /** Set aside without its columns (a hidden sheet), and they were of employees or payroll. */
   is_payroll?: boolean;
   column_map: unknown;
+  /** Name of its sheet, where nothing else kept says it is a payroll: «Nómina marzo». */
+  name?: string | null;
   /** `decided_by.archive_permissions`: what it asked for before the purge took its headers ({@link IMPORT_ARCHIVE_PERMISSIONS_KEY}). */
   decided_by?: unknown;
 }
@@ -136,7 +138,8 @@ export function importArchivePayrollPermissions(
     kept?.forEach((permission) => needed.add(permission));
     const flagged = table.is_payroll && !kept;
     const headers = headersOf(table.column_map);
-    const payroll = PAYROLL_KINDS.has(table.unsupported_kind) || isPayroll(headers);
+    const named = !kept && table.target_key !== EMPLOYEES && table.deferred_kind !== EMPLOYEES && !!table.name && namesPayroll([table.name]);
+    const payroll = PAYROLL_KINDS.has(table.unsupported_kind) || isPayroll(headers) || named;
     if (payroll || flagged) needed.add(PAYROLL_RUNS_READ);
     if (
       flagged ||

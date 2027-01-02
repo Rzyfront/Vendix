@@ -414,14 +414,18 @@ const SERIES_VALUE = /^[a-z]{1,6}-?\d{0,3}$/i;
 /**
  * Where «Comprobante» only says the series and «Consecutivo» has the number.
  * `null`: there are not both columns, or each voucher is whole by itself
- * («FV-120», «FV-121» next to the count of the rows).
+ * («FV-120», «FV-121» next to the count of the rows). One voucher that ends
+ * in its own consecutive («FV-1» and «1») says nothing: most of them do.
  */
 export function voucherSeries(headers: readonly string[], rows: readonly (readonly string[])[]): { series: number; number: number } | null {
   const series = headers.findIndex((h) => has(h, VOUCHER_COLUMN));
   const number = headers.findIndex((h) => has(h, CONSECUTIVE_COLUMN));
   if (series < 0 || number < 0) return null;
   const pairs = rows.map((cells) => [(cells[series] ?? '').trim(), (cells[number] ?? '').trim()]).filter(([a, b]) => a !== '' && b !== '');
-  if (!pairs.length || pairs.some(([voucher, consecutive]) => !SERIES_VALUE.test(voucher) || !/^\d+$/.test(consecutive) || (/\d+$/.exec(voucher)?.[0] ?? '') === consecutive)) return null;
+  if (!pairs.length || pairs.some(([voucher, consecutive]) => !SERIES_VALUE.test(voucher) || !/^\d+$/.test(consecutive))) return null;
+  const same = pairs.filter(([voucher, consecutive]) => (/\d+$/.exec(voucher)?.[0] ?? '') === consecutive).length;
+  const counted = new Set(pairs.map(([voucher]) => voucher)).size > 1 && pairs.every(([, n], i) => Number(n) === Number(pairs[0][1]) + i);
+  if (same * 2 > pairs.length || (same > 0 && counted)) return null;
   const different = new Set(pairs.map(([voucher]) => voucher.toUpperCase())).size;
   return pairs.length > 1 && different === pairs.length && pairs.every(([voucher]) => /\d/.test(voucher)) ? null : { series, number };
 }
@@ -647,6 +651,14 @@ const NAMED_FIGURE_LENGTH = 7;
 const SECOND_FIGURE_LENGTH = 6;
 /** Shorter than this it may be a code («CC» of a cost centre). */
 const DOCUMENT_LENGTH = 5;
+/** «52123456 - Laura Gómez», «NIT 900.123.456-7 Ferretería Sol»; «Laura Gómez (52123456)». Six figures or more: «12 - Laura» is a code. */
+const DOCUMENT_BEFORE_NAME = /^((?:c\.?c|c\.?e|t\.?i|nit)?[\s.:]*\d(?:[.,]?\d){5,}(?:\s?-\s?\d(?!\d))?)[\s\-–—:|/,]+\p{L}{2}/iu;
+const DOCUMENT_AFTER_NAME = /\p{L}{2}[.\s]*[\-–—:|/,(]+\s*((?:c\.?c|c\.?e|t\.?i|nit)?[\s.:]*\d(?:[.,]?\d){5,}(?:\s?-\s?\d)?)\)?$/iu;
+/** The document written in the same cell as the name of the third party. */
+const documentInName = (name: string): string | null => {
+  const text = plainMarks(name).trim();
+  return (DOCUMENT_BEFORE_NAME.exec(text) ?? DOCUMENT_AFTER_NAME.exec(text))?.[1].trim() ?? null;
+};
 
 /**
  * Which columns of a table hold a document: of its third party, or of somebody
@@ -883,14 +895,16 @@ export class ImportArchiveIndexer {
     const people = this.people.map(cell);
     const isShown = number !== undefined && isCommercialNumber(number, documents, people, this.doubtful && !prefixed && number === own) && !this.namesSomebody(number, cells, name);
     const isApart = isShown && prefixed && number === own;
+    // A number that stays out of the clear is found by itself, and the cell of the name only says the document of the rest.
+    const documentOfParty = document?.value ?? (number !== undefined && !isShown ? null : documentInName(name ?? ''));
     return {
       entry_date: this.date ? dateOf(cell(this.date.at), this.date.orders) : null,
       // Apart, as the file has them: another sheet may say only «120», and FV-120 and POS-120 are two sales.
       document_number: isApart ? alone : isShown ? number : null,
       document_prefix: isApart ? prefix : null,
       // Nor lost: a number that stays out because it may be of a person is still found by who writes it whole.
-      document_hmac: document
-        ? importDocumentHmac(this.owner.secret, this.owner.store_id, document.value)
+      document_hmac: documentOfParty
+        ? importDocumentHmac(this.owner.secret, this.owner.store_id, documentOfParty)
         : number !== undefined && !isShown && number.length <= 64
           ? importNumberHmac(this.owner.secret, this.owner.store_id, number)
           : null,

@@ -1613,9 +1613,17 @@ export function hasPayrollHeaders(headers: readonly string[]): boolean {
   );
 }
 
+/** A sheet called like this says what the people of the store are paid. */
+const PAY_SHEET = ['nomina', 'nominas', 'payroll', 'salario', 'salarios', 'sueldo', 'sueldos'];
+/**
+ * «Nómina marzo»: «Cédula | Nombre | Valor pagado» reads as any list of
+ * payments, and only the name of its sheet or its title says of whom.
+ */
+export const namesPayroll = (names: readonly string[]): boolean => names.some((name) => new HeaderSet([name]).has(...PAY_SHEET));
+
 /** A sheet called like this is of the people who work in the store. */
 const STAFF_SHEET = [
-  'nomina', 'nominas', 'payroll', 'salario', 'salarios', 'sueldo', 'sueldos', 'personal', 'staff',
+  ...PAY_SHEET, 'personal', 'staff',
   ...STAFF_SIGNS[0], 'empleada', 'empleadas', 'colaboradores', 'employees',
 ];
 /** «CC», «C.C.» and «Doc.» too. Only read in hidden sheets: a visible list of customers has them as well. */

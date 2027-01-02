@@ -1598,6 +1598,15 @@ describe('Tablas que nadie clasifica (u6-21a)', () => {
     expect(t.is_payroll).toBe(false);
   });
 
+  it('una hoja que se llama nómina lleva la marca aunque sus columnas no lo digan; la lista de empleados, no (QUI-1471)', async () => {
+    const paid = [['Cédula', 'Nombre', 'Valor pagado'], ['1020304050', 'Ana Ruiz', '1800000']];
+    expect((await classify({ sheet_name: 'Nómina marzo' }, paid)).t.is_payroll).toBe(true);
+    expect((await classify({ sheet_name: 'Pagos marzo' }, paid)).t.is_payroll).toBeUndefined();
+    const { t } = await classify({ sheet_name: 'Nómina' });
+    expect(t.deferred_kind ?? t.target.key).toBe('employees');
+    expect(t.is_payroll).toBeUndefined();
+  });
+
   it('una tabla solo con totales se registra omitida, sin tarjeta', async () => {
     const { t } = await classify({ set_aside: 'totals', row_ledger });
     expect(t).toMatchObject({ status: 'skipped', ignored_reason: 'totals', row_ledger, decisions: [] });

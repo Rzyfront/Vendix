@@ -356,6 +356,14 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
 
+    it.each(['Nómina', 'Nómina marzo', 'Sueldos 2024'])('QUI-1471 · pagos en una hoja «%s»: su nombre dice que son de la nómina y pide el permiso', async (sheet) => {
+      const { run, source } = await loaded();
+      const [table] = await analyze(run, source, [[['Cédula', 'Nombre', 'Valor pagado', 'Fecha'], ['1020304050', 'Ana Ruiz', '2000000', '2026-01-02']]], undefined, sheet);
+      expect(table.is_payroll === true || table.target_key === 'employees' || table.unsupported_kind === 'payroll_history').toBe(true);
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
     it('empleados con lo que se les prestó: piden los dos permisos', async () => {
       const { run, source } = await loaded();
       const [staff] = await analyze(run, source, [[[...STAFF[0], 'Préstamo'], [...STAFF[1], '200000']]]);

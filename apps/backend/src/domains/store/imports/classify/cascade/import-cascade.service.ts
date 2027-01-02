@@ -63,6 +63,7 @@ import {
   SETTLED_PAYROLL,
   hasPayrollHeaders,
   hiddenSheetMayBePayroll,
+  namesPayroll,
   isChosenHistoryTarget,
   isPastStock,
   isSupplierDataHeader,
@@ -473,7 +474,9 @@ export class ImportCascadeService {
     const table = input.tables.find((t) => t.table_id === result.table_id);
     if (!table?.table) return result;
     const headers = table.table.columns.map((c) => c.header);
-    const advances = mayHoldStaffAdvances([table.sheet_name ?? tableNameOf(table.locator), ...(table.titles ?? []), ...headers]);
+    const names = [table.sheet_name ?? tableNameOf(table.locator), ...(table.titles ?? [])];
+    if (kind !== 'employees' && result.target.key !== 'employees' && namesPayroll(names)) return { ...result, is_payroll: true };
+    const advances = mayHoldStaffAdvances([...names, ...headers]);
     // The kind already says a list of employees; what they owe, only its columns.
     const marked = kind ? advances || (kind !== 'employees' && hasPayrollHeaders(headers)) : advances && !mayHoldStaffAdvances(headers);
     return marked ? { ...result, is_payroll: true } : result;
