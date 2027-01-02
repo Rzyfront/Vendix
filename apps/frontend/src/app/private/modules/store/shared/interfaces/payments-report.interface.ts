@@ -23,6 +23,7 @@ export type PaymentsSortOrder = 'asc' | 'desc';
 /** Preset de rango de fechas (mismo vocabulario que `DateRangeFilter.preset`). */
 export type PaymentsDatePreset =
   | 'today'
+  | 'last24h'
   | 'yesterday'
   | 'day'
   | 'thisWeek'
