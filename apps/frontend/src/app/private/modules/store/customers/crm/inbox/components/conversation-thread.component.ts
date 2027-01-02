@@ -13,19 +13,16 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
-  BadgeComponent,
   DropdownComponent,
   EmptyStateComponent,
   IconComponent,
   ToastService,
 } from '../../../../../../../shared/components';
-import { CrmAdRef, CrmConversation, CrmMessage } from '../crm-inbox.interface';
-import { adLabel, formatColombiaDateTime, safeAdUrl } from '../../shared/crm.utils';
+import { CrmConversation, CrmMessage } from '../crm-inbox.interface';
+import { formatColombiaDateTime } from '../../shared/crm.utils';
 import {
   CHANNEL_META,
-  CONVERSATION_STATUS_META,
   MESSAGE_STATUS_META,
-  contactLabel,
   conversationTitle,
   groupByDay,
   initials,
@@ -39,7 +36,7 @@ import { MessageCampaignComponent } from './message-campaign.component';
 import { MessageMediaComponent } from './message-media.component';
 import { MediaViewerComponent } from './media-viewer.component';
 import { MediaView, isStickerOnly } from './message-media.utils';
-import { AgentStatusChipComponent } from './agent-status-chip.component';
+import { ConversationInfoComponent } from './conversation-info.component';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
 import { ConversationCustomerComponent } from './conversation-customer.component';
 import { ChatOrderModalComponent } from '../chat-order/chat-order-modal.component';
@@ -68,7 +65,6 @@ export type ThreadAction =
   standalone: true,
   imports: [
     RouterLink,
-    BadgeComponent,
     DropdownComponent,
     EmptyStateComponent,
     IconComponent,
@@ -77,7 +73,7 @@ export type ThreadAction =
     MessageCampaignComponent,
     MessageMediaComponent,
     MediaViewerComponent,
-    AgentStatusChipComponent,
+    ConversationInfoComponent,
     AgentPendingActionsComponent,
     ConversationCustomerComponent,
     ChatOrderModalComponent,
@@ -87,11 +83,11 @@ export type ThreadAction =
     <div class="flex h-full min-h-0 flex-col">
       <!-- Header (QUI-1251): lays out by the width of its pane, see styles. -->
       <header
-        class="crm-thread-head relative z-10 border-b border-[var(--color-border)] px-3 py-2 lg:py-3"
+        class="crm-thread-head relative z-10 border-b border-[var(--color-border)] px-3 py-2"
         [class.crm-thread-head--condensed]="condensed()"
         data-testid="thread-header"
       >
-        <div class="crm-thread-head__bar flex flex-wrap items-center gap-y-1">
+        <div class="crm-thread-head__bar flex items-center">
           <button
             type="button"
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-primary/10 lg:hidden"
@@ -101,90 +97,40 @@ export type ThreadAction =
             <app-icon name="arrow-left" [size]="18"></app-icon>
           </button>
           <div
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
+            class="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
             aria-hidden="true"
           >
             {{ avatar() }}
-          </div>
-          <div class="crm-thread-head__info min-w-0 flex-1">
-            <div class="crm-thread-head__line flex-wrap items-center gap-2">
-              <div class="crm-thread-head__name flex min-w-0" data-testid="thread-name">
-                @if (c.customer) {
-                  <a
-                    class="truncate text-sm font-bold text-[var(--color-text-primary)] hover:text-primary hover:underline"
-                    [routerLink]="['/admin/customers', c.customer.id]"
-                    [attr.title]="title()"
-                    >{{ title() }}</a
-                  >
-                } @else {
-                  <h2
-                    class="truncate text-sm font-bold text-[var(--color-text-primary)]"
-                    [attr.title]="title()"
-                  >
-                    {{ title() }}
-                  </h2>
-                }
-              </div>
-              <div
-                class="crm-thread-head__chips flex-wrap items-center gap-2"
-                data-testid="thread-status"
-              >
-                <app-badge [variant]="statusMeta().variant" size="xsm">
-                  {{ statusMeta().label }}
-                </app-badge>
-                @if (showAgent()) {
-                  <app-crm-agent-status-chip [state]="c.agent_state"></app-crm-agent-status-chip>
-                  @if (repliesLabel(); as replies) {
-                    <span
-                      class="text-xs text-[var(--color-text-secondary)]"
-                      data-testid="agent-replies"
-                    >
-                      {{ replies }}
-                    </span>
-                  }
-                }
-              </div>
-            </div>
-            <div
-              class="crm-thread-head__meta flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]"
-              data-testid="thread-meta"
+            <span
+              class="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full border border-border bg-surface text-text-secondary"
+              data-testid="thread-channel"
             >
-              <span class="inline-flex items-center gap-1">
-                <app-icon [name]="channel().icon" [size]="12"></app-icon>
-                {{ channel().label }} · {{ contact() }}
-              </span>
-              <span class="inline-flex items-center gap-1">
-                <app-icon name="user" [size]="12"></app-icon>
-                {{ assignee() || 'Sin asignar' }}
-              </span>
-              @if (c.ad; as ad) {
-                @if (adUrl(ad.source_url); as url) {
-                  <a
-                    class="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-primary hover:underline"
-                    [href]="url"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <app-icon name="megaphone" [size]="12"></app-icon>
-                    <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
-                  </a>
-                } @else {
-                  <span class="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-primary">
-                    <app-icon name="megaphone" [size]="12"></app-icon>
-                    <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
-                  </span>
-                }
-              }
-              @if (c.channel === 'whatsapp') {
-                <span
-                  class="inline-flex items-center gap-1"
-                  [class.text-warning]="!c.window_open"
+              <app-icon [name]="channel().icon" [size]="12"></app-icon>
+            </span>
+          </div>
+          <div class="crm-thread-head__info flex min-w-0 flex-1 flex-col">
+            <div class="flex min-w-0" data-testid="thread-name">
+              @if (c.customer) {
+                <a
+                  class="truncate text-sm font-bold text-[var(--color-text-primary)] hover:text-primary hover:underline"
+                  [routerLink]="['/admin/customers', c.customer.id]"
+                  [attr.title]="title()"
+                  >{{ title() }}</a
                 >
-                  <app-icon name="clock" [size]="12"></app-icon>
-                  {{ windowLabel() }}
-                </span>
+              } @else {
+                <h2
+                  class="truncate text-sm font-bold text-[var(--color-text-primary)]"
+                  [attr.title]="title()"
+                >
+                  {{ title() }}
+                </h2>
               }
             </div>
+            <app-crm-conversation-info
+              class="crm-thread-head__more self-start"
+              [conversation]="c"
+              [showAgent]="showAgent()"
+            ></app-crm-conversation-info>
           </div>
           @if (hasActions()) {
             <!-- Narrow pane: the actions fold into a «⋯» menu so the name keeps its row. -->
@@ -753,31 +699,16 @@ export type ThreadAction =
       /*
        * QUI-1251 · The header lays out by the width of its pane, not of the
        * viewport: the pane is narrow on a phone and also beside the list on a
-       * small desktop. Narrow (default): row 1 back + avatar + name + «⋯» menu,
-       * row 2 status chips, row 3 contact data at full width. From 38rem inside
-       * the header: the desktop row (name and chips, data below, labelled
-       * buttons). 38rem keeps that row at 1280 px with the sidebar open (about
-       * 640px inside the header) and below it the column would get too narrow.
-       * «relative z-10» on the header keeps the menu above the messages.
+       * small desktop. One row at every width: back + avatar + name with the
+       * «Ver más» badge under it. Narrow (default): the actions fold into the
+       * «⋯» menu. From 38rem inside the header: the labelled buttons.
+       * «relative z-10» on the header keeps the menus above the messages.
        */
       .crm-thread-head {
         container-type: inline-size;
       }
       .crm-thread-head__bar {
         @apply gap-x-2;
-      }
-      .crm-thread-head__info,
-      .crm-thread-head__line {
-        @apply contents;
-      }
-      .crm-thread-head__name {
-        @apply flex-1;
-      }
-      .crm-thread-head__chips {
-        @apply order-1 flex basis-full;
-      }
-      .crm-thread-head__meta {
-        @apply order-2 basis-full;
       }
       .crm-thread-head__actions {
         @apply hidden;
@@ -809,29 +740,13 @@ export type ThreadAction =
       }
 
       /* QUI-1338 · Writing with the on-screen keyboard: only the name row. */
-      .crm-thread-head--condensed .crm-thread-head__chips,
-      .crm-thread-head--condensed .crm-thread-head__meta {
+      .crm-thread-head--condensed .crm-thread-head__more {
         @apply hidden;
       }
 
       @container (min-width: 38rem) {
         .crm-thread-head__bar {
           @apply gap-x-3;
-        }
-        .crm-thread-head__info {
-          @apply block;
-        }
-        .crm-thread-head__line {
-          @apply flex;
-        }
-        .crm-thread-head__name {
-          @apply contents;
-        }
-        .crm-thread-head__chips {
-          @apply contents;
-        }
-        .crm-thread-head__meta {
-          @apply mt-1;
         }
         .crm-thread-head__menu {
           @apply hidden;
@@ -911,28 +826,14 @@ export class ConversationThreadComponent {
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
 
   protected readonly title = computed(() => conversationTitle(this.conversation()));
-  protected readonly contact = computed(() => contactLabel(this.conversation()));
   protected readonly avatar = computed(() => initials(this.title()));
-  protected readonly assignee = computed(() =>
-    personName(this.conversation().assigned_user),
-  );
   protected readonly channel = computed(
     () => CHANNEL_META[this.conversation().channel] ?? CHANNEL_META.whatsapp,
-  );
-  protected readonly statusMeta = computed(
-    () =>
-      CONVERSATION_STATUS_META[this.conversation().status] ??
-      CONVERSATION_STATUS_META.open,
   );
   /** QUI-1215 · Only WhatsApp chats an AI of a flow attends. */
   protected readonly showAgent = computed(() => {
     const c = this.conversation();
     return c.channel === 'whatsapp' && !!c.agent_state;
-  });
-  protected readonly repliesLabel = computed(() => {
-    const state = this.conversation().agent_state;
-    if (!state || state.replies_cap === null || state.replies_cap === undefined) return '';
-    return `Respuestas de IA: ${state.replies_count} de ${state.replies_cap}`;
   });
   /** QUI-1251 · One rule per action, shared by the «⋯» menu and the buttons. */
   protected readonly canPauseAgent = computed(
@@ -958,18 +859,6 @@ export class ConversationThreadComponent {
   private readonly lastMessageId = computed(
     () => this.messages()[this.messages().length - 1]?.id ?? null,
   );
-
-  protected adName(ad: CrmAdRef): string {
-    return adLabel(ad);
-  }
-
-  protected readonly adUrl = safeAdUrl;
-
-  protected readonly windowLabel = computed(() => {
-    const c = this.conversation();
-    if (!c.window_open || !c.window_expires_at) return 'Ventana de 24 h cerrada';
-    return `Ventana abierta hasta ${timeLabel(c.window_expires_at)}`;
-  });
 
   constructor() {
     // Another chat, or no longer allowed: the selection starts over.
