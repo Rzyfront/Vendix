@@ -23,6 +23,7 @@ import {
   toImportReportCell,
   type ImportReportCell,
 } from './import-report-cells';
+import { hiddenPayrollTables, type ImportArchiveTable } from '../archive/import-archive-payroll';
 import { importCanReadTarget } from './import-report-permissions';
 import { buildImportReportWorkbook, type ImportReportSheet } from './import-report-workbook';
 
@@ -424,13 +425,19 @@ export class ImportReportsService {
     const granted = ctx.permissions ?? [];
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, store_id: run.store_id },
-      select: { id: true, source_id: true, table_key: true, locator: true, target_key: true, status: true, apply_cursor: true },
+      select: {
+        id: true, source_id: true, table_key: true, locator: true, target_key: true, status: true, apply_cursor: true,
+        deferred_kind: true, unsupported_kind: true, is_payroll: true, column_map: true, decided_by: true,
+      },
       orderBy: [{ apply_order: 'asc' }, { id: 'asc' }],
-    })) as ReportTable[];
+    })) as (ReportTable & ImportArchiveTable)[];
+    // Employees moved to another module keep asking for the permission of Nómina, as on screen.
+    const payroll = await hiddenPayrollTables(this.prisma, run, tables, ctx);
     const allowed: ReportTable[] = [];
     const omitted = new Set<string>();
     for (const table of tables) {
-      if (importCanReadTarget(table.target_key, granted, !!ctx.is_super_admin)) allowed.push(table);
+      if (payroll.has(table.id)) omitted.add('employees');
+      else if (importCanReadTarget(table.target_key, granted, !!ctx.is_super_admin)) allowed.push(table);
       else omitted.add(table.target_key as string);
     }
     if (allowed.length === 0 && omitted.size > 0) {

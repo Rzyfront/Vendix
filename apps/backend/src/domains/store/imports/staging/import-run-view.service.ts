@@ -4,7 +4,7 @@ import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
 import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseBooleanCell } from '../../products/services/product-type-cell.util';
-import { isPayrollArchiveKind, missingPayrollPermissions, type ImportArchiveTargetCard } from '../archive/import-archive-payroll';
+import { hiddenPayrollTables, isPayrollArchiveKind } from '../archive/import-archive-payroll';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { importWaitingTable } from '../apply/import-apply-approvals';
 import { importLoadModules, importPagesDone, readApplyCursor, type ImportPagesDb } from '../apply/import-apply-pages';
@@ -868,21 +868,9 @@ export class ImportRunViewService {
     return { revision: run.revision, decisions: await this.decisionViews(run, rows, tables) };
   }
 
-  /**
-   * Tables with employees or payroll whoever asks may not see (§18.2): the
-   * same rule as the original of the file. Its author wrote those figures and
-   * has to be able to correct them.
-   */
-  private async hiddenPayroll(run: StagingRunRecord, tables: readonly StagingTableRecord[]): Promise<ReadonlySet<bigint>> {
-    const ctx = this.access.context();
-    if (this.access.isAuthor(run) || ctx.is_super_admin || tables.length === 0) return new Set();
-    // Every card, obsolete too: «Cambiar de módulo» erases from the table what it was.
-    const cards = (await this.prisma.import_decisions.findMany({
-      where: { run_id: run.id, kind: 'target', table_id: { in: tables.map((t) => t.id) } },
-      select: { table_id: true, suggested: true, chosen: true },
-    })) as (ImportArchiveTargetCard & { table_id: bigint })[];
-    const granted = ctx.permissions ?? [];
-    return new Set(tables.filter((t) => missingPayrollPermissions(granted, t, cards.filter((card) => card.table_id === t.id)).length > 0).map((t) => t.id));
+  /** Tables with employees or payroll whoever asks may not see (§18.2). */
+  private hiddenPayroll(run: StagingRunRecord, tables: readonly StagingTableRecord[]): Promise<ReadonlySet<bigint>> {
+    return hiddenPayrollTables(this.prisma, run, tables, this.access.context());
   }
 
   /** The table whose cells somebody asks for; 403 when they are of Nómina and may not see them. */

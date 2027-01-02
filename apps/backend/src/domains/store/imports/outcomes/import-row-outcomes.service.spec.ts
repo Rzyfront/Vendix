@@ -63,6 +63,7 @@ describe('motivos guardados del inventario que no se cargó (u6-29)', () => {
     const table = { table_id: '5', source_id: 1, received: 3, outcomes, created_without_stock: 2, stock_reasons: { stock_busy: 2 } };
     const prisma = {
       import_runs: { findMany: jest.fn(async () => []) },
+      import_decisions: { findMany: jest.fn(async () => []) },
       import_tables: { findMany: jest.fn(async () => [{ id: 5n, target_key: 'products', locator: 'Hoja1' }]) },
       import_sources: { findMany: jest.fn(async () => [{ id: 1, file_name: 'lista.xlsx' }]) },
     };
@@ -89,6 +90,7 @@ describe('filas guardadas sin su inventario (u5-04)', () => {
     source_id: 1, table_key: 's1', row_number, outcome: 'created', failure_code: 'stock_not_loaded', matched_by: null, entity: 'products', entity_id: row_number,
   });
   const world = (staged: unknown[]) => ({
+    import_decisions: { findMany: jest.fn(async () => []) },
     import_tables: { findMany: jest.fn(async () => [{ id: 5n, source_id: 1, table_key: 's1', target_key: 'products', locator: 'Hoja1' }]) },
     import_sources: { findMany: jest.fn(async () => [{ id: 1, file_name: 'lista.xlsx' }]) },
     import_row_outcomes: { findMany: jest.fn(async () => [row(14), row(20)]), count: jest.fn(async () => 2) },

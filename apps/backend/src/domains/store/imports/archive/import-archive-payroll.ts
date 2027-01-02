@@ -1,6 +1,7 @@
 import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from '../classify/cascade/classifier-level';
 import { SETTLED_PAYROLL, headerSignature, isEmployeeHeader, mayHoldStaffAdvances } from '../classify/cascade/signatures';
 import type { ImportUnsupportedKind } from '../contracts/imports-contract';
+import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_TARGET_READ_PERMISSIONS } from '../reports/import-report-permissions';
 
 /** Read permissions of the payroll module a kept original may ask for (§18.2). */
@@ -66,6 +67,35 @@ export const missingPayrollPermissions = (
 export interface ImportArchiveTargetCard {
   suggested: unknown;
   chosen: unknown;
+}
+
+/** Who asks for the tables of an import. */
+export interface ImportPayrollViewer {
+  user_id?: number;
+  permissions?: readonly string[];
+  is_super_admin?: boolean;
+}
+
+/**
+ * Tables with employees or payroll whoever asks may not see (§18.2), on screen
+ * and in every download: the same rule as the original of the file. Its author
+ * wrote those figures and has to be able to correct them.
+ */
+export async function hiddenPayrollTables(
+  prisma: Pick<StorePrismaService, 'import_decisions'>,
+  run: { id: number; user_id?: number | null },
+  tables: readonly (ImportArchiveTable & { id: bigint })[],
+  viewer: ImportPayrollViewer,
+): Promise<ReadonlySet<bigint>> {
+  const author = run.user_id != null && run.user_id === viewer.user_id;
+  if (author || viewer.is_super_admin || tables.length === 0) return new Set();
+  // Every card, obsolete too: «Cambiar de módulo» erases from the table what it was.
+  const cards = (await prisma.import_decisions.findMany({
+    where: { run_id: run.id, kind: 'target', table_id: { in: tables.map((t) => t.id) } },
+    select: { table_id: true, suggested: true, chosen: true },
+  })) as (ImportArchiveTargetCard & { table_id: bigint })[];
+  const granted = viewer.permissions ?? [];
+  return new Set(tables.filter((t) => missingPayrollPermissions(granted, t, cards.filter((card) => card.table_id === t.id)).length > 0).map((t) => t.id));
 }
 
 function headersOf(columnMap: unknown): string[] {

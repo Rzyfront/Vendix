@@ -134,9 +134,10 @@ const registry = {
         : undefined,
 };
 
-function setup(over: { run?: Row; items?: Row[]; staging?: Row[]; outcomes?: Row[] } = {}) {
+function setup(over: { run?: Row; items?: Row[]; staging?: Row[]; outcomes?: Row[]; cards?: Row[] } = {}) {
   const prisma = {
     import_runs: delegate([runRow(over.run)]),
+    import_decisions: { findMany: jest.fn(async () => over.cards ?? []) },
     import_tables: delegate(tables),
     import_sources: delegate(sources),
     import_run_items: delegate(over.items ?? items()),
@@ -293,6 +294,22 @@ describe('ImportReportsService · «lo importado» (GET store/imports/:public_id
     expect(workbook.worksheets.map((s) => s.name)).toEqual(['Inventario', 'Aviso']);
     expect(JSON.stringify(rowsOf(workbook, 'Inventario'))).not.toContain('Ana');
     expect(rowsOf(workbook, 'Aviso')[1][0]).toContain('Clientes');
+  });
+
+  /**
+   * QUI-1471 · Como dueño que subió a sus empleados y movió esa hoja a
+   * Clientes, quiero que quien no puede ver Nómina tampoco la descargue.
+   */
+  it('una hoja de empleados movida a Clientes no sale en ninguna descarga sin el permiso de Nómina', async () => {
+    const { service } = setup({ cards: [{ table_id: 2n, suggested: { value: 'employees' }, chosen: { value: 'customers' } }] });
+    const reads = ['store:imports:read', ...READ_ALL];
+    for (const download of [() => service.imported(PUBLIC_ID, NOW), () => service.errors(PUBLIC_ID, NOW)]) {
+      const file = await RequestContextService.run(ctx(OTHER, reads), download);
+      expect(file.omitted_targets).toEqual(['employees']);
+      expect(rowsOf(await sheetsOf(file.buffer), 'Aviso')[1][0]).toContain('Empleados');
+      expect((await RequestContextService.run(ctx(OTHER, [...reads, 'store:payroll:employees:read']), download)).omitted_targets).toEqual([]);
+      expect((await RequestContextService.run(ctx(AUTHOR, reads), download)).omitted_targets).toEqual([]);
+    }
   });
 
   it('403: otra persona de la tienda con :use y sin :read no descarga ninguno de los dos archivos (§11.1)', async () => {

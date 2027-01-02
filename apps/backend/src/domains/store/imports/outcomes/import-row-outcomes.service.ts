@@ -10,6 +10,7 @@ import {
   IMPORT_UNSUPPORTED_LABELS,
 } from '../classify/cascade/target-labels';
 import type { FieldSpec, ImportReplacedBy, ImportRetryLink, ImportRowOutcome, ImportRunCountView, ImportTargetKey } from '../contracts/imports-contract';
+import { hiddenPayrollTables, type ImportArchiveTable } from '../archive/import-archive-payroll';
 import { booksReader } from '../accounting/shared-books';
 import { withoutBookFigures } from '../adapters/import-subledgers-answer';
 import { isReceivedXmlRegistered } from '../extract/xml-ubl-derive/received-xml-delivery';
@@ -56,7 +57,7 @@ const LEFT_OUT_BY_MODULE: ReadonlySet<string> = new Set(IMPORT_EXCLUSION_CODES.f
 const notLoaded = (outcome: string, code: string | null): outcome is 'error' | 'excluded' =>
   outcome === 'error' || (outcome === 'excluded' && code !== null && LEFT_OUT_BY_MODULE.has(code));
 
-interface TableNames {
+interface TableNames extends ImportArchiveTable {
   id: bigint;
   source_id: number;
   table_key: string;
@@ -130,7 +131,7 @@ export class ImportRowOutcomesService {
   }
 
   async page(
-    run: Pick<StagingRunRecord, 'id'>,
+    run: Pick<StagingRunRecord, 'id'> & { user_id?: number },
     query: QueryImportOutcomesDto,
   ): Promise<{ data: ImportRowOutcomeView[]; total: number; page: number; limit: number }> {
     const page = query.page ?? 1;
@@ -155,14 +156,17 @@ export class ImportRowOutcomesService {
       }),
       this.prisma.import_row_outcomes.count({ where }),
     ]);
+    const shown = [...new Set(rows.map(keyOf))].flatMap((key) => byKey.get(key as string) ?? []);
+    // What a cell of Nómina says stays with who may see it, also once its sheet moved to another module.
+    const payroll = await hiddenPayrollTables(this.prisma, run, shown, RequestContextService.getContext() ?? {});
     const staged = query.without_stock
-      ? await this.withoutStockOf(run.id, rows.map((row) => ({ table_id: byKey.get(keyOf(row))?.id, row_number: row.row_number })))
+      ? await this.withoutStockOf(run.id, rows.filter((row) => !payroll.has(byKey.get(keyOf(row))?.id as bigint)).map((row) => ({ table_id: byKey.get(keyOf(row))?.id, row_number: row.row_number })))
       : null;
     const reasons = await this.reasonsOf(
       run.id,
       rows.flatMap((row) => {
         const table = byKey.get(keyOf(row));
-        return table && notLoaded(row.outcome, row.failure_code)
+        return table && !payroll.has(table.id) && notLoaded(row.outcome, row.failure_code)
           ? [{ table, row_number: row.row_number, outcome: row.outcome, code: row.failure_code }]
           : [];
       }),
@@ -281,6 +285,8 @@ export class ImportRowOutcomesService {
           deferred_kind: true,
           unsupported_kind: true,
           decided_by: true,
+          is_payroll: true,
+          column_map: true,
         },
       }) as Promise<TableNames[]>,
       this.prisma.import_sources.findMany({ where: { run_id: runId }, select: { id: true, file_name: true } }),
