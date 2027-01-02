@@ -17,6 +17,7 @@ import { UomService } from '../../inventory/services/uom.service';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { KdsStationsService } from '../../restaurant-ops/kds/services';
 import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import { ImportRunApi } from '../../settings/imports/services/import-run.api';
 import { BrandsService } from '../services/brands.service';
 import { CategoriesService } from '../services/categories.service';
 import { TaxesService } from '../services/taxes.service';
@@ -99,6 +100,24 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
       await tap('all');
       expect(filters()).toEqual(EMPTY_BULK_SELECTION_FILTERS);
       expect(pressed()).toEqual(['Todas']);
+    });
+
+    it('e2-11: con la importación puesta muestra su chip, y quitarlo deja los demás filtros', async () => {
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: AuthFacade, useValue: { hasPermission: () => true } },
+          { provide: ImportRunApi, useValue: { get: () => of({ number: 12 }) } },
+        ],
+      });
+      await setup(3);
+      fixture.componentInstance.filters.set({ ...EMPTY_BULK_SELECTION_FILTERS, search: 'café', import_run: 'run-12' });
+      await render();
+      const chip = root.querySelector('app-import-run-chip')!;
+      expect(chip.textContent!.trim()).toBe('Importación #12');
+      chip.querySelector('button')!.click();
+      await render();
+      expect(root.querySelector('app-import-run-chip')).toBeNull();
+      expect(filters()).toEqual({ ...EMPTY_BULK_SELECTION_FILTERS, search: 'café' });
     });
 
     it('se combina con los otros filtros y «Quitar filtros» limpia todo', async () => {
@@ -202,6 +221,8 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
   });
 
   describe('página', () => {
+    const RUN = '0b9f3c1e-6f0a-4d5e-9a3b-2c1d4e5f6a7b';
+
     it('una respuesta vieja no pisa la lista ni selecciona productos del filtro anterior', async () => {
       const pages: Subject<{ data: unknown[]; total: number }>[] = [];
       const ids: Subject<{ ids: number[]; total: number; capped: boolean }>[] = [];
@@ -259,7 +280,11 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
           },
           { provide: ToastService, useValue: { error: () => undefined } },
           { provide: Router, useValue: {} },
-          { provide: ActivatedRoute, useValue: {} },
+          // e2-11: se entra desde «Ver productos importados».
+          {
+            provide: ActivatedRoute,
+            useValue: { snapshot: { queryParams: { fromPage: '1', fromFilters: `usage_nature=all&import_run=${RUN}` } } },
+          },
         ],
       })
         .overrideComponent(ProductsBulkEditPageComponent, {
@@ -275,6 +300,8 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
       expect(page.filterCatalogs().kitchenMode).toBe('physical');
 
       page.onSelectAllFiltered();
+      expect(bulkEdit.getProductIds).toHaveBeenCalledOnceWith({ import_run: RUN });
+      expect(bulkEdit.getProductsPage).toHaveBeenCalledWith(jasmine.objectContaining({ import_run: RUN }));
       page.onFiltersChanged({
         ...EMPTY_BULK_SELECTION_FILTERS,
         category_ids: [5],

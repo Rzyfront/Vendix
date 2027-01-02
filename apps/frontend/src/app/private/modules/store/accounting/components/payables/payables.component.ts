@@ -39,6 +39,9 @@ import type {
   DropdownAction} from '../../../../../../shared/components/index';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 import { NO_SUPPLIER_NAME } from '../../utils/cartera-response.util';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 @Component({
   selector: 'vendix-payables',
@@ -52,9 +55,14 @@ import { NO_SUPPLIER_NAME } from '../../utils/cartera-response.util';
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './payables.component.html'})
 export class PayablesComponent implements OnInit {
+  /** «Importar» (importador), a la izquierda de «Archivo bancario». */
+  protected readonly importEntry = injectImportEntry('payables_opening');
+
   private destroyRef = inject(DestroyRef);
 private carteraService = inject(CarteraService);
   private currencyService = inject(CurrencyFormatService);
@@ -99,6 +107,7 @@ private carteraService = inject(CarteraService);
         { value: 'overdue', label: 'Vencida' },
         { value: 'paid', label: 'Pagada' },
         { value: 'written_off', label: 'Castigada' },
+        { value: 'cancelled', label: 'Cancelada' },
       ]},
     {
       key: 'priority',
@@ -180,7 +189,8 @@ private carteraService = inject(CarteraService);
           partial: 'warn',
           overdue: 'danger',
           paid: 'success',
-          written_off: 'default'}},
+          written_off: 'default',
+          cancelled: 'default'}},
       transform: (val: string) => this.getStatusLabel(val)},
   ];
 
@@ -197,7 +207,8 @@ private carteraService = inject(CarteraService);
         partial: 'warn',
         overdue: 'danger',
         paid: 'success',
-        written_off: 'default'}},
+        written_off: 'default',
+        cancelled: 'default'}},
     badgeTransform: (val: string) => this.getStatusLabel(val),
     detailKeys: [
       {
@@ -230,14 +241,14 @@ private carteraService = inject(CarteraService);
       variant: 'primary',
       action: (row: AccountPayable) => this.openPaymentModal(row),
       show: (row: AccountPayable) =>
-        row.status !== 'paid' && row.status !== 'written_off'},
+        row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled'},
     {
       label: 'Castigar',
       icon: 'x-circle',
       variant: 'danger',
       action: (row: AccountPayable) => this.confirmWriteOff(row),
       show: (row: AccountPayable) =>
-        row.status !== 'paid' && row.status !== 'written_off'},
+        row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled'},
   ];
 
   ngOnInit(): void {
@@ -375,7 +386,8 @@ loadPayables(): void {
       partial: 'Parcial',
       overdue: 'Vencida',
       paid: 'Pagada',
-      written_off: 'Castigada'};
+      written_off: 'Castigada',
+      cancelled: 'Cancelada'};
     return labels[status] || status;
   }
 

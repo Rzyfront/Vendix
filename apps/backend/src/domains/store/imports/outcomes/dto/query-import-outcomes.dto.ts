@@ -17,6 +17,11 @@ export class QueryImportOutcomesDto {
   @IsIn(IMPORT_ROW_OUTCOMES)
   outcome?: ImportRowOutcome;
 
+  @ApiPropertyOptional({ enum: ['true'], description: 'Solo las filas guardadas sin su inventario, cada una con su motivo' })
+  @IsOptional()
+  @IsIn(['true'])
+  without_stock?: 'true';
+
   @ApiPropertyOptional({ default: 1, minimum: 1 })
   @IsOptional()
   @Type(() => Number)

@@ -1,3 +1,4 @@
+import { importUndoneEmployeeIds } from '../common/utils/import-undone-employees.util';
 import { resolveUvt } from '../common/services/uvt-resolver';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
@@ -183,9 +184,12 @@ export class FiscalObligationDetectorJob {
           customer_tax_id: { not: null },
         } as any,
       }),
-      this.prisma.employees.count({
-        where: { organization_id, status: 'active' },
-      }),
+      // Quien salió de su tienda al deshacer una importación no tiene nómina.
+      importUndoneEmployeeIds(this.prisma, organization_id).then((undone) =>
+        this.prisma.employees.count({
+          where: { organization_id, status: 'active', ...(undone.length ? { id: { notIn: undone } } : {}) },
+        }),
+      ),
     ]);
 
     const b2bShare =

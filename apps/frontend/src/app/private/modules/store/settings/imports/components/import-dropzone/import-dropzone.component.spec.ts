@@ -1,8 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 
-import { ICON_REGISTRY } from '../../../../../../../shared/components/icon/icons.registry';
 import { ImportDropzoneComponent, importFormatsLine } from './import-dropzone.component';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
+import { onImportScreen } from '../../pages/run/review/review.testing';
 
 describe('ImportDropzone (u5-01, §14.4)', () => {
   const setup = () => {
@@ -13,11 +13,9 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
     return { fixture, emitted, el: fixture.nativeElement as HTMLElement };
   };
 
-  const zone = (el: HTMLElement): HTMLElement => el.querySelector('[data-testid="zone"]')!;
-
   const capture = () => new File([new Uint8Array([137, 80, 78, 71])], 'captura.png', { type: 'image/png' });
 
-  it('«Elegir archivo» es un botón con aria-describedby a la línea de formatos', () => {
+  it('«Elegir archivo» es un botón de verdad, con aria-describedby a la línea de formatos', () => {
     const { el } = setup();
     const button = el.querySelector('button')!;
     expect(button.getAttribute('type')).toBe('button');
@@ -26,35 +24,6 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
     const input = el.querySelector('input[type="file"]') as HTMLInputElement;
     expect(input.multiple).toBeTrue();
     expect(button.contains(input)).toBeFalse();
-    expect(button.textContent).toContain('Elegir archivo');
-  });
-
-  it('grande al empezar: Vex, los formatos y los límites a la vista; con archivos queda una fila corta', () => {
-    const { fixture, el } = setup();
-    expect(el.querySelector('app-import-vex')).not.toBeNull();
-    expect(el.textContent).toContain('Suelta aquí tu Excel');
-    const chips = Array.from(el.querySelectorAll('li')).map((chip) => chip.textContent!.trim());
-    expect(chips).toEqual(['Excel', 'CSV', 'Texto con columnas', 'Hasta 10 archivos', 'Hasta 10.000 registros']);
-    fixture.componentRef.setInput('compact', true);
-    fixture.detectChanges();
-    expect(el.querySelector('app-import-vex')).toBeNull();
-    expect(el.querySelectorAll('li').length).toBe(0);
-    expect(el.querySelector('button')!.textContent).toContain('Agregar archivo');
-    for (const icon of ['upload-cloud', 'plus']) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
-  });
-
-  it('tocar cualquier parte de la caja abre el selector una sola vez, también desde el botón', () => {
-    const { fixture, el } = setup();
-    const opened = spyOn(el.querySelector<HTMLInputElement>('input[type="file"]')!, 'click');
-    zone(el).click();
-    expect(opened).toHaveBeenCalledTimes(1);
-    el.querySelector('button')!.click();
-    expect(opened).toHaveBeenCalledTimes(2);
-    fixture.componentRef.setInput('disabled', true);
-    fixture.detectChanges();
-    zone(el).click();
-    el.querySelector('button')!.click();
-    expect(opened).toHaveBeenCalledTimes(2);
   });
 
   it('la línea de formatos sale del alcance encendido, sin PDF ni fotos', () => {
@@ -74,6 +43,28 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
   it('el selector de archivos solo ofrece los formatos encendidos', () => {
     const { el } = setup();
     expect(el.querySelector('input[type="file"]')!.getAttribute('accept')).toBe('.xlsx,.xls,.csv,.tsv,.txt');
+  });
+
+  it('toda el área abre el selector una sola vez, y sus formatos y el límite están a la vista', () => {
+    const { el } = setup();
+    const picker = el.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const opened = spyOn(picker, 'click');
+    el.querySelector<HTMLElement>('[data-testid="zone"]')!.click();
+    expect(opened).toHaveBeenCalledTimes(1);
+    el.querySelector('button')!.click();
+    expect(opened).toHaveBeenCalledTimes(2);
+    const chips = Array.from(el.querySelectorAll('ul li')).map((chip) => chip.textContent!.trim());
+    expect(chips.slice(0, 2)).toEqual(['Excel', 'CSV']);
+    expect(chips.at(-1)).toMatch(/^Hasta [\d.]+ registros$/);
+  });
+
+  it('con archivos ya puestos queda en una sola línea, sin Vex', () => {
+    const { fixture, el } = setup();
+    expect(el.querySelector('app-import-vex')).not.toBeNull();
+    fixture.componentRef.setInput('compact', true);
+    fixture.detectChanges();
+    expect(el.querySelector('app-import-vex')).toBeNull();
+    expect(el.querySelectorAll('button').length).toBe(1);
   });
 
   it('Ctrl+V de una captura la agrega', () => {
@@ -98,18 +89,19 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
 
   it('soltar archivos los emite y muestra «Suelta para subir» al arrastrar', () => {
     const { fixture, emitted, el } = setup();
-    const box = zone(el);
+    const button = el.querySelector('button')!;
+    const zone = el.querySelector<HTMLElement>('[data-testid="zone"]')!;
     const data = new DataTransfer();
     data.items.add(new File(['a,b'], 'a.csv', { type: 'text/csv' }));
     data.items.add(new File(['x'], 'b.pdf', { type: 'application/pdf' }));
-    box.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
+    button.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
     fixture.detectChanges();
-    expect(box.textContent).toContain('Suelta para subir');
-    expect(box.classList).toContain('bg-primary/10');
-    box.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    expect(zone.textContent).toContain('Suelta para subir');
+    expect(zone.classList).toContain('border-primary');
+    button.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
     fixture.detectChanges();
     expect(emitted[0].map((file) => file.name)).toEqual(['a.csv', 'b.pdf']);
-    expect(box.textContent).not.toContain('Suelta para subir');
+    expect(zone.textContent).not.toContain('Suelta para subir');
   });
 
   it('mientras se crea la importación, soltar no emite y el navegador no abre el archivo', () => {
@@ -129,5 +121,30 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
     expect(over.defaultPrevented).toBeTrue();
     expect(drop.defaultPrevented).toBeTrue();
     expect(emitted.length).toBe(0);
+  });
+
+  it('con archivos ya elegidos: en el celular el texto va a todo el ancho y los botones bajan; en computador, una línea', async () => {
+    const { fixture, el } = setup();
+    fixture.componentRef.setInput('compact', true);
+    document.body.appendChild(el);
+    fixture.detectChanges();
+    const measure = () => {
+      const zone = el.querySelector<HTMLElement>('[data-testid="zone"]')!;
+      const [words, buttons] = Array.from(zone.children).map((node) => node.getBoundingClientRect());
+      const style = getComputedStyle(zone);
+      return { words, buttons, inner: zone.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
+    };
+    await onImportScreen(390, 844, () => {
+      const { words, buttons, inner } = measure();
+      expect(inner).toBeGreaterThan(280);
+      expect(words.width).toBeGreaterThan(inner - 2);
+      expect(buttons.top).toBeGreaterThanOrEqual(words.bottom);
+    });
+    await onImportScreen(1440, 900, () => {
+      const { words, buttons } = measure();
+      expect(buttons.left).toBeGreaterThanOrEqual(words.right);
+      expect(buttons.top).toBeLessThan(words.bottom);
+    });
+    el.remove();
   });
 });

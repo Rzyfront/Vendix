@@ -40,12 +40,20 @@ interface PlaybookError {
   error: string;
   next_step: string;
 }
+/** A step inside its section: what the result already says (or an empty list) is not paid for again. */
+export type LoadedPlaybookStep = Omit<PlaybookStep, 'section' | 'depends_on'> &
+  Partial<Pick<PlaybookStep, 'depends_on'>>;
 export interface LoadedPlaybook {
   id: string;
   version: string;
   hash: string;
   metadata: { verifier_ids: string[]; sections: string[] };
-  section: { id: string; title: string; body: string; steps: PlaybookStep[] };
+  section: {
+    id: string;
+    title: string;
+    body: string;
+    steps: LoadedPlaybookStep[];
+  };
   inputs: Array<{ key: string; required: boolean; source: 'user' | 'lookup' }>;
   mode: 'executable' | 'preparation_only';
   gaps: string[];
@@ -427,7 +435,12 @@ export class PlaybookService {
       (line) =>
         !forbiddenReferences.some((reference) => line.includes(reference)),
     );
-    const steps = pruning.steps.filter((step) => step.section === section.id);
+    const steps = pruning.steps
+      .filter((step) => step.section === section.id)
+      .map(({ section: _section, depends_on, ...step }): LoadedPlaybookStep => ({
+        ...step,
+        ...(depends_on.length ? { depends_on } : {}),
+      }));
     const result: LoadedPlaybook = {
       id: document.id,
       version: document.metadata.version,

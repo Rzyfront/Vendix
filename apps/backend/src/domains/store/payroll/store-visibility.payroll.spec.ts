@@ -31,7 +31,7 @@ describe('Nómina y retenciones de tienda por tienda (F1 T1.3)', () => {
 
   describe('PayrollRunsService', () => {
     it('ORGANIZATION: lista y estadísticas solo de la tienda', async () => {
-      const prisma: any = { payroll_runs: model(), employees: model() };
+      const prisma: any = { payroll_runs: model(), employees: model(), withoutScope: () => prisma };
       const service = new PayrollRunsService(prisma, scope('ORGANIZATION'));
       await run(() => service.findAll({} as any));
       expect(prisma.payroll_runs.findMany.mock.calls[0][0].where).toEqual({ store_id: 70 });

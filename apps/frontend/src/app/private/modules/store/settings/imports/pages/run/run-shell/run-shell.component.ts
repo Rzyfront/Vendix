@@ -24,6 +24,7 @@ import { ToastService } from '../../../../../../../../shared/components/toast/to
 import type { ImportRunView } from '../../../../../../../../shared/constants/imports-contract';
 import { ImportConfirmModalComponent } from '../../../components/import-confirm-modal/import-confirm-modal.component';
 import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
+import { ImportVexBannerComponent } from '../../../components/import-vex-banner/import-vex-banner.component';
 import { ImportVexComponent, type ImportVexPose } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_COMMON_COPY, IMPORT_FAILURE_COPY } from '../../../constants/copy/common';
 import { IMPORTS_HISTORY_ROUTE } from '../../../constants/import-return';
@@ -35,6 +36,7 @@ import {
   isForeignImport,
 } from '../../../state/import-run-screen';
 import { NewImportComponent } from '../../new-import/new-import.component';
+import { ImportPeriodsProgressComponent } from '../../new-import/periods-progress.component';
 import { AnalyzeStepComponent } from '../analyze/analyze-step.component';
 import { ApplyStepComponent } from '../apply/apply-step.component';
 import { ReviewStepComponent } from '../review/review-step.component';
@@ -69,7 +71,9 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
     IconComponent,
     ImportConfirmModalComponent,
     ImportOriginalFileComponent,
+    ImportVexBannerComponent,
     ImportVexComponent,
+    ImportPeriodsProgressComponent,
     NewImportComponent,
     AnalyzeStepComponent,
     ReviewStepComponent,
@@ -93,29 +97,44 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
       }
       @case ('not_found') {
         <h1 tabindex="-1" class="sr-only">{{ copy.notFoundTitle }}</h1>
-        <app-empty-state
-          icon="alert-circle"
-          [title]="copy.notFoundTitle"
-          [actionButtonText]="copy.notFoundAction"
-          actionButtonIcon="history"
-          (actionClick)="goToHistory()"
-        />
+        <div class="closure mx-auto max-w-2xl rounded-2xl border border-border bg-surface pt-6">
+          <app-import-vex pose="sorry" class="flex h-40 justify-center md:h-48" />
+          <app-empty-state
+            icon="alert-circle"
+            [title]="copy.notFoundTitle"
+            [description]="copy.notFoundDescription"
+            [actionButtonText]="copy.notFoundAction"
+            actionButtonIcon="history"
+            (actionClick)="goToHistory()"
+          />
+        </div>
       }
       @case ('error') {
         <h1 tabindex="-1" class="sr-only">{{ copy.networkErrorTitle }}</h1>
-        <app-empty-state
-          mode="error"
-          [title]="copy.networkErrorTitle"
-          [description]="copy.networkErrorDescription"
-          (retry)="reload()"
-        />
+        <div class="closure mx-auto max-w-2xl rounded-2xl border border-border bg-surface pt-6">
+          <app-import-vex pose="sorry" class="flex h-40 justify-center md:h-48" />
+          <app-empty-state
+            mode="error"
+            [title]="copy.networkErrorTitle"
+            [description]="copy.networkErrorDescription"
+            (retry)="reload()"
+          />
+        </div>
       }
       @default {
+        <app-import-vex-banner
+          [from]="query().get('from')"
+          [conversation]="query().get('conversation')"
+          [origin]="view()?.origin ?? null"
+        />
+
         @if (store.connectionLost()) {
           <app-alert-banner tone="token" variant="warning" icon="refresh-cw" class="mb-3">
             {{ copy.connectionLost }}
           </app-alert-banner>
         }
+
+        <app-import-periods-progress class="mb-3 empty:hidden" />
 
         @if (closure(); as end) {
           <h1 tabindex="-1" class="sr-only">{{ end.title }}</h1>
@@ -222,7 +241,7 @@ export class RunShellComponent {
   private readonly publicId = toSignal(this.route.paramMap.pipe(map((params) => params.get('public_id'))), {
     initialValue: this.route.snapshot.paramMap.get('public_id'),
   });
-  private readonly query = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
+  readonly query = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
 
   /** The view of THIS route (a stale one from another import never paints). */
   readonly view = computed<ImportRunView | null>(() => {

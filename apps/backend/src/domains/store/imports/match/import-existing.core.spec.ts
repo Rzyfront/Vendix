@@ -176,6 +176,14 @@ describe('decideHomonyms', () => {
     expect(out.get(9)).toMatchObject({ issue: { message: expect.stringContaining('la fila 5 de «Clientes 1»'), match: { same_file_row: '1:s:5' } } });
   });
 
+  it('across files, the reason names the other file', () => {
+    const first: HomonymRow = { ...maria(5, '300'), sheet: 'Clientes', file: 'sede_norte.xlsx' };
+    const second: HomonymRow = { ...maria(1, '300'), id: 9, row_ref: '2:s1:1', table_id: 2n, sheet: 'Clientes', file: 'sede_sur.xlsx' };
+    const out = decideHomonyms([second, first]);
+    expect([...out.keys()]).toEqual([9]);
+    expect(out.get(9)).toMatchObject({ issue: { message: expect.stringContaining('fila 5 del archivo «sede_norte.xlsx», hoja «Clientes»') } });
+  });
+
   it('only counts previous rows that are created, and a row with its own key is always created', () => {
     const out = decideHomonyms([maria(1, '300'), maria(2, null), maria(3, '301'), maria(4, '301'), maria(5, null, true)]);
     expect([2, 3, 4, 5].map((n) => out.get(n)?.kind)).toEqual(['skip', 'warning', 'skip', undefined]);

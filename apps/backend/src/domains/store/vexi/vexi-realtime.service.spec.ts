@@ -912,6 +912,7 @@ describe('VexiRealtimeService G session authority', () => {
     expect(preview).toHaveBeenCalledTimes(1);
     expect(execute).toHaveBeenCalledWith('change_product', args, {
       proposalOnly: true,
+      invokingAgentKey: 'vexi',
       conversationId: 9,
     });
     expect(result.proposal).toMatchObject({

@@ -7,7 +7,8 @@
  *   above it is joined to the header («Datos del cliente · Nombre»).
  * - Merged cells: inside the data, a range spanning several rows repeats
  *   its value down its first column only (a description merged over B:D
- *   never fills the price column). One-row ranges (titles, section labels, a
+ *   never fills the price column). A count («Cantidad», «Saldo», a total)
+ *   stays in the first row: repeated, it would be added once per row. One-row ranges (titles, section labels, a
  *   header band) and rows above the header are never filled, so a merged
  *   title is never taken for the header.
  * - Several tables in one sheet: after a gap, a new row of labels followed
@@ -36,6 +37,7 @@ import {
   isFooterLine,
   isHeaderBand,
   isTotalLine,
+  wholeTotalRank,
   lineKey,
   newTableStartIndex,
   nonEmptyCount,
@@ -50,6 +52,7 @@ import type {
   NormalizedCell,
   NormalizedColumn,
   NormalizedRow,
+  NormalizedSourceTotals,
   NormalizedRowBatch,
   NormalizedTable,
   TableNormalizerOptions,
@@ -57,13 +60,14 @@ import type {
 import { computeNitDv } from '@common/utils/nit.util';
 import {
   type SeparatorUse,
+  contradictsSeparator,
   decimalReading,
   headerSemantic,
   inferColumnSemantics,
   readsFigure,
   separatorUsesOf,
 } from './semantic-types';
-import { cellText, isCompanyText, isPersonNameText } from './value-parsers';
+import { cellText, isCompanyText, isPersonNameText, parseNumberCell, parseQuantityCell, sheetErrorIn } from './value-parsers';
 
 export const NORMALIZER_DEFAULT_LOCALE = 'es-CO';
 /** Data rows sampled per table to decide the column types. */
@@ -76,6 +80,17 @@ export const NORMALIZER_SAMPLE_ROWS = 200;
 const MAX_BUFFERED_LINES = 1_000;
 /** A one-cell row of a narrower table is data, not a footer. */
 const FOOTER_MIN_COLUMNS = 3;
+/** «Total» rows kept per table: a report has one or two. */
+const MAX_KEPT_TOTALS = 20;
+/** Columns whose total is a figure: a document or a phone never is. */
+const FIGURE_TYPES = new Set<NormalizedColumn['semantic']>(['money', 'number', 'integer', 'quantity']);
+
+/** Titles whose figure is added up: merged over several rows it is of all of them together. */
+const ADDED_UP = /\b(cant(idad(es)?)?|stock|existencias?|inventario|unidades|unds?|uds?|qty|quantity|conteo|saldos?|total(es)?)\b/;
+/** «Costo Und.», «Precio x und», «Valor unidad»: what one costs, and it is of each row whatever else it says. */
+const PER_UNIT = /\b(precios?|costos?|costes?|tarifas?|pvp)\b|\b(valor|vr|vlr)\b.*\b(unds?|uds?|unidad|unitario|unit)\b/;
+/** «Costo total», «Costo del inventario»: of all of them together. */
+const OF_ALL = /\b(total(es)?|inventario|stock|existencias?|saldos?)\b/;
 
 interface Segment {
   table_key: string;
@@ -105,6 +120,10 @@ interface Segment {
    * ends there, records when more rows follow. `null` before a total.
    */
   after_total: SourceLine[] | null;
+  /** Rows that may be the total of the whole table (`source_totals`). */
+  totals: SourceLine[];
+  /** A «Total» had more rows after it: from there on, «Total» is the one of each group. */
+  grouped_totals: boolean;
 }
 
 interface MergeState extends NormalizeMergedRange {
@@ -224,7 +243,40 @@ export class TableNormalizerSession {
       columns: s.columns ? s.columns.map((c) => ({ ...c })) : [],
       rows: [],
       skipped: [...s.skipped].sort((a, b) => a.row_number - b.row_number),
+      ...this.sourceTotals(s),
     }));
+  }
+
+  /**
+   * What the file says the whole table adds up to (S26b). «Gran total» wins
+   * over «Total»; two that say different things are the totals of parts, and
+   * nobody guesses which one is the whole. Once one was of a group, only
+   * «Gran total» is of the table.
+   */
+  private sourceTotals(segment: Segment): Pick<NormalizedTable, 'source_totals'> {
+    const rank = Math.max(0, ...segment.totals.map((line) => wholeTotalRank(line.cells)));
+    const read = segment.totals
+      .filter((line) => wholeTotalRank(line.cells) === rank)
+      .map((line) => ({ row_number: line.row_number, ...this.figuresOf(segment, line) }));
+    const [first] = read;
+    if (segment.grouped_totals && rank < 2) return {};
+    if (!first || Object.keys(first.values).length === 0) return {};
+    return read.every((other) => JSON.stringify(other.values) === JSON.stringify(first.values)) ? { source_totals: first } : {};
+  }
+
+  private figuresOf(segment: Segment, line: SourceLine): Pick<NormalizedSourceTotals, 'values' | 'texts'> {
+    const values: Record<string, string> = {};
+    const texts: Record<string, string> = {};
+    for (const column of segment.columns ?? []) {
+      if (!FIGURE_TYPES.has(column.semantic)) continue;
+      const text = line.cells[column.source_index] ?? '';
+      const typed = line.values?.[column.source_index];
+      const { value, issue } = readCell(text, column, typed, this.today);
+      if (typeof value !== 'number' || !Number.isFinite(value) || issue) continue;
+      values[column.index] = String(value);
+      if (typeof typed !== 'number' && /[.,]/.test(text)) texts[column.index] = `${value < 0 ? '-' : ''}${text.replace(/[^\d.,]/g, '')}`;
+    }
+    return { values, ...(Object.keys(texts).length > 0 ? { texts } : {}) };
   }
 
   // ─── Lines ────────────────────────────────────────────────────────────────
@@ -239,6 +291,12 @@ export class TableNormalizerSession {
     // The text stays as the workbook shows it; the value is the number.
     for (const [column, value] of native) values[column] = value;
     const line: BufferedLine = { row_number: rowNumber, cells, values };
+    // «#N/A» says nothing of its column nor of the kind of row: it only comes back in the row (`emit`).
+    const failed = cells.flatMap((text, i): [number, string][] => (sheetErrorIn(text) === text ? [[i, text]] : []));
+    if (failed.length && failed.length < nonEmptyCount(cells)) {
+      line.errors = new Map(failed);
+      for (const [i] of failed) cells[i] = '';
+    }
     while (
       this.nextMerge < this.merges.length &&
       this.merges[this.nextMerge].first_row <= rowNumber
@@ -250,7 +308,7 @@ export class TableNormalizerSession {
     const fills: MergeFill[] = [];
     for (const merge of this.openMerges) {
       if (merge.first_row === rowNumber) {
-        merge.anchor = cells[merge.first_col] ?? '';
+        merge.anchor = line.errors?.get(merge.first_col) ?? cells[merge.first_col] ?? '';
         merge.anchorValue = values[merge.first_col];
       }
       if (!merge.anchor || merge.first_col >= MAX_MERGE_COLUMNS) continue;
@@ -278,12 +336,22 @@ export class TableNormalizerSession {
     if (!fills.length) return line;
     const cells = [...line.cells];
     const values = [...(line.values ?? [])];
+    const merged: number[] = [];
+    const errors = new Map(line.errors);
     for (const fill of fills) {
+      if (sheetErrorIn(fill.text) === fill.text) {
+        errors.set(fill.column, fill.text);
+        continue;
+      }
+      if (isAddedUp(segment, fill)) {
+        merged.push(fill.column);
+        continue;
+      }
       while (cells.length <= fill.column) cells.push('');
       cells[fill.column] = fill.text;
       values[fill.column] = fill.value;
     }
-    return { row_number: line.row_number, cells, values };
+    return { row_number: line.row_number, cells, values, ...(merged.length ? { merged } : {}), ...(errors.size ? { errors } : {}) };
   }
 
   private acceptLine(line: SourceLine): void {
@@ -382,6 +450,8 @@ export class TableNormalizerSession {
       skipped: [],
       pending_blanks: [],
       after_total: null,
+      totals: [],
+      grouped_totals: false,
     };
   }
 
@@ -526,6 +596,7 @@ export class TableNormalizerSession {
     }
     if (isTotalLine(line.cells)) {
       this.skip(segment, line, 'total');
+      if (wholeTotalRank(line.cells) > 0 && segment.totals.length < MAX_KEPT_TOTALS) segment.totals.push(line);
       segment.after_total ??= [];
       return;
     }
@@ -542,6 +613,9 @@ export class TableNormalizerSession {
       }
       // The table goes on: they were rows of it.
       segment.after_total = null;
+      // So was not of the whole table what that «Total» added up.
+      segment.grouped_totals ||= segment.totals.length > 0;
+      segment.totals = [];
       for (const row of held) this.record(segment, row);
     }
     this.record(segment, line);
@@ -685,9 +759,14 @@ export class TableNormalizerSession {
   /** What a figure after the sample changes in how its column reads the next ones. */
   private rereadDecimals(segment: Segment, column: NormalizedColumn, text: string): void {
     const declared = this.meta.column_semantics?.[column.header_key]?.decimal_separator;
-    if (declared || column.decimal_ambiguous || !readsFigure(text, column)) return;
+    if (column.decimal_ambiguous || !readsFigure(text, column)) return;
     const seen = this.usesOf(segment, column.source_index);
     for (const use of separatorUsesOf(text)) seen.add(use);
+    if (declared && !column.decimal_contradicts) {
+      if (!contradictsSeparator(seen, declared) || (declared === ',' && column.decimal_separator === '.')) return;
+      column.decimal_contradicts = true;
+      delete column.decimal_separator;
+    }
     const reading = decimalReading(seen);
     const three = seen.has('.three') || seen.has(',three');
     // An empty column keeps the text of its cells: no separator would read it.
@@ -730,6 +809,13 @@ export class TableNormalizerSession {
         ),
       ),
     };
+    columns.forEach((c, i) => {
+      if (line.merged?.includes(c.source_index)) row.cells[i].merged = true;
+    });
+    columns.forEach((c, i) => {
+      const error = line.errors?.get(c.source_index);
+      if (error) row.cells[i] = { raw: error, value: null };
+    });
     checkSeparateDv(columns, row.cells);
     const last = this.out[this.out.length - 1];
     if (last && last.table_key === segment.table_key) last.rows.push(row);
@@ -741,6 +827,13 @@ export class TableNormalizerSession {
     this.out = [];
     return batches;
   }
+}
+
+/** A figure under a title that is added up («Precio unitario» or «Peso» are of each row). */
+function isAddedUp(segment: Segment, fill: MergeFill): boolean {
+  const title = headerKey(segment.base_names[fill.column] || segment.names[fill.column] || '');
+  if (PER_UNIT.test(title) && !OF_ALL.test(title)) return false;
+  return ADDED_UP.test(title) && (typeof fill.value === 'number' || parseNumberCell(fill.text) !== null || parseQuantityCell(fill.text) !== null);
 }
 
 const VALUE_CHECKED_TYPES = new Set<NormalizedColumn['semantic']>([

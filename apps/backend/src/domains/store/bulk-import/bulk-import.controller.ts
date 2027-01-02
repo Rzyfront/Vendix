@@ -8,6 +8,7 @@ import {
   Post,
   Req,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ResponseService } from '@common/responses/response.service';
@@ -20,6 +21,8 @@ import {
   BulkDryRunDto,
   BulkMapColumnsDto,
 } from './dto/bulk-import.dto';
+import { AgentImportGuard } from '../imports/vex/agent-import.guard';
+import { AgentImportRowsInterceptor } from '../imports/vex/agent-import-rows.interceptor';
 
 /**
  * Generic bulk-import controller (F1 + F2).
@@ -44,6 +47,7 @@ export class BulkImportController {
     summary: 'Inspeccionar encabezados y proponer mapeo de columnas sin escribir',
   })
   @Post('map-columns')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   async mapColumns(@Body() dto: BulkMapColumnsDto) {
     const result = await this.bulkImportService.mapColumns(dto);
@@ -65,6 +69,7 @@ export class BulkImportController {
     summary: 'Validar carga masiva de productos y variantes sin escribir',
   })
   @Post('products/dry-run')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   @Permissions('store:products:create')
   async dryRunProducts(@Body() dto: BulkDryRunDto) {
@@ -78,6 +83,8 @@ export class BulkImportController {
     summary: 'Aplicar una sesión validada de carga masiva de productos (máx. 500)',
   })
   @Post('products/apply')
+  @AgentImportGuard('rows', { context: 'products' })
+  @UseInterceptors(AgentImportRowsInterceptor)
   @HttpCode(HttpStatus.OK)
   @Permissions('store:products:create')
   async applyProducts(
@@ -99,6 +106,7 @@ export class BulkImportController {
     summary: 'Validar carga masiva de clientes sin escribir',
   })
   @Post('customers/dry-run')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   @Permissions('store:customers:create')
   async dryRunCustomers(@Body() dto: BulkDryRunDto) {
@@ -112,6 +120,8 @@ export class BulkImportController {
     summary: 'Aplicar una sesión validada de carga masiva de clientes (máx. 500)',
   })
   @Post('customers/apply')
+  @AgentImportGuard('rows', { context: 'customers' })
+  @UseInterceptors(AgentImportRowsInterceptor)
   @HttpCode(HttpStatus.OK)
   @Permissions('store:customers:create')
   async applyCustomers(
@@ -133,6 +143,7 @@ export class BulkImportController {
     summary: 'Validar carga masiva de proveedores sin escribir',
   })
   @Post('suppliers/dry-run')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   @Permissions('store:inventory:suppliers:create')
   async dryRunSuppliers(@Body() dto: BulkDryRunDto) {
@@ -146,6 +157,8 @@ export class BulkImportController {
     summary: 'Aplicar una sesión validada de carga masiva de proveedores (máx. 500)',
   })
   @Post('suppliers/apply')
+  @AgentImportGuard('rows', { context: 'suppliers' })
+  @UseInterceptors(AgentImportRowsInterceptor)
   @HttpCode(HttpStatus.OK)
   @Permissions('store:inventory:suppliers:create')
   async applySuppliers(
@@ -167,6 +180,7 @@ export class BulkImportController {
     summary: 'Validar carga masiva de platos, menús y secciones sin escribir',
   })
   @Post('menu-items/dry-run')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   @Permissions('store:menus:update')
   async dryRunMenuItems(@Body() dto: BulkDryRunDto) {
@@ -180,6 +194,8 @@ export class BulkImportController {
     summary: 'Aplicar una sesión validada de carga masiva de platos y secciones (máx. 500)',
   })
   @Post('menu-items/apply')
+  @AgentImportGuard('rows', { context: 'menu_items' })
+  @UseInterceptors(AgentImportRowsInterceptor)
   @HttpCode(HttpStatus.OK)
   @Permissions('store:menus:update')
   async applyMenuItems(
@@ -201,6 +217,7 @@ export class BulkImportController {
     summary: 'Validar carga masiva de recetas e ingredientes sin escribir',
   })
   @Post('recipes/dry-run')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   @Permissions('store:recipes:create')
   async dryRunRecipes(@Body() dto: BulkDryRunDto) {
@@ -214,6 +231,8 @@ export class BulkImportController {
     summary: 'Aplicar una sesión validada de carga masiva de recetas (máx. 500)',
   })
   @Post('recipes/apply')
+  @AgentImportGuard('rows', { context: 'recipes' })
+  @UseInterceptors(AgentImportRowsInterceptor)
   @HttpCode(HttpStatus.OK)
   @Permissions('store:recipes:create')
   async applyRecipes(
@@ -235,6 +254,7 @@ export class BulkImportController {
     summary: 'Validar carga masiva de planes de servicio o estaciones sin escribir',
   })
   @Post('services/dry-run')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   @Permissions('store:products:create')
   async dryRunServices(@Body() dto: BulkDryRunDto) {
@@ -248,6 +268,8 @@ export class BulkImportController {
     summary: 'Aplicar una sesión validada de carga masiva de planes de servicio (máx. 500)',
   })
   @Post('services/apply')
+  @AgentImportGuard('rows', { context: 'services' })
+  @UseInterceptors(AgentImportRowsInterceptor)
   @HttpCode(HttpStatus.OK)
   @Permissions('store:products:create')
   async applyServices(
@@ -267,6 +289,8 @@ export class BulkImportController {
     summary: 'Aplicar una sesión validada de carga masiva de estaciones de servicio (máx. 500)',
   })
   @Post('service-stations/apply')
+  @AgentImportGuard('rows', { context: 'service_stations' })
+  @UseInterceptors(AgentImportRowsInterceptor)
   @HttpCode(HttpStatus.OK)
   @Permissions('store:reservations:update')
   async applyServiceStations(
@@ -288,6 +312,7 @@ export class BulkImportController {
     summary: 'Validar carga masiva de empleados de nómina sin escribir',
   })
   @Post('employees/dry-run')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   @Permissions('store:payroll:employees:bulk:upload')
   async dryRunEmployees(@Body() dto: BulkDryRunDto) {
@@ -301,6 +326,8 @@ export class BulkImportController {
     summary: 'Aplicar una sesión validada de carga masiva de empleados (máx. 500)',
   })
   @Post('employees/apply')
+  @AgentImportGuard('rows', { context: 'employees' })
+  @UseInterceptors(AgentImportRowsInterceptor)
   @HttpCode(HttpStatus.OK)
   @Permissions('store:payroll:employees:bulk:upload')
   async applyEmployees(
@@ -322,6 +349,7 @@ export class BulkImportController {
     summary: 'Validar carga masiva de socios y membresías sin escribir',
   })
   @Post('memberships/dry-run')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   @Permissions('store:memberships:bulk_import')
   async dryRunMemberships(@Body() dto: BulkDryRunDto) {
@@ -335,6 +363,8 @@ export class BulkImportController {
     summary: 'Aplicar una sesión validada de carga masiva de socios (máx. 500)',
   })
   @Post('memberships/apply')
+  @AgentImportGuard('rows', { context: 'memberships' })
+  @UseInterceptors(AgentImportRowsInterceptor)
   @HttpCode(HttpStatus.OK)
   @Permissions('store:memberships:bulk_import')
   async applyMemberships(

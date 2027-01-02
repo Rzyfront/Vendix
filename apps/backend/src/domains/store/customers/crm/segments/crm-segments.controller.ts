@@ -13,6 +13,7 @@ import {
 import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
+import { AgentImportGuard } from '../../../imports/vex/agent-import.guard';
 import { CrmSegmentsService } from './crm-segments.service';
 import { CrmSegmentMembersService } from './crm-segment-members.service';
 import {
@@ -134,6 +135,7 @@ export class CrmSegmentsController {
   }
 
   @Post(':id/members/import')
+  @AgentImportGuard('file', { context: 'crm_segment_members' })
   @Permissions('store:crm_segments:manage')
   async importMembers(
     @Param('id', ParseIntPipe) id: number,

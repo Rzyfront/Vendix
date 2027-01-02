@@ -17,6 +17,8 @@ export type ImportRevertRetry = 'blocked' | 'failed';
 export interface ImportRevertRequest {
   scope: 'all' | 'modules';
   modules?: ImportRevertNode[];
+  /** «Deshacer también» the stock and receivables loaded without entry (D17). */
+  include_soft?: boolean;
   retry?: ImportRevertRetry;
 }
 

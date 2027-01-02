@@ -53,6 +53,11 @@ describe('GET store/imports/:public_id/outcomes', () => {
     expect(outcomes.page).toHaveBeenCalledWith(expect.objectContaining({ public_id: RUN }), { table_id: '7', outcome: 'error', page: 2, limit: 20 });
   });
 
+  it('puede pedir solo las filas guardadas sin su inventario (u5-04)', async () => {
+    expect((await get('?outcome=created&without_stock=true')).status).toBe(200);
+    expect(outcomes.page).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ outcome: 'created', without_stock: 'true' }));
+  });
+
   it('otra persona necesita store:imports:read; sin permiso del importador, 403; otra tienda, 404', async () => {
     who = { ...who, user_id: 200, permissions: ['store:imports:read'] };
     expect((await get()).status).toBe(200);
@@ -66,7 +71,7 @@ describe('GET store/imports/:public_id/outcomes', () => {
   });
 
   it('un resultado o una tabla que no existen, o páginas de más de 200, se rechazan', async () => {
-    for (const query of ['?outcome=perdida', '?table_id=1;drop', '?limit=5000', '?page=0']) expect([query, (await get(query)).status]).toEqual([query, 400]);
+    for (const query of ['?outcome=perdida', '?without_stock=quizas', '?table_id=1;drop', '?limit=5000', '?page=0']) expect([query, (await get(query)).status]).toEqual([query, 400]);
     expect(outcomes.page).not.toHaveBeenCalled();
   });
 });

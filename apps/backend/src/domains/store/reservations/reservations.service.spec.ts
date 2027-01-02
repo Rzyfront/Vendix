@@ -1070,6 +1070,158 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     await expect(ctx.service.create(baseDto)).rejects.toThrow('outbox down');
   });
 
+  /**
+   * u6-11 · Como dueño que llega a Vendix con su agenda, quiero cargar mis citas
+   * futuras sin que ningún cliente reciba un mensaje ese día.
+   */
+  describe('u6-11: citas importadas del sistema anterior', () => {
+    const imported = { source: 'import', notify: false, status: 'confirmed' } as const;
+    const importedDto = { ...baseDto, skip_order_creation: true };
+
+    /** The transaction of the harness, with what the import also reads and writes. */
+    function buildImport({ taken = [] as object[], concurrent = false } = {}) {
+      const ctx = buildServiceForCreate();
+      const logs: any[] = [];
+      const written: any[] = [];
+      const original = ctx.prisma.$transaction.getMockImplementation();
+      ctx.prisma.$transaction.mockImplementation((callback: any) =>
+        original((tx: any) =>
+          callback({
+            ...tx,
+            bookings: {
+              ...tx.bookings,
+              create: jest.fn((args: any) => {
+                written.push(args.data);
+                return tx.bookings.create(args).then((row: any) => Object.assign(row, { status: args.data.status }));
+              }),
+              findMany: jest.fn().mockResolvedValue(taken),
+            },
+            service_providers: { findFirst: jest.fn().mockResolvedValue({ allows_concurrent_services: concurrent }) },
+            booking_reminder_logs: { createMany: jest.fn(async ({ data }: any) => logs.push(...data)) },
+          }),
+        ),
+      );
+      return { ...ctx, logs, written };
+    }
+
+    beforeEach(() => (recordTriggerEvent as jest.Mock).mockClear());
+
+    it('notify: false → cero disparos de Flujos y cero avisos; sin orden y confirmada', async () => {
+      const ctx = buildImport();
+      await ctx.service.create(importedDto, imported);
+      expect(ctx.written).toEqual([expect.objectContaining({ status: 'confirmed', customer_id: 1, order_id: null })]);
+      expect(recordTriggerEvent).not.toHaveBeenCalled();
+      expect(ctx.emits).toEqual([]);
+      expect(ctx.ordersService.create).not.toHaveBeenCalled();
+    });
+
+    it('sin la opción, igual que hoy: pendiente, un disparo, un aviso y ningún recordatorio marcado', async () => {
+      const ctx = buildImport();
+      await ctx.service.create(importedDto);
+      expect(ctx.written[0].status).toBe('pending');
+      expect(ctx.written[0]).not.toHaveProperty('contact_name');
+      expect(recordTriggerEvent).toHaveBeenCalledTimes(1);
+      expect(ctx.emits.map((e: any) => e.name)).toEqual(['booking.created']);
+      expect(ctx.logs).toEqual([]);
+    });
+
+    it('guarda el contacto de una cita sin cliente', async () => {
+      const ctx = buildImport();
+      const contact = { name: 'Ana Ruiz', phone: '3001234567', email: null };
+      await ctx.service.create({ ...importedDto, customer_id: undefined }, { ...imported, contact });
+      expect(ctx.written[0]).toMatchObject({ contact_name: 'Ana Ruiz', contact_phone: '3001234567', contact_email: null });
+    });
+
+    describe('recordatorios que caerían el día de la carga', () => {
+      // 10:00 in Bogotá.
+      beforeEach(() => jest.useFakeTimers({ now: new Date('2099-08-31T15:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout'] }));
+      afterEach(() => jest.useRealTimers());
+
+      it('la cita de mañana no recibe hoy el de 24 horas; el de 1 hora sigue', async () => {
+        const ctx = buildImport();
+        await ctx.service.create({ ...importedDto, date: '2099-09-01', start_time: '18:00', end_time: '19:00' }, imported);
+        const keys = ctx.logs.map((l: any) => l.reminder_key);
+        // The ones of 48 hours and a week were already late: nobody would send them.
+        expect(keys).toEqual(['24h']);
+        expect(ctx.logs[0]).toMatchObject({ booking_id: 999, store_id: 1, channel: 'import' });
+      });
+
+      it('una cita de dentro de un mes conserva todos sus recordatorios', async () => {
+        const ctx = buildImport();
+        await ctx.service.create({ ...importedDto, date: '2099-10-01' }, imported);
+        expect(ctx.logs).toEqual([]);
+      });
+    });
+
+    it('`notify: false` solo calla una importación: cualquier otra reserva avisa como siempre', async () => {
+      const ctx = buildImport();
+      await ctx.service.create(importedDto, { notify: false });
+      expect(recordTriggerEvent).toHaveBeenCalledTimes(1);
+      expect(ctx.emits.map((e: any) => e.name)).toEqual(['booking.created']);
+      expect(ctx.logs).toEqual([]);
+    });
+
+    describe('servicio con estación', () => {
+      function buildStation(charge: () => Promise<void>) {
+        const ctx = buildImport();
+        ctx.products[0].requires_station = true;
+        const service = ctx.service as any;
+        service.allocationCoordinator = { allocateBooking: jest.fn().mockResolvedValue({ id: 1, station_id: 4 }) };
+        service.quoteBookingInTx = jest.fn().mockResolvedValue(null);
+        service.reservationDeposits = { startInTx: jest.fn().mockResolvedValue(null), announceDeposit: jest.fn(), assertChargeMet: jest.fn(charge) };
+        service.transition = jest.fn(async (id: number, status: string) => ({ id, status }));
+        return { ...ctx, service };
+      }
+
+      it('confirmada: nace pendiente, se confirma en su estación y nadie se entera', async () => {
+        const { service, written, emits } = buildStation(async () => undefined);
+        expect(await service.create(importedDto, imported)).toMatchObject({ id: 999, status: 'confirmed' });
+        expect(written[0].status).toBe('pending');
+        expect(service.transition).toHaveBeenCalledWith(999, 'confirmed');
+        expect(emits).toEqual([]);
+        expect(recordTriggerEvent).not.toHaveBeenCalled();
+      });
+
+      it('la estación pide un anticipo: queda pendiente, y la importación la recibe como creada', async () => {
+        const { service, emits } = buildStation(async () => { throw new Error('Falta el anticipo'); });
+        expect(await service.create(importedDto, imported)).toMatchObject({ id: 999, status: 'pending' });
+        expect(service.transition).not.toHaveBeenCalled();
+        expect(emits).toEqual([]);
+      });
+    });
+
+    it('un servicio de reserva libre también respeta la agenda de su profesional', async () => {
+      const taken = [{ date: new Date('2099-09-01T00:00:00.000Z'), end_date: null, start_time: '10:00', end_time: '11:00' }];
+      for (const [concurrent, enters] of [[false, false], [true, true]] as const) {
+        const ctx = buildImport({ taken, concurrent });
+        ctx.products[0].booking_mode = 'free_booking';
+        ctx.prisma.provider_services = { findFirst: jest.fn().mockResolvedValue({ provider: { id: 7, is_active: true } }) };
+        const booking = ctx.service.create({ ...importedDto, provider_id: 7 }, imported);
+        if (enters) await expect(booking).resolves.toBeDefined();
+        else await expect(booking).rejects.toThrow('El horario ya no está disponible');
+      }
+    });
+
+    it('con profesional obligatorio y ninguno libre se rechaza: nunca entra sin responsable', async () => {
+      const ctx = buildImport();
+      ctx.products[0].booking_mode = 'provider_required';
+      ctx.prisma.provider_services = { findMany: jest.fn().mockResolvedValue([{ provider: { id: 7, is_active: true } }]) };
+      ctx.availabilityService.getAvailableProvidersForSlot = jest.fn().mockResolvedValue([]);
+      await expect(ctx.service.create(importedDto, imported)).rejects.toThrow('El horario solicitado no está disponible');
+      expect(ctx.bookings).toHaveLength(0);
+    });
+
+    it('deshacer la importación la cancela sin avisar a nadie', async () => {
+      const ctx = buildImport();
+      const service = ctx.service as any;
+      service.transition = jest.fn().mockResolvedValue({ id: 5, status: 'cancelled' });
+      await service.cancelImported(5);
+      expect(service.transition).toHaveBeenCalledWith(5, 'cancelled');
+      expect(ctx.emits).toEqual([]);
+      expect(recordTriggerEvent).not.toHaveBeenCalled();
+    });
+  });
+
   it('acepta reservar un producto de Venta', async () => {
     const ctx = buildServiceForCreate();
     ctx.products[0].usage_nature = 'sale';
@@ -1477,6 +1629,7 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
               : { provider: { id: 2, is_active: true } },
           ),
       },
+      booking_reminder_logs: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
     const availabilityService: any = {
@@ -1532,6 +1685,23 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
     expect(cash.prisma.orders.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ state: 'processing' }),
     }));
+  });
+
+  it('u6-11: mover una cita, directo o al aprobar la solicitud, le devuelve los recordatorios que la importación calló', async () => {
+    const quiet = { where: { booking_id: 7, store_id: 1, channel: 'import' } };
+    const direct = build();
+    await direct.service.reschedule(7, dto as any);
+    expect(direct.prisma.booking_reminder_logs.deleteMany.mock.calls).toEqual([[quiet]]);
+
+    const asked = build();
+    asked.prisma.booking_reschedule_requests = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 3, booking_id: 7, status: 'pending', requested_date: new Date('2099-11-03T00:00:00Z'), requested_start_time: '09:00', requested_end_time: '09:30',
+      }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    };
+    await asked.service.approveRescheduleRequest(3, { decidedByUserId: 1 });
+    expect(asked.prisma.booking_reminder_logs.deleteMany.mock.calls).toEqual([[quiet]]);
   });
 
   it('keeps the provider when dto has no provider_id', async () => {
@@ -2517,6 +2687,7 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data })),
       },
+      booking_reminder_logs: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
       product_variants: {
         findFirst: jest.fn(({ where }: any) =>
           Promise.resolve(

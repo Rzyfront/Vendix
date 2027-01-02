@@ -1,5 +1,7 @@
+import { Prisma } from '@prisma/client';
 import type { ImportStagingRow } from '../../contracts/imports-contract';
 import { openingHeaderDate, provisionalPrefix } from './opening-balances.import-target';
+import { newlyBrought } from '../import-subledgers-answer';
 import {
   OPENING_BALANCES_IMPORT_FIELDS,
   OPENING_SIDE_ISSUE,
@@ -438,6 +440,7 @@ describe('u3-10 · saldos iniciales, reglas de §6.7', () => {
       expect(c.create).toEqual({ name: 'Diciembre 2026', start_date: '2026-12-01', end_date: '2026-12-31' });
       expect(c.card?.message).toBe('Se creará el periodo Diciembre 2026. Este periodo queda aunque deshagas la importación');
       expect(c.card?.options.map((o) => o.value)).toEqual(['2026-12-31']);
+      expect(c.card?.details).toMatchObject({ new_periods: { '2026-12-31': 'Diciembre 2026' } });
     });
 
     it('sin permiso para crear periodos: dice cuál falta y dónde se crea, y no lo ofrece', () => {
@@ -462,6 +465,10 @@ describe('u3-10 · saldos iniciales, reglas de §6.7', () => {
       expect(suggestedCutoff([], '2027-03-10')).toBe('2027-02-28');
       const c = cut();
       expect([c.date, c.card?.options[0].value]).toEqual(['2026-12-31', '2026-12-31']);
+      // Only the dates whose period does not exist yet (u5-04).
+      const { new_periods } = cut({ chosen: '2027-01-31' }).card!.details as { new_periods: Record<string, string> };
+      expect(new_periods).toMatchObject({ '2026-12-31': 'Diciembre 2026' });
+      expect(new_periods).not.toHaveProperty('2027-01-31');
       expect(cut({ chosen: '2026-10-31' })).toMatchObject({ date: '2026-10-31', create: { name: 'Octubre 2026' } });
     });
 
@@ -472,6 +479,19 @@ describe('u3-10 · saldos iniciales, reglas de §6.7', () => {
       expect(openingHeaderDate({ fields: [{ key: 'corte', value: '30/11/2026' }], assigned: { date: { header_key: 'corte' } } }).assigned).toBe('2026-11-30');
       expect(openingHeaderDate(null)).toEqual({ assigned: null, detected: null });
     });
+  });
+
+  it('u5-57 · un «No» se vuelve a preguntar si aparece otro balance o cambia lo que deja; con los mismos a la vista, no', () => {
+    const D = (n: number) => new Prisma.Decimal(n);
+    const seen = (subject: string | null, live: number | null = null) => ({ stores: [1], subject, left: D(0), live: live === null ? null : D(live) });
+    const brought = (...args: Parameters<typeof newlyBrought>) => newlyBrought(...args)?.toNumber() ?? null;
+    expect(brought(seen('run'), { subject: 'run', left: null })).toBeNull();
+    expect(brought(seen('run'), { subject: 'live:7+run', left: null, live: D(60) })).toBe(60);
+    expect(brought(seen('run'), { subject: 'live:7+run', left: null, live: D(0) })).toBeNull();
+    expect(brought(seen('live:7+run', 60), { subject: 'live:7+run', left: null, live: D(60) })).toBeNull();
+    expect(brought(seen('live:7+run', 60), { subject: 'live:7+run', left: null, live: D(80) })).toBe(80);
+    expect(brought(seen('live:7'), { subject: 'live:8', left: D(100) })).toBe(100);
+    expect(brought(seen('live:7'), { subject: 'live:8', left: D(0) })).toBeNull();
   });
 
   it('número provisional por importación y campos sin claves repetidas', () => {

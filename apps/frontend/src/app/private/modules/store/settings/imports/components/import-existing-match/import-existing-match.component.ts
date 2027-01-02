@@ -8,15 +8,7 @@ import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
 import type { ImportReviewField, ImportReviewRow } from '../../services/review.api';
 import type { ImportFigureText } from '../import-table-editor/table-editor-model';
 import { importChoosable, importRowChoices } from './existing-choice';
-
-/** Page of the record a row matched, by module. */
-const RECORD_ROUTES: Partial<Record<ImportTargetKey, (id: number) => string>> = {
-  products: (id) => `/admin/products/edit/${id}`,
-  customers: (id) => `/admin/customers/${id}`,
-  suppliers: (id) => `/admin/inventory/suppliers/${id}`,
-  // Stock of a product the store already had: the match is that product.
-  inventory_adjustments: (id) => `/admin/products/edit/${id}`,
-};
+import { importMatchLink } from './import-record-link';
 
 /**
  * Why a row counts as repeated (ODD §18.4.1, §14.9): what matched, the record
@@ -43,6 +35,7 @@ const RECORD_ROUTES: Partial<Record<ImportTargetKey, (id: number) => string>> = 
             target="_blank"
             rel="noopener"
             [routerLink]="target.route"
+            [queryParams]="target.query"
             [attr.tabindex]="linkTabindex()"
           >
             {{ target.label }}
@@ -134,9 +127,9 @@ export class ImportExistingMatchComponent {
     const match = this.match();
     const target = this.target();
     const id = match?.existing_id ?? match?.id;
-    const route = target && RECORD_ROUTES[target];
-    if (!this.known() || !route || id === undefined) return null;
-    return { route: route(id), label: match?.label ? this.copy.open(match.label) : this.copy.openRecord };
+    if (!this.known() || !target || id === undefined) return null;
+    const link = importMatchLink(target, id);
+    return link && { ...link, label: match?.label ? this.copy.open(match.label) : this.copy.openRecord };
   });
 
   /** The record it repeats is updated or replaced. */

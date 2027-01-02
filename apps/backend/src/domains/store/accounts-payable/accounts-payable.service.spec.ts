@@ -173,10 +173,124 @@ describe('AccountsPayableService — castigo con el saldo vigente (QUI-1382)', (
     expect(tx.accounts_payable.update.mock.calls[0][0].data.notes).toContain('Nota de ajuste NA1');
   });
 
-  it.each(['paid', 'written_off'])('si entretanto quedó «%s» no la castiga', async (status) => {
+  it('castigar una cancelada da 409 (u3-12)', async () => {
+    const { service, emit } = setup({ balance: 0, status: 'cancelled', notes: null });
+    await expect(service.writeOff(1, 5)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('cuenta cancelada') });
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it.each(['paid', 'written_off', 'cancelled'])('si entretanto quedó «%s» no la castiga', async (status) => {
     const { service, tx, emit } = setup({ balance: 0, status, notes: null });
     await expect(service.writeOff(1, 5)).rejects.toThrow();
     expect(tx.accounts_payable.update).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
+  });
+
+  /** La cuenta de una compra de 1.000.000 con 400.000 ya pagados. */
+  const setupPurchase = (status: string) => {
+    const emit = jest.fn();
+    let saved = status;
+    const steps: string[] = [];
+    const tx = {
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray) => {
+        if (sql.join('?').includes('FROM purchase_orders')) {
+          steps.push('bloquea la compra');
+          return [{ payment_due_date: null }];
+        }
+        steps.push('bloquea la cuenta');
+        return [{ original_amount: 1_000_000, paid_amount: 400_000, balance: 600_000, status: saved, notes: null }];
+      }),
+      accounts_payable: {
+        update: jest.fn(async ({ data }: any) => {
+          saved = data.status;
+          steps.push('castiga');
+          return { id: 1, status: saved };
+        }),
+        aggregate: jest.fn(async () => ({ _sum: { balance: saved === 'written_off' ? 600_000 : null } })),
+      },
+      purchase_order_payments: { aggregate: jest.fn(async () => ({ _sum: { amount: 400_000 } })) },
+      purchase_orders: {
+        findUnique: jest.fn(async () => ({ total_amount: 1_000_000 })),
+        update: jest.fn(async () => {
+          steps.push('recalcula la compra');
+        }),
+      },
+    };
+    const service = new AccountsPayableService(
+      {
+        accounts_payable: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 1, organization_id: 1, store_id: 70, status: 'open', balance: 600_000, notes: null,
+            source_type: 'purchase_order', source_id: 9,
+          }),
+        },
+        $transaction: (run: (client: unknown) => unknown) => run(tx),
+      } as any,
+      { emit } as any,
+    );
+    return { service, tx, emit, steps };
+  };
+
+  it('la de una compra: la castiga y después recalcula la compra, que ya no debe nada', async () => {
+    const { service, tx, emit, steps } = setupPurchase('partial');
+    await expect(service.writeOff(1, 5)).resolves.toMatchObject({ status: 'written_off' });
+    expect(steps).toEqual(['bloquea la compra', 'bloquea la cuenta', 'castiga', 'recalcula la compra']);
+    expect(tx.purchase_orders.update).toHaveBeenCalledWith({ where: { id: 9 }, data: { payment_status: 'paid' } });
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith('ap.written_off', expect.objectContaining({ amount: 600_000 }));
+  });
+
+  it('la de una compra, cancelada: 409, sin recalcular la compra ni avisar a contabilidad (u3-12)', async () => {
+    const { service, tx, emit, steps } = setupPurchase('cancelled');
+    await expect(service.writeOff(1, 5)).rejects.toMatchObject({ status: 409 });
+    expect(steps).toEqual(['bloquea la compra', 'bloquea la cuenta']);
+    expect(tx.accounts_payable.update).not.toHaveBeenCalled();
+    expect(tx.purchase_orders.update).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * u3-12 — una CxP que el Importador deshizo queda «Cancelada»: ni se paga ni se
+ * castiga. Y el documento puede traer su propia fecha.
+ */
+describe('AccountsPayableService — cuentas canceladas y fecha del documento (u3-12)', () => {
+  const cancelled = { id: 1, organization_id: 1, store_id: 70, status: 'cancelled', balance: 0 };
+
+  it('un pago sobre una cancelada se rechaza por su estado, sin abrir transacción ni avisar a contabilidad', async () => {
+    const emit = jest.fn();
+    const $transaction = jest.fn();
+    const service = new AccountsPayableService(
+      { accounts_payable: { findFirst: jest.fn().mockResolvedValue(cancelled) }, $transaction } as any,
+      { emit } as any,
+    );
+    await expect(service.registerPayment(1, { amount: 10 } as any, 5)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('cuenta cancelada'),
+    });
+    expect($transaction).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  const data = { supplier_id: 3, source_type: 'x', original_amount: 100, organization_id: 1, store_id: 70 };
+
+  it('`createFromEvent` sin fecha ni transacción escribe como siempre, con la fecha de hoy', async () => {
+    const create = jest.fn().mockResolvedValue({ id: 1 });
+    await new AccountsPayableService({ accounts_payable: { create } } as any, { emit: jest.fn() } as any).createFromEvent(data);
+    const written = create.mock.calls[0][0].data;
+    expect(Math.abs(written.issue_date.getTime() - Date.now())).toBeLessThan(5_000);
+    expect(written).toMatchObject({ original_amount: 100, balance: 100, paid_amount: 0, status: 'open' });
+  });
+
+  it('con fecha y transacción usa las dos', async () => {
+    const own = jest.fn();
+    const create = jest.fn().mockResolvedValue({ id: 1 });
+    const issue_date = new Date('2026-10-01');
+    await new AccountsPayableService({ accounts_payable: { create: own } } as any, { emit: jest.fn() } as any).createFromEvent(
+      { ...data, issue_date },
+      { accounts_payable: { create } } as any,
+    );
+    expect(own).not.toHaveBeenCalled();
+    expect(create.mock.calls[0][0].data.issue_date).toBe(issue_date);
   });
 });

@@ -39,6 +39,7 @@ import type { ImportTargetHandler } from '../../contracts/import-target-handler.
 import { IMPORT_ANALYZE_AI_QUEUE, IMPORT_ANALYZE_QUEUE, IMPORT_APPLY_QUEUE, type ImportRunItem, type ImportTargetKey, type RevertOutcome } from '../../contracts/imports-contract';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { GenericDocumentExtractor, StateImportAiReadPause } from '../../extract/document/generic-document.extractor';
+import { IMPORT_ARCHIVE_EXPORT_QUEUE } from '../../archive/import-archive-export.service';
 import { ImportsModule } from '../../imports.module';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ImportRunLifecycleService } from '../../staging/import-run-lifecycle.service';
@@ -136,7 +137,7 @@ const queue = {
   getJob: async () => null,
 };
 const redis = { eval: async () => 1, zrem: async () => 1, get: async () => null, set: async () => 'OK', del: async () => 1 };
-const QUEUES = [IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE];
+const QUEUES = [IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_ARCHIVE_EXPORT_QUEUE];
 
 @Global()
 @Module({

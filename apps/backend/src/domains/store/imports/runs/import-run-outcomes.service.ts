@@ -6,17 +6,19 @@ import { formatStoreDate, resolveStoreTimezoneOrDefault } from '@common/utils/st
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
 import {
-  importCancelKey,
   type ImportNotificationType,
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
+import { countTaxesNotChanged } from '../outcomes/import-row-outcomes.store';
 import type { ImportOutcomeCounts, ImportRunTally } from '../outcomes/import-row-outcomes.types';
 import {
+  IMPORT_PERIOD_MOVED_EVENT,
   IMPORT_RUN_FINISHED_EVENT,
   parseImportVexRowReservation,
+  type ImportPeriodMovedEvent,
   type ImportRunFinishedEvent,
 } from './import-run-events';
 import {
@@ -25,7 +27,10 @@ import {
   importScopedSql,
   tenantSql,
 } from '../common/import-tenant-sql';
+import { importPeriodsOf } from '../extract/tabular/tabular-limits';
+import { clearImportCancel } from '../common/import-cancel-signal';
 import { renewImportDraftLife } from './import-run-draft-life';
+import { ImportArchiveQueue, importArchiveGuardKey, importArchiveTriesKey } from '../apply/import-archive-job';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
 import {
   IMPORT_RUN_LOAD_END_STATUSES,
@@ -79,10 +84,18 @@ export function importNeedsReviewText(
   };
 }
 
+/** «En 2 filas el impuesto no cambió…»: only its approver may change it. */
+const taxesKeptText = (rows: number, start: 'En' | 'en'): string =>
+  `${start} ${rows === 1 ? '1 fila' : `${rows} filas`} el impuesto no cambió, porque lo aprueba el dueño o el contador.`;
+
 /** A load that wrote nothing because its rows repeat what the store has; `null` when it was not that. */
-function nothingNewText(outcomes: Partial<ImportOutcomeCounts> | null, notSame: boolean): string | null {
+function nothingNewText(outcomes: Partial<ImportOutcomeCounts> | null, notSame: boolean, taxesKept: number): string | null {
   const known = (outcomes?.existing ?? 0) + (outcomes?.unchanged ?? 0);
-  if (known === 0 || outcomes?.error || outcomes?.pending) return null;
+  if (outcomes?.error || outcomes?.pending) return null;
+  if (taxesKept > 0) {
+    return `No se guardó ningún cambio: ${taxesKeptText(taxesKept, 'en')}`;
+  }
+  if (known === 0) return null;
   if (notSame) return 'No se cargó nada: lo que trae el archivo ya existe, está en otra tienda tuya o es un posible repetido.';
   // Rows left out by the person or of a sheet that does not load yet are not in the store.
   return outcomes?.excluded || outcomes?.out_of_scope
@@ -102,33 +115,36 @@ export function importCompletedText(
   outcomes: Partial<ImportOutcomeCounts> | null = null,
   /** Some of the repeated rows are only a possible repeat, or of another store: «todo ya estaba» would not be true. */
   notSame = false,
+  /** Rows whose tax stayed as it was, also when something else was saved. */
+  taxesKept = 0,
 ): { title: string; body: string } {
   const title = `Importación #${number} terminada`;
+  const taxes = taxesKept > 0 ? ` ${taxesKeptText(taxesKept, 'En')}` : '';
   const written = counters.created + counters.updated;
   switch (status) {
     case 'completed':
       if (saveOnly) return { title, body: 'Tu archivo quedó guardado. No había filas para cargar.' };
       if (written === 0 && counters.errors === 0) {
-        const nothingNew = nothingNewText(outcomes, notSame);
+        const nothingNew = nothingNewText(outcomes, notSame, taxesKept);
         if (nothingNew) return { title, body: nothingNew };
       }
       return {
         title,
         body:
-          counters.errors > 0
+          (counters.errors > 0
             ? `Se cargaron ${written} registros; ${counters.errors} filas con error.`
-            : `Se cargaron ${written} registros.`,
+            : `Se cargaron ${written} registros.`) + taxes,
       };
     case 'partial':
       if (!partial.undo) {
         return {
           title,
-          body: `Se cargó una parte. Puedes continuar${partial.until ? ` hasta el ${partial.until}` : ' la carga'}.`,
+          body: `Se cargó una parte. Puedes continuar${partial.until ? ` hasta el ${partial.until}` : ' la carga'}.${taxes}`,
         };
       }
       return {
         title,
-        body: `La carga quedó a medias: se cargaron ${written} registros. Puedes continuar o deshacer lo cargado.`,
+        body: `La carga quedó a medias: se cargaron ${written} registros. Puedes continuar o deshacer lo cargado.${taxes}`,
       };
     case 'cancelled':
       return { title, body: 'Descartaste la carga antes de escribir datos.' };
@@ -153,6 +169,11 @@ interface RunFacts {
   ai_pause_seq?: number | null;
   context: unknown;
   tally: unknown;
+  organization_id: number;
+  /** u6-02: `pending` = its historical archive is due. */
+  archive_status: string | null;
+  split_group_id?: string | null;
+  split_part?: number | null;
 }
 
 const isSaveOnly = (context: unknown): boolean =>
@@ -178,14 +199,18 @@ const counter = (counters: unknown, key: string): number => {
  *   unique, so the call is made once per exit.
  * - The first end of the run (`importRunMoveFinishes`): `import.run.finished`
  *   with the Vex reservation taken and cleared in the same statement.
- * - Leaving the load: the cooperative cancel key `import:cancel:{public_id}`
- *   is deleted, so a later «Continuar» does not stop on a stale request.
+ * - Leaving the load: what was asked in `import:cancel:{public_id}` for this
+ *   launch is deleted. If Redis fails there, a later «Continuar» does not
+ *   stop on it either: it is another launch (u6-02).
  * - A load that ends `cancelled` (nothing was ever applied) loses its
  *   staging at once (§13.3 «borra el staging»), whoever moved it: the
  *   cancel of `queued`/`needs_input(approval)`, the job or the reconciler.
  * - An `ai_quota` pause that ends `cancelled` or `expired` loses its scheduled
  *   resume (§13.3, u4-05). One that cannot be removed reads nothing: its
  *   barrier no longer finds the pause (§8.5.1).
+ *
+ * - A move that leaves `archive_status = 'pending'` (a load or an undo that
+ *   ended, a partial that was closed) queues its historical archive (u6-02).
  *
  * Only the author ever gets the bell: `user_ids = [run.user_id]`, store of
  * the run. Never throws.
@@ -201,6 +226,8 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     /** u4-05: the scheduled resume of an `ai_quota` pause goes with its run. */
     @Optional() private readonly aiLane?: ImportAiLaneDispatcher,
+    /** u6-02: the historical archive starts when its load, or its undo, ends. */
+    @Optional() private readonly archives?: ImportArchiveQueue,
   ) {
     super();
   }
@@ -220,7 +247,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       move.from.status === 'needs_input' && move.from.needs_input_reason === 'approval';
     // Each effect is independent: one that fails (a slow staging delete)
     // never takes away the bell nor `import.run.finished` of the move.
-    if (fromLoad) await this.step(move, 'cancel-key', () => this.clearCancelKey(facts.public_id));
+    if (fromLoad) await this.step(move, 'cancel-key', () => clearImportCancel(this.redis, facts.public_id, move.job_id ?? facts.apply_job_id));
     if ((fromLoad || fromApproval) && move.to.status === 'cancelled') {
       await this.step(move, 'staging', () => this.discardStaging(facts));
     }
@@ -248,14 +275,40 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         (move.to.status === 'ready' || move.to.status === 'needs_input')) ||
       entersAiQuota
     ) {
-      await this.step(move, 'needs-review', () => this.notifyNeedsReview(facts, move));
+      // A part that goes on by itself has nothing to review (u6-12).
+      const periods = importPeriodsOf(facts.context);
+      if (periods?.auto_revision === undefined || periods.auto_revision !== facts.revision || periods.stopped) {
+        await this.step(move, 'needs-review', () => this.notifyNeedsReview(facts, move));
+      }
     }
     if (move.from.status === 'applying' && IMPORT_RUN_LOAD_END_STATUSES.includes(move.to.status)) {
-      await this.step(move, 'completed', () => this.notifyCompleted(facts, move.to.status));
+      // Of a file by periods, one notice when the last part ends, or where it stops.
+      const goesOn = move.to.status === 'completed' && !!importPeriodsOf(facts.context) && (await this.hasNextPart(facts));
+      if (!goesOn) await this.step(move, 'completed', () => this.notifyCompleted(facts, move.to.status));
+    }
+    if (facts.archive_status === 'pending') {
+      // If the queue does not answer, the reconciler asks again.
+      await this.step(move, 'archive', async () => {
+        // Other results, another count: what failed before does not make this one wait.
+        await this.redis.del(importArchiveGuardKey(facts.public_id), importArchiveTriesKey(facts.public_id)).catch(() => 0);
+        await this.archives?.enqueue(facts);
+      });
+    }
+    if (facts.split_group_id && importPeriodsOf(facts.context)) {
+      await this.step(move, 'periods', async () => {
+        this.events.emit(IMPORT_PERIOD_MOVED_EVENT, { store_id: facts.store_id, split_group_id: facts.split_group_id } as ImportPeriodMovedEvent);
+      });
     }
     if (importRunMoveFinishes(move)) {
       await this.step(move, 'finished', () => this.emitFinished(facts, move.to.status));
     }
+  }
+
+  private async hasNextPart(run: RunFacts): Promise<boolean> {
+    const next = await this.prisma.withoutScope().import_runs
+      .count({ where: { store_id: run.store_id, split_group_id: run.split_group_id, split_part: { gt: run.split_part ?? 1 }, status: 'uploaded' } })
+      .catch(() => 0);
+    return next > 0;
   }
 
   private async step(move: ImportRunMove, name: string, fn: () => Promise<unknown>): Promise<void> {
@@ -290,6 +343,10 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         ai_pause_seq: true,
         context: true,
         tally: true,
+        organization_id: true,
+        archive_status: true,
+        split_group_id: true,
+        split_part: true,
       },
     })) as RunFacts | null;
   }
@@ -376,6 +433,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       isSaveOnly(run.context),
       outcomes,
       notSame,
+      await this.taxesKept(run, counters.created + counters.updated),
     );
     const type: ImportNotificationType = 'import_completed';
     await this.dispatcher.notify({
@@ -394,6 +452,17 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         url: importRunDetailUrl(run.public_id),
       },
     });
+  }
+
+  /**
+   * Rows whose tax did not change. The count of the load has them with the
+   * other notices: when nothing was written they can only be taxes (the notice
+   * of a NIT is of a supplier loaded); otherwise the rows say how many are.
+   */
+  private async taxesKept(run: RunFacts, written: number): Promise<number> {
+    const noticed = (run.tally as ImportRunTally | null)?.total?.loaded_with_notice ?? 0;
+    if (noticed === 0 || written === 0) return noticed;
+    return countTaxesNotChanged(this.prisma.withoutScope(), { id: run.id, store_id: run.store_id });
   }
 
   /**
@@ -418,7 +487,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         context: true,
         status: true,
       },
-    })) as (Omit<RunFacts, 'tally'> & { status: ImportRunStatus }) | null;
+    })) as (Omit<RunFacts, 'tally' | 'organization_id' | 'archive_status'> & { status: ImportRunStatus }) | null;
     if (!run) return false;
     return this.emitFinished(run, run.status, { onlyWithReservation: true });
   }
@@ -428,7 +497,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
    * second mover could only find `NULL` (the adjustment happens once).
    */
   private async emitFinished(
-    run: Omit<RunFacts, 'tally'>,
+    run: Omit<RunFacts, 'tally' | 'organization_id' | 'archive_status'>,
     status: ImportRunStatus,
     options: { onlyWithReservation?: boolean } = {},
   ): Promise<boolean> {
@@ -471,9 +540,5 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       );
       if (deleted < IMPORT_STAGING_DELETE_CHUNK) return;
     }
-  }
-
-  private async clearCancelKey(publicId: string): Promise<void> {
-    await this.redis.del(importCancelKey(publicId)).catch(() => 0);
   }
 }

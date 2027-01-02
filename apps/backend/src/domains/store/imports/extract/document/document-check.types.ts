@@ -112,11 +112,13 @@ export interface DocumentCheckTable {
   page: number;
   /** `false`: the table is left out, so its lines are not going to be loaded. */
   included: boolean;
+  /** Copy of another page of the document: neither its lines nor what it prints count again. */
+  copy?: boolean;
   /** One photo cut into strips: a repeated line may be the same one, read twice. */
   photo: boolean;
   /** Written by the person: its lines count, but there is no reading to doubt. */
   manual?: boolean;
-  /** Only some rows of the document («Reintentar errores»): they do not add up to its total. */
+  /** Only some rows of the document («Corregir ahora»): they do not add up to its total. */
   partial?: boolean;
   columns: readonly DocumentCheckColumn[];
   rows: readonly DocumentCheckRow[];

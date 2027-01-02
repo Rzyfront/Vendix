@@ -121,20 +121,25 @@ test('importador-postgres: pruebas del Importador contra la base, sin la regla d
     assert.match(s.listErrors('backend-workflows', [entry], files)[0], /importador-postgres\.txt/, entry);
   }
   assert.deepEqual(s.listErrors('backend-workflows', ['src/i/c.service.spec.ts'], files), []);
-  // El paso «contra Postgres» lee las dos listas, una por una y con la base limpia.
-  const pgStep = s.jobBlocks(ci)['backend-workflows-postgres-partes'];
-  assert.match(pgStep, /specs\.cjs lista backend-workflows-postgres > "\$RUNNER_TEMP\/specs\.txt"/);
-  assert.match(pgStep, /specs\.cjs lista importador-postgres >> "\$RUNNER_TEMP\/specs\.txt"/);
   // Reparto en partes: cada prueba cae en una y solo una, y el trabajo con el
   // nombre que exige la rama solo pasa si pasan todas.
   const jobs = s.jobBlocks(ci);
   for (const [job, summary] of [['backend-workflows-postgres-partes', 'backend-workflows-postgres'], ['frontend-karma', 'frontend']]) {
     const partes = /parte: \[([\d, ]+)\]/.exec(jobs[job])[1].split(',').map(Number);
-    const total = Number(/\(NR - 1\) % (\d+) == p - 1/.exec(jobs[job])[1]);
+    const total = Number(/\(NR - 1\) % (\d+) == p - 1|specs\.cjs partir \$\{\{ matrix\.parte \}\} (\d+)/.exec(jobs[job]).slice(1).find(Boolean));
     assert.deepEqual(partes, Array.from({ length: total }, (_, i) => i + 1), job);
     assert.match(jobs[summary], new RegExp(`needs\\.${job}\\.result`), summary);
   }
   assert.match(jobs.frontend, /needs\.frontend-build\.result/);
+});
+
+test('contra Postgres: las dos listas completas, cada prueba en una sola parte y ninguna parte cargada de más', () => {
+  const entries = s.postgresSpecs();
+  const parts = s.splitByTime(entries, 6);
+  assert.deepEqual(parts.flatMap((p) => p.entries).sort(), [...entries].sort());
+  for (const slow of Object.keys(s.SLOW_POSTGRES)) assert.ok(entries.includes(slow), `ya no está en las listas: ${slow}`);
+  // El trabajo se corta a los 45 min y preparar la base toma unos 5.
+  for (const part of parts) assert.ok(part.seconds < 35 * 60, `${Math.round(part.seconds / 60)} min`);
 });
 
 test('una prueba escrita a mano en ci.yml no pasa', () => {

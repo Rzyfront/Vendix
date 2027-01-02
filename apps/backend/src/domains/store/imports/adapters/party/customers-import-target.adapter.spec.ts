@@ -8,6 +8,7 @@ import {
   type ImportStagingRow,
 } from '../../contracts/imports-contract';
 import { CustomersImportTargetAdapter, withCustomerPerson } from './customers-import-target.adapter';
+import { CustomersExistingWriter } from './customers-existing.writer';
 
 /**
  * T0.4 · f0-08 (odd/tasks/importador-universal.md, S4 · S7 · §4.2, §9.2).
@@ -206,6 +207,20 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     );
   });
 
+  it('una persona con razón social y otro nombre avisa cuál se pierde; una empresa o el mismo nombre no', async () => {
+    const { adapter, users } = setup();
+    users.findMany.mockResolvedValue([]);
+    const rows = [
+      row(1, { full_name: 'C001', legal_name: 'Ana Ruiz', document_type: 'CC', document_number: '52123456' }),
+      row(2, { full_name: 'Ana Ruiz', legal_name: 'ANA RUIZ', document_type: 'CC', document_number: '52123457' }),
+      row(3, { full_name: 'Tienda', legal_name: 'Acme SAS', person_type: 'JURIDICA', document_number: '900123456-8' }),
+    ];
+    const found = await inStore(() => adapter.validateRows(rows, { table_id: '1', movement: 'create' }));
+    const warned = found.map((v) => v.issues.find((i) => i.code === 'legal_name_not_used'));
+    expect(warned[0]).toMatchObject({ severity: 'warning', message: expect.stringContaining('se guardará como «C001» y la razón social «Ana Ruiz» no se guarda') });
+    expect(warned.slice(1)).toEqual([undefined, undefined]);
+  });
+
   it('rejects a new customer whose email belongs to any user of the organization', async () => {
     const { adapter, users } = setup();
     users.findMany.mockImplementation((args: { where: unknown }) =>
@@ -311,6 +326,25 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     });
   });
 
+  it('takes the name of a country, refuses what is not one, and says the contact of a company is not kept', async () => {
+    const { adapter } = setup();
+    const address = { first_name: 'Ana', address_line_1: 'Cra 1 # 2-3', city: 'Cali' };
+    const out = await inStore(() =>
+      adapter.validateRows(
+        [
+          row(1, { ...address, document_number: '52100001', country: 'Colombia' }),
+          row(2, { ...address, document_number: '52100002', country: 'Macondo' }),
+          row(3, { document_type: 'NIT', document_number: '900123456', person_type: 'JURIDICA', legal_name: 'Acme SAS', first_name: 'Rosa', last_name: 'Díaz' }),
+        ],
+        { table_id: '1', movement: 'create' },
+      ),
+    );
+    const issues = (id: number) => out.find((v) => v.row_id === id)?.issues.map((i) => [i.code, i.severity]);
+    expect(issues(1)).toEqual([]);
+    expect(issues(2)).toEqual([['invalid_country', 'error']]);
+    expect(issues(3)).toEqual([['contact_name_dropped', 'warning']]);
+  });
+
   it('takes the single name column of a company as its legal name, in the preview and in the load', async () => {
     const { adapter } = setup();
     const company = { document_type: 'NIT', document_number: '900123456', person_type: 'Persona jurídica' };
@@ -367,5 +401,96 @@ describe('CustomersImportTargetAdapter — before the load', () => {
     const before = await inStore(() => adapter.snapshotBefore([70], ['state', 'phone']));
     expect(before).toEqual({});
     expect(users.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('archivos corrientes de clientes (QUI-1471)', () => {
+  const check = (...data: Record<string, unknown>[]) => inStore(() => setup().adapter.validateRows(data.map((d, i) => row(i + 1, d)), { table_id: '1', movement: 'create' }));
+
+  it.each(['Cédula de ciudadanía', 'C.C.', 'Cédula', 'Pasaporte', 'cc'])('«%s» vale como tipo de documento', async (document_type) => {
+    const [out] = await check({ first_name: 'Ana', last_name: 'Prueba', document_type, document_number: '1090000900' });
+    expect([out.status, out.issues]).toEqual(['valid', []]);
+  });
+
+  it('lo que no es un tipo de documento se sigue diciendo, también sin número', async () => {
+    const out = await check({ first_name: 'Ana', document_type: 'Carné', document_number: '1090000900' }, { first_name: 'Ana', document_type: 'Carné' }, { first_name: 'Ana', document_type: 'C.C.' });
+    expect(out.map((v) => v.issues.map((i) => i.code))).toEqual([['invalid_enum'], ['invalid_enum'], []]);
+  });
+
+  it('el mismo documento, con el tipo escrito de dos formas, está repetido', async () => {
+    const data = { first_name: 'Ana', document_number: '1090000900' };
+    const out = await check({ ...data, document_type: 'C.C.' }, { ...data, document_type: 'CC' });
+    expect(out.every((v) => v.issues.some((i) => i.code === 'duplicate_in_file'))).toBe(true);
+  });
+
+  it('una empresa con tipo «NIT» y una sola columna «Nombre» la toma como razón social', async () => {
+    const data = { first_name: 'Ferretería Andina SAS', document_type: 'NIT', document_number: '900123456-8' };
+    const [out] = await check(data);
+    expect([out.status, out.issues]).toEqual(['valid', []]);
+    expect(withCustomerPerson(row(1, data)).data).toMatchObject({ person_type: 'JURIDICA', legal_name: 'Ferretería Andina SAS' });
+  });
+
+  it('con nombres y apellidos aparte, la razón social se sigue pidiendo', async () => {
+    const [out] = await check({ first_name: 'Ana', last_name: 'Prueba', document_type: 'NIT', document_number: '900123456-8' });
+    expect(out.issues.map((i) => i.code)).toContain('missing_legal_name');
+  });
+
+  it('empresa con razón social y contacto en full_name avisa contact_name_dropped y activa repeatsAcrossFiles', async () => {
+    const { adapter } = setup();
+    expect(adapter.repeatsAcrossFiles).toBe(true);
+    const [out] = await check({
+      document_type: 'NIT',
+      document_number: '900123456-8',
+      legal_name: 'Ferretería Andina SAS',
+      full_name: 'Carlos Gómez',
+    });
+    expect(out.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: 'full_name', code: 'contact_name_dropped', severity: 'warning' }),
+      ]),
+    );
+  });
+
+  it('CustomersExistingWriter emite names_not_used aunque la fila traiga legal_name (M11)', () => {
+    const writer = new CustomersExistingWriter({
+      document: { type: 'document_type', number: 'document_number' },
+      tracked: [],
+      rowDocument: () => ({ type: 'NIT', number: '900123456', dv: '8' }),
+      withPerson: (r) => r,
+      otherStoreCustomer: async () => null,
+    } as never);
+    const record = {
+      id: 12,
+      person_type: 'JURIDICA',
+      first_name: null,
+      last_name: null,
+      legal_name: 'Ferretería Andina SAS',
+      document_type: 'NIT',
+      document_number: '900123456-8',
+      email: null,
+      phone: null,
+      state: 'active',
+      addresses: [],
+      store_users: [],
+    };
+    const patch = (writer as any).patchOf(
+      {
+        id: 1,
+        row_ref: '1:s1:2',
+        row_number: 2,
+        existing_id: 12,
+        existing_choice: 'update',
+        data: { legal_name: 'Ferretería Andina SAS', full_name: 'Carlos Gómez' },
+        raw: {},
+      },
+      record,
+      { mapped: new Set(['legal_name', 'full_name']) },
+      { snapshot: { store_id: 10, organization_id: 1 } },
+    );
+    expect(patch.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: 'full_name', code: 'names_not_used', severity: 'warning' }),
+      ]),
+    );
   });
 });

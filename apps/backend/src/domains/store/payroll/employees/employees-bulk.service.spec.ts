@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 import * as bcrypt from 'bcryptjs';
+import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
+import { EmployeesBulkImportHandler } from '../../bulk-import/handlers/employees-bulk-import.handler';
 import { EmployeesBulkService } from './employees-bulk.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors/vendix-http.exception';
@@ -237,6 +239,8 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
       users: { findFirst: usersFindFirst, create: usersCreate },
       withoutScope: () => ({
         employees: { findFirst: employeesFindFirst },
+        // Nobody has the document written with points.
+        $queryRaw: async () => [],
         user_roles: { findMany: userRolesFindMany },
         $transaction: transaction,
       }),
@@ -332,7 +336,7 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
         row({ document_number: '1001', contract_type: ' Término Fijo ', payment_frequency: 'SEMANAL' }),
         row({ document_number: '1002', contract_type: 'prestacion de servicios', payment_frequency: 'Mensual' }),
         row({ document_number: '1003', contract_type: 'Aprendiz', payment_frequency: 'biweekly' }),
-        row({ document_number: '1004', contract_type: 'obra labor', payment_frequency: 'diario' }),
+        row({ document_number: '1004', contract_type: 'por días', payment_frequency: 'diario' }),
       ]);
       expect(
         createOrAssociate.mock.calls.map(([dto]) => [
@@ -346,6 +350,12 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
         ['1003', 'apprentice', 'biweekly'],
         ['1004', 'indefinite', 'monthly'],
       ]);
+    });
+
+    it('QUI-1471 · «obra o labor» se guarda como obra o labor, nunca como indefinido', async () => {
+      const labels = ['obra_labor', 'Obra o labor', 'obra labor'];
+      await upload(labels.map((contract_type, i) => row({ document_number: `200${i}`, contract_type })));
+      expect(createOrAssociate.mock.calls.map(([dto]) => dto.contract_type)).toEqual(labels.map(() => 'obra_labor'));
     });
 
     it('counts updated and associated actions as successful with their own counters and messages', async () => {
@@ -692,6 +702,57 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
       expect(createOrAssociate).not.toHaveBeenCalled();
       expect(result.results[0]).toMatchObject({ status: 'error', message: 'Correo ya en uso' });
       expect(result).toMatchObject({ failed: 1, users_created: 0 });
+    });
+
+    it('EmployeesBulkImportHandler reconoce VERDADERO/FALSO en is_user (M8) y cédula con puntos contra existentes (m6)', async () => {
+      const mockPrisma = {
+        withoutScope: () => ({
+          employees: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 91, document_type: 'CC', document_number: '1.020.304.050' },
+            ]),
+          },
+        }),
+      };
+      const handler = new EmployeesBulkImportHandler(
+        mockPrisma as never,
+        {} as never,
+        new BulkColumnMapperService(),
+      );
+      const out = await handler.dryRun({
+        organization_id: 1,
+        raw_rows: [
+          {
+            row_number: 2,
+            mapped: {
+              first_name: 'Ana',
+              last_name: 'Ruiz',
+              document_type: 'CC',
+              document_number: '1020304050',
+              base_salary: '2000000',
+              is_user: 'VERDADERO',
+              email: 'ana@empresa.co',
+            },
+          },
+          {
+            row_number: 3,
+            mapped: {
+              first_name: 'Luis',
+              last_name: 'Pérez',
+              document_type: 'CC',
+              document_number: '2030405060',
+              base_salary: '1800000',
+              is_user: 'FALSO',
+            },
+          },
+        ],
+        missing_required: [],
+        input: { mode: 'upsert', uniqueness_rule: 'reject' },
+      } as never);
+      expect(out.rows[0].action).toBe('update');
+      expect(out.rows[0].data.is_user).toBe(true);
+      expect(out.rows[1].action).toBe('create');
+      expect(out.rows[1].data.is_user).toBe(false);
     });
   });
 });

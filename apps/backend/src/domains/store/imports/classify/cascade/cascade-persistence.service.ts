@@ -7,8 +7,10 @@ import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN } from './target-labels';
 import { cascadeTableRef } from './cascade.types';
 import type { CascadeFormatOp, CascadeRunResult, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import type { MovementKind } from '../../contracts/imports-contract';
+import { IMPORT_ARCHIVE_PERMISSIONS_KEY } from '../../archive/import-archive-payroll';
 import { columnsByHeader, movedRef } from '../../staging/staging-layout';
-import { STOCK_HISTORY_KEY } from '../../staging/staging.types';
+import { STAGING_REPLACED_BY_KEY, STOCK_HISTORY_KEY } from '../../staging/staging.types';
+import { RECEIVED_DOCUMENT_KEY } from '../../extract/xml-ubl-derive/received-xml-delivery';
 
 /**
  * Writes the cascade outcome of one analysis (§4.3 «el análisis es
@@ -40,7 +42,7 @@ import { STOCK_HISTORY_KEY } from '../../staging/staging.types';
  *
  * JSON shapes (read by u2-04 / u5-03):
  * - `column_map`: `{ column_index, header, field, confidence, decided_by, split_of? }[]`.
- * - `decided_by`: `{ target, movement, notices, stock_history?, ignored_reason?, cache_hit?, deferred?, classifier_payload_sha256? }`.
+ * - `decided_by`: `{ target, movement, notices, stock_history?, ignored_reason?, cache_hit?, deferred?, classifier_payload_sha256?, received_document? }`.
  * - `row_ledger`: `ImportRowLedger`, row numbers and reasons, never a value.
  * - `import_decisions.suggested`: `{ value, column_index, split_of?, target_key,
  *   confidence, details }` (`value: null` and `suggested_by: null` = «Elige
@@ -104,6 +106,12 @@ const RE_ANALYSABLE_STATUSES = ['pending', 'pending_ai', 'rereading', 'ready', '
  * the same module.
  */
 const CASCADE_KINDS: readonly string[] = ['target', 'movement', 'column', 'column_movement', 'format'];
+/**
+ * What a part of a file shared out by periods takes from the first one: how it
+ * is read. Its dates and figures are already written one way (no `format`),
+ * and what was answered about the books of some months says nothing of others.
+ */
+const PERIOD_CARD_KINDS: readonly string[] = ['target', 'movement', 'column', 'column_movement', 'journal_grouping'];
 /** Kinds whose card is carried over without a column. */
 const TABLE_KINDS = new Set(['target', 'movement']);
 
@@ -183,6 +191,20 @@ function decider(decidedBy: unknown, part: 'target' | 'movement'): { key?: unkno
   return isRecord(value) ? value : {};
 }
 
+/** A corrected file is another XML: what was registered was the one it replaces. */
+function withoutDelivery(decidedBy: unknown): unknown {
+  if (!isRecord(decidedBy)) return decidedBy;
+  const { [RECEIVED_DOCUMENT_KEY]: _delivery, ...rest } = decidedBy;
+  return rest;
+}
+
+/** The first part keeps the table of the whole file as replaced; its slices are not. */
+function withoutReplaced(decidedBy: unknown): unknown {
+  if (!isRecord(decidedBy)) return decidedBy;
+  const { [STAGING_REPLACED_BY_KEY]: _replaced, ...rest } = decidedBy;
+  return rest;
+}
+
 /** The person answered «No importar» for the whole table. */
 function leftOutByPerson(previous: PreviousTable | null): boolean {
   if (previous?.status !== 'skipped') return false;
@@ -201,15 +223,18 @@ export class ImportCascadePersistenceService {
     @Optional() private readonly audit?: AuditService,
   ) {}
 
-  /** Persists every table; returns `table_id` (cascade) → `import_tables.id`. */
-  async persist(run: CascadePersistRun, result: CascadeRunResult): Promise<Map<string, bigint>> {
+  /**
+   * Persists every table; returns `table_id` (cascade) → `import_tables.id`.
+   * `only_these`: the other tables of those sources are not stale.
+   */
+  async persist(run: CascadePersistRun, result: CascadeRunResult, opts: { only_these?: boolean } = {}): Promise<Map<string, bigint>> {
     const ids = new Map<string, bigint>();
     for (const table of result.tables) {
       const id = await this.persistTable(run, table);
       ids.set(table.table_id, id);
       if (table.classifier_payload_sha256) await this.auditPayload(run, id, table);
     }
-    await this.skipStaleTables(run, result, ids);
+    if (!opts.only_these) await this.skipStaleTables(run, result, ids);
     return ids;
   }
 
@@ -255,12 +280,13 @@ export class ImportCascadePersistenceService {
       if (table.corrects === undefined) continue;
       const where = { run_id: run.run_id, store_id: run.store_id };
       const key = { source_id: table.source_id, table_key: table.table_key };
+      const from = table.corrects_period ? { ...where, run_id: table.corrects_period.run_id } : where;
       const mine = (await this.prisma.import_tables.findFirst({
         where: { ...where, ...key },
         select: { id: true, updated_at: true },
       })) as { id: bigint; updated_at: Date } | null;
       const old = (await this.prisma.import_tables.findFirst({
-        where: { ...where, id: table.corrects },
+        where: { ...from, id: table.corrects },
         select: {
           id: true,
           status: true,
@@ -274,7 +300,12 @@ export class ImportCascadePersistenceService {
       })) as (PreviousTable & { updated_at: Date }) | null;
       if (!old || (mine && mine.updated_at >= old.updated_at)) continue;
       const cards = await this.prisma.import_decisions.findMany({
-        where: { ...where, table_id: old.id, status: { not: 'obsolete' } },
+        where: {
+          ...from,
+          table_id: old.id,
+          status: { not: 'obsolete' },
+          ...(table.corrects_period ? { kind: { in: [...PERIOD_CARD_KINDS] } } : {}),
+        },
         select: {
           kind: true,
           impact: true,
@@ -303,12 +334,16 @@ export class ImportCascadePersistenceService {
         return next ? [next] : [];
       });
       await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        // Left out with all of a big file (u6-12), not by itself: the corrected one is decided anew.
+        const { target, ...others } = isRecord(old.decided_by) ? old.decided_by : ({} as Record<string, unknown>);
+        const keptWhole = isRecord(target) && target.kept_whole === true;
+        const decided = keptWhole ? others : old.decided_by;
         const inherited = {
-          status: old.status,
+          status: table.corrects_period || keptWhole ? 'pending' : old.status,
           target_key: old.target_key,
           movement: old.movement,
           column_map: json(columns),
-          decided_by: old.decided_by === null ? Prisma.DbNull : json(old.decided_by),
+          decided_by: decided === null ? Prisma.DbNull : json(withoutDelivery(table.corrects_period ? withoutReplaced(decided) : decided)),
           layout_ops: layout.length ? json(layout) : Prisma.DbNull,
         };
         if (mine) {
@@ -684,7 +719,19 @@ export class ImportCascadePersistenceService {
       ...(table.classifier_payload_sha256
         ? { classifier_payload_sha256: table.classifier_payload_sha256 }
         : {}),
+      // «Registrar en Documentos recibidos» already answered for this XML: reading it again changes nothing.
+      ...(isRecord(previous?.decided_by) && previous!.decided_by[RECEIVED_DOCUMENT_KEY]
+        ? { [RECEIVED_DOCUMENT_KEY]: previous!.decided_by[RECEIVED_DOCUMENT_KEY] }
+        : {}),
+      // A list of employees moved by hand to another module; `is_payroll` alone asks for more.
+      ...(this.keepsPermission(table, previous)
+        ? { [IMPORT_ARCHIVE_PERMISSIONS_KEY]: (previous!.decided_by as Record<string, unknown>)[IMPORT_ARCHIVE_PERMISSIONS_KEY] }
+        : {}),
     };
+  }
+
+  private keepsPermission(table: CascadeTableResult, previous: PreviousTable | null): boolean {
+    return !table.is_payroll && isRecord(previous?.decided_by) && Array.isArray(previous!.decided_by[IMPORT_ARCHIVE_PERMISSIONS_KEY]);
   }
 
   private tableData(table: CascadeTableResult, previous: PreviousTable | null) {
@@ -703,8 +750,11 @@ export class ImportCascadePersistenceService {
       status: TABLE_STATUS[table.status],
       deferred_kind: table.deferred_kind ?? null,
       unsupported_kind: table.unsupported_kind ?? null,
-      is_payroll: table.is_payroll ?? false,
-      ...(table.row_ledger ? { row_ledger: json(table.row_ledger) } : {}),
+      is_payroll: table.is_payroll || this.keepsPermission(table, previous),
+      // Together: a file read again without its total no longer has it.
+      ...(table.row_ledger
+        ? { row_ledger: json(table.row_ledger), source_totals: table.source_totals ? json(table.source_totals) : Prisma.DbNull }
+        : {}),
       layout: 'grid',
       layout_ops: layout.length ? json(layout) : Prisma.DbNull,
       classifier_payload: table.classifier_payload ? json(table.classifier_payload) : Prisma.DbNull,

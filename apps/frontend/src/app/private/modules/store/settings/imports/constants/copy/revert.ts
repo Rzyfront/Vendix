@@ -1,5 +1,6 @@
 import type {
   EffectKind,
+  ImportRevertEntries,
   ImportRevertNode,
   ImportRevertRecords,
   ImportRevertRejection,
@@ -18,10 +19,20 @@ const RECORD_NOUNS: Readonly<Partial<Record<ImportRevertNode, readonly [string, 
   suppliers: ['proveedor', 'proveedores'],
   inventory_adjustments: ['ajuste de inventario', 'ajustes de inventario'],
   org_inventory_adjustments: ['ajuste de inventario', 'ajustes de inventario'],
+  inventory_batches: ['lote', 'lotes'],
   categories: ['categoría', 'categorías'],
   brands: ['marca', 'marcas'],
   membership_plans: ['plan', 'planes'],
   employees: ['empleado', 'empleados'],
+  chart_of_accounts: ['cuenta', 'cuentas'],
+  opening_balances: ['asiento de saldos iniciales', 'asientos de saldos iniciales'],
+  journal_entries: ['asiento', 'asientos'],
+  receivables_opening: ['cuenta por cobrar', 'cuentas por cobrar'],
+  payables_opening: ['cuenta por pagar', 'cuentas por pagar'],
+  wallets_opening: ['saldo a favor', 'saldos a favor'],
+  layaway_opening: ['plan separe', 'planes separe'],
+  purchase_orders: ['orden de compra', 'órdenes de compra'],
+  expenses: ['gasto', 'gastos'],
 };
 
 export function importRevertRecordText({ target, sizes }: Pick<ImportRevertRecords, 'target' | 'sizes'>, n: number): string {
@@ -49,6 +60,10 @@ export const IMPORT_REVERT_COPY = {
   includedWith: (parent: string): string => `Se incluye con ${parent}`,
   draggedWith: (n: number, parent: string): string =>
     `${plural(n, 'registro se incluye', 'registros se incluyen')} con ${parent}`,
+  /** What falls with the chart of accounts; `what` = how much, when it is known. */
+  includedByAccounts: (what: string): string =>
+    what ? `${what} · se incluye porque usa esas cuentas` : 'Se incluye porque usa esas cuentas',
+  entries: (n: number): string => plural(n, 'asiento', 'asientos'),
   needsPermission: (module: string): string => `Necesitas permiso para deshacer ${module}`,
   missingPermission: (modules: string): string =>
     `Necesitas permiso para deshacer ${modules}, que se incluye en tu selección`,
@@ -73,12 +88,68 @@ export const IMPORT_REVERT_COPY = {
   startError: 'No pudimos empezar a deshacer; intenta de nuevo',
   retry: 'Reintentar',
 
+  // Accounting (D17, §9.5)
+  /** Undoing only the balance: what it already included stays without entry. */
+  softOpening: (stock: boolean, portfolio: boolean): string => {
+    const many = stock && portfolio;
+    const what = many ? 'El stock y la cartera' : stock ? 'El stock' : 'La cartera';
+    const it = many ? 'los' : stock ? 'lo' : 'la';
+    return `${what} de esta importación se ${many ? 'cargaron' : 'cargó'} sin asiento porque tu balance ya ${it} incluía: si deshaces solo los saldos iniciales, ${many ? 'quedarán' : 'quedará'} sin su contrapartida contable`;
+  },
+  /** Undoing only what the balance included. */
+  softSubledger: (stock: boolean, portfolio: boolean): string => {
+    if (stock && portfolio) {
+      return 'Tus saldos iniciales incluyen este inventario y esta cartera: si los deshaces solos, la contabilidad seguirá mostrándolos';
+    }
+    return stock
+      ? 'Tus saldos iniciales incluyen este inventario: si lo deshaces solo, la contabilidad seguirá mostrándolo'
+      : 'Tus saldos iniciales incluyen esta cartera: si la deshaces sola, la contabilidad seguirá mostrándola';
+  },
+  /** Balances in favour of customers and layaway plans, on their own or with the rest (§18.6.1). */
+  softOpeningAdvances: (balances: number, plans: number, others: boolean): string => {
+    const one = balances + plans === 1 && !others;
+    const names = [
+      ...(balances > 0 ? [balances === 1 ? '1 saldo a favor de un cliente' : `${importThousands(balances)} saldos a favor de clientes`] : []),
+      ...(plans > 0 ? [plural(plans, 'plan separe', 'planes separe')] : []),
+    ].join(' y ');
+    const what = `${others ? 'Lo que se cargó sin asiento, con ' : ''}${names}`;
+    return others
+      ? `${what}, ya estaba en tu balance: si deshaces solo los saldos iniciales, quedará sin su contrapartida contable`
+      : `${what} de esta importación se ${one ? 'cargó' : 'cargaron'} sin asiento porque tu balance ya ${one ? 'lo' : 'los'} incluía: si deshaces solo los saldos iniciales, ${one ? 'quedará' : 'quedarán'} sin su contrapartida contable`;
+  },
+  softSubledgerAdvances: (balances: boolean, plans: boolean, others: boolean): string => {
+    if (others || (balances && plans)) {
+      return 'Tus saldos iniciales incluyen lo que vas a deshacer: si lo deshaces solo, la contabilidad seguirá mostrándolo';
+    }
+    return plans
+      ? 'Tus saldos iniciales incluyen lo que tus clientes ya pagaron de estos planes separe: si los deshaces solos, la contabilidad seguirá mostrándolo'
+      : 'Tus saldos iniciales incluyen estos saldos a favor de clientes: si los deshaces solos, la contabilidad seguirá mostrándolos';
+  },
+  softBalances: (n: number): string => `Saldos a favor (${importThousands(n)})`,
+  softPlans: (n: number): string => `Planes separe (${importThousands(n)})`,
+  softStock: (n: number): string => `Stock inicial (${importThousands(n)})`,
+  softPortfolio: (n: number): string => `Cartera (${importThousands(n)})`,
+  softBalance: (n: number): string => `Saldos iniciales (${plural(n, 'asiento', 'asientos')})`,
+  softAlso: (what: string): string => `Deshacer también ${what}`,
+  /** «Se creará la reversión de AE-2026-000451 con la misma fecha». */
+  reversal: ({ total, first, same_date }: ImportRevertEntries): string => {
+    const more = total - first.length;
+    const names = importRevertList([
+      ...first.map(({ number }) => number),
+      ...(more > 0 ? [`${plural(more, 'asiento', 'asientos')}${first.length > 0 ? ' más' : ''}`] : []),
+    ]);
+    if (total === 1) return `Se creará la reversión de ${names} ${same_date ? 'con la misma fecha' : 'en el mes actual, porque el suyo está cerrado'}`;
+    return `Se creará la reversión de ${names}${same_date ? ' con sus mismas fechas' : '; la de un mes cerrado queda en el mes actual'}`;
+  },
+  accountsHeld: (why: string): string => `Las cuentas no se pueden desactivar: el saldo inicial ${why}`,
+
   // Blocked
   blocked: (n: number): string => plural(n, 'no se puede deshacer', 'no se pueden deshacer'),
   blockedText: (what: string, n: number): string => `${what} no se ${n === 1 ? 'puede' : 'pueden'} deshacer`,
   blockedExtra: (what: string): string => `También se queda lo que usan: ${what}`,
   blockedShow: 'Ver cuáles',
   blockedHide: 'Ocultar',
+  blockedAll: (n: number): string => `Ver los ${importThousands(n)} en un archivo:`,
   blockedMore: (n: number): string => `Ver ${importThousands(n)} más`,
   blockedRest: (n: number): string => `y ${importThousands(n)} más`,
   blockedDownload: 'Descargar bloqueados',
@@ -163,6 +234,7 @@ export const IMPORT_REVERT_COPY = {
 export const IMPORT_REVERT_NODE_LABELS: Readonly<Record<ImportRevertNode, string>> = {
   ...IMPORT_TARGET_LABELS,
   inventory_adjustments: 'Inventario cargado',
+  inventory_batches: 'Lotes cargados',
   categories: 'Categorías',
   brands: 'Marcas',
   membership_plans: 'Planes',
@@ -183,8 +255,17 @@ export const IMPORT_REVERT_REASONS: Readonly<Record<RevertBlockReason, string>> 
   approval_required: 'Necesita aprobación antes de deshacerse',
   window_expired: 'Pasaron los 7 días para deshacer',
   key_taken: 'Su código o documento ya lo tiene otro registro',
+  tax_not_approved: 'Cambia su impuesto: lo deshace el dueño o el contador',
+  location_store_changed: 'Su bodega cambió de tienda mientras se deshacía; intenta de nuevo',
   not_found: 'Ya no existe',
   already_reverted: 'Ya se había deshecho',
+};
+
+/** Why the opening balance stays, inside a sentence. */
+export const IMPORT_REVERT_OPENING_HELD: Readonly<Partial<Record<RevertBlockReason, string>>> = {
+  declaration_presented: 'ya está en una declaración',
+  period_closed: 'es de un periodo cerrado',
+  entry_reconciled: 'ya está conciliado',
 };
 
 export const importRevertReasonText = (reason: RevertBlockReason, effect?: EffectKind): string =>

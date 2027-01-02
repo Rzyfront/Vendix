@@ -64,9 +64,12 @@ export interface S3Simulado {
   cerrar: () => void;
 }
 
+/** Con `B1_S3_DIR`, los archivos quedan en esa carpeta para la corrida siguiente; sin ella, son de esta. */
 export async function levantarS3(): Promise<S3Simulado> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'b1-s3-'));
-  const child: ChildProcess = spawn(process.execPath, [path.join(__dirname, 's3-simulado.mjs'), dir], {
+  const fija = process.env.B1_S3_DIR;
+  if (fija) fs.mkdirSync(fija, { recursive: true });
+  const dir = fija || fs.mkdtempSync(path.join(os.tmpdir(), 'b1-s3-'));
+  const child: ChildProcess = spawn(process.execPath, [path.join(__dirname, 's3-simulado.mjs'), dir, ...(fija ? ['--conservar'] : [])], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const port = await new Promise<number>((resolve, reject) => {
@@ -83,7 +86,7 @@ export async function levantarS3(): Promise<S3Simulado> {
       child.removeAllListeners('exit');
       child.stdin!.end();
       child.kill();
-      fs.rmSync(dir, { recursive: true, force: true });
+      if (!fija) fs.rmSync(dir, { recursive: true, force: true });
     },
   };
 }
@@ -96,7 +99,8 @@ export async function levantarS3(): Promise<S3Simulado> {
 function fijarVariables(s3: S3Simulado): void {
   const fijas: Record<string, string> = {
     NODE_ENV: 'development', // sin Swagger ni AWS Secrets, como el contenedor local
-    VENDIX_PROCESS_ROLE: 'all',
+    // `api`: los workers corren aparte (imports-load-test.ts los pone en un contenedor).
+    VENDIX_PROCESS_ROLE: process.env.B1_ROL ?? 'all',
     PORT: '0',
     DATABASE_URL: process.env.DATABASE_URL!,
     REDIS_HOST: process.env.B1_REDIS_HOST ?? '127.0.0.1',

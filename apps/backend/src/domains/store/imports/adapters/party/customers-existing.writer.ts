@@ -1,9 +1,11 @@
 import { Prisma } from '@prisma/client';
+import { countryCodeOf } from '@common/utils/country-code.util';
+import { splitNamesFirst } from '../../../bulk-import/services/surnames-first';
 import { CONSENT_KINDS, changesFromPermissions, parseConsentCell, recordConsentChanges, type ConsentChanges, type ConsentKind, type ConsentValue } from '../../../customers/consent/customer-consent';
 import type { CustomersService } from '../../../customers/customers.service';
 import { findDianMunicipality } from '../../../invoicing/providers/dian-direct/constants/dian-geography';
 import { changedSincePreview, chosenRowError, writeSavedUnit, type ChosenRowsWriter, type ChosenUnitPlan } from '../../apply/import-chosen-rows';
-import type { ImportApplyRowEffect, ImportApplyRowResult } from '../../apply/import-apply.types';
+import type { ImportApplyRowEffect, ImportApplyRowItem, ImportApplyRowResult } from '../../apply/import-apply.types';
 import type { ApplyCtx, RevertCtx } from '../../contracts/import-target-handler.types';
 import type { ImportRowIssue, ImportRunEffect } from '../../contracts/imports-contract';
 import { chosenValue, type ImportChosenRow, type ImportChosenScope } from '../../match/import-existing-choice';
@@ -12,7 +14,7 @@ import { customerLabel } from '../../match/import-existing.reader';
 import { IMPORT_MATCHED_OTHER_STORE, type ImportExistingChange } from '../../match/import-existing.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { COLLATERAL_EFFECT_KIND, collateralEffect } from '../import-adapter.helpers';
-import { canonicalPartyDocument, isEmptyValue, partyPersonType, type PartyDocumentFields } from './import-party-document';
+import { canonicalPartyDocument, documentTypeCode, isEmptyValue, partyPersonType, type PartyDocumentFields } from './import-party-document';
 import { ADDRESS_TABLE, CUSTOMER_ADDRESS, hasIncompleteAddress, incompleteAddressIssue } from './party-existing-address';
 
 /**
@@ -26,7 +28,7 @@ import { ADDRESS_TABLE, CUSTOMER_ADDRESS, hasIncompleteAddress, incompleteAddres
 
 export type CustomersChoiceService = Pick<CustomersService, 'update' | 'findStoreLinkConflict' | 'announceContactChange'>;
 
-const CONSENT_TABLE = 'crm_consent_events';
+export const CONSENT_TABLE = 'crm_consent_events';
 
 const NEEDS_NIT = {
   code: 'legal_person_needs_nit',
@@ -95,20 +97,15 @@ export interface CustomersExistingDeps {
   /** The row in the words of the writer: `JURIDICA`/`NATURAL`, and the legal name of a file with one name column. */
   withPerson<R extends { data: Record<string, unknown> }>(row: R): R;
   /** Customer of another store of the organization `row` repeats, read now. */
-  otherStoreCustomer(row: ImportChosenRow, ctx: ApplyCtx): Promise<number | null>;
+  otherStoreCustomer(row: ImportChosenRow, ctx: ApplyCtx): Promise<{ id: number; active: boolean } | null>;
 }
 
 const text = (value: unknown): string | null => (isEmptyValue(value) ? null : String(value).trim());
 
-const upper = (value: unknown): string | null =>
-  text(value)?.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') ?? null;
-
 /** «Ana María Ruiz Soto» in one cell, split like the writer of new customers does. */
 function splitName(value: unknown): { first_name: string; last_name: string } {
-  const parts = String(value).trim().split(/\s+/);
-  if (parts.length === 1) return { first_name: parts[0], last_name: '-' };
-  const half = Math.ceil(parts.length / 2);
-  return { first_name: parts.slice(0, half).join(' '), last_name: parts.slice(half).join(' ') };
+  const { first_name, last_name } = splitNamesFirst(value);
+  return { first_name, last_name: last_name ?? '-' };
 }
 
 /** The permissions an undone row changed go back, when nobody changed them again. */
@@ -134,6 +131,14 @@ export async function withdrawConsents(effects: readonly ImportRunEffect[], stor
       note: 'Importación deshecha',
     });
   }
+}
+
+/** Item of a customer the run added to the store; `state`: the one it had, when the run also brought it back. */
+export function linkedCustomerItem(id: number, state: string | null): ImportApplyRowItem {
+  const item = { entity: 'customers', entity_id: id, action: 'linked' as const };
+  if (state === null) return { ...item, before: null, after: null, after_hash: null };
+  const after = { state: 'active' };
+  return { ...item, before: { state }, after, after_hash: computeImportAfterHash(after, ['state']) };
 }
 
 export class CustomersExistingWriter {
@@ -218,7 +223,8 @@ export class CustomersExistingWriter {
 
   /**
    * «Actualizar» over a customer of another store of the organization: it is
-   * added to this one. None of its data is read, shown nor changed.
+   * added to this one. None of its data is read, shown nor changed; one that
+   * is archived comes back with its link, or this store would not see it.
    */
   async link(row: ImportChosenRow, ctx: ApplyCtx): Promise<ImportApplyRowResult> {
     const [result] = await writeSavedUnit([row], ctx, 'customers', async () => [await this.linkRow(row, ctx)]);
@@ -228,19 +234,23 @@ export class CustomersExistingWriter {
   private async linkRow(row: ImportChosenRow, ctx: ApplyCtx): Promise<ImportApplyRowResult> {
     if (!this.customers) throw new Error('customers service missing: chosen rows cannot be written');
     const { store_id } = ctx.snapshot;
-    const id = await this.deps.otherStoreCustomer(row, ctx);
-    if (id === null) return changedSincePreview(row);
+    const found = await this.deps.otherStoreCustomer(row, ctx);
+    if (found === null) return changedSincePreview(row);
+    const { id } = found;
     const conflict = await this.customers.findStoreLinkConflict(id, store_id);
     if (conflict) {
       return chosenRowError(row, 'other_store_conflict', 'No se puede agregar a esta tienda: aquí otro cliente ya tiene ese documento.');
     }
     const { count } = await ctx.tx.store_users.createMany({ data: [{ store_id, user_id: id }], skipDuplicates: true });
     if (count === 0) return changedSincePreview(row);
+    if (!found.active) {
+      await ctx.tx.users.updateMany({ where: { id, organization_id: ctx.snapshot.organization_id, state: 'archived' }, data: { state: 'active' } });
+    }
     return {
       row_id: BigInt(row.id),
       status: 'updated',
       entity_id: id,
-      items: [{ entity: 'customers', entity_id: id, action: 'linked', before: null, after: null, after_hash: null }],
+      items: [linkedCustomerItem(id, found.active ? null : 'archived')],
     };
   }
 
@@ -302,8 +312,20 @@ export class CustomersExistingWriter {
       }
       if (!isEmptyValue(data.last_name)) put(changeOf('last_name', stored, text(data.last_name)), { last_name: text(data.last_name) });
     }
-    if (legal && isEmptyValue(data.legal_name) && !(isEmptyValue(data.first_name) && isEmptyValue(data.last_name))) {
-      issues.push({ field: 'first_name', code: 'names_not_used', message: 'Es una persona jurídica: su nombre es la razón social. Los nombres y apellidos de la fila no se cargan.', severity: 'warning' });
+    const contactParts = [data.first_name, data.last_name].filter((name) => !isEmptyValue(name)).map((name) => String(name).trim()).join(' ');
+    const contactName = contactParts || (!isEmptyValue(data.full_name) ? String(data.full_name).trim() : '');
+    const targetLegalName = !isEmptyValue(data.legal_name) ? String(data.legal_name).trim() : (record.legal_name ?? '');
+    if (
+      legal &&
+      contactName &&
+      (isEmptyValue(data.legal_name) ? contactParts !== '' || nameKey(contactName) !== nameKey(targetLegalName) : nameKey(contactName) !== nameKey(targetLegalName))
+    ) {
+      issues.push({
+        field: contactParts ? (isEmptyValue(data.first_name) ? 'last_name' : 'first_name') : 'full_name',
+        code: 'names_not_used',
+        message: 'Es una persona jurídica: su nombre es la razón social. Los nombres y apellidos de la fila no se cargan.',
+        severity: 'warning',
+      });
     }
     if (legal && becomes) {
       changes.push(...changeOf('first_name', record.first_name, null, 'text', true), ...changeOf('last_name', record.last_name, null, 'text', true));
@@ -344,7 +366,7 @@ export class CustomersExistingWriter {
   ): void {
     const { data } = row;
     const { type, number, dv } = this.deps.document;
-    const written = upper(data[type]);
+    const written = documentTypeCode(data[type]);
     const cell = chosenValue(row, number, scope, { required: legal });
     if (cell === null) {
       const kind = written ?? (chosenValue(row, type, scope) === null ? null : record.document_type);
@@ -477,7 +499,7 @@ export class CustomersExistingWriter {
       address_line2: text(data.address_line_2),
       city,
       state_province: text(data.state),
-      country_code: /^[A-Z]{2,3}$/.test(upper(data.country) ?? '') ? (upper(data.country) as string) : 'CO',
+      country_code: countryCodeOf(text(data.country)) ?? 'CO',
       municipality_code: municipality,
       label: text(data.location_name),
     };

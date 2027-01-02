@@ -1,9 +1,12 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
-import { type Observable, Subscription, firstValueFrom } from 'rxjs';
+import { type Observable, Subscription, firstValueFrom, tap } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import {
+  IMPORT_ARCHIVE_MAX_BYTES,
+  IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES,
+  IMPORT_ENABLED_SCOPE,
   IMPORT_LIMITS,
   IMPORT_SCOPE_REJECTIONS,
   importFormatEnabled,
@@ -13,6 +16,7 @@ import {
 import {
   type ImportAiRange,
   type ImportFormatClass,
+  type ImportLargeMode,
   type ImportProgressEvent,
   type ImportRunView,
   type ImportSourceView,
@@ -25,10 +29,11 @@ import {
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { IMPORT_FILE_ERROR_COPY, IMPORT_UPLOAD_COPY, IMPORT_COMMON_COPY } from '../constants/copy/common';
 import { IMPORT_AI_COPY } from '../constants/copy/analyze';
+import { IMPORT_LARGE_COPY } from '../constants/copy/large-files';
 import { IMPORT_REVIEW_COPY } from '../constants/copy/review';
 import { IMPORTS_BASE_ROUTE, isValidImportReturn } from '../constants/import-return';
 import { AnalyzeApi, type ImportAiAnswerResult, type ImportAiReadAnswer } from '../services/analyze.api';
-import { ImportRunApi, importFileExtension } from '../services/import-run.api';
+import { ImportRunApi, type ImportPagesOfSource, importFileExtension } from '../services/import-run.api';
 import { ImportProgressSse } from '../services/import-progress.sse';
 import { IMPORT_IN_FLIGHT_STATUSES } from './import-run-screen';
 
@@ -45,6 +50,12 @@ export interface ImportLocalFile {
   source_id: number | null;
   /** The file is already in another import this person can open. */
   open_import?: { public_id: string; number: number | null } | null;
+}
+
+/** A table written by hand and the row the person is about to write. */
+export interface ImportManualTable {
+  table_id: string;
+  row_ref: string | null;
 }
 
 /** Query params the importer reads on entry (§14.2, §10.4). */
@@ -83,7 +94,13 @@ const FORMAT_BY_EXTENSION: Readonly<Record<string, ImportFormatClass>> = {
 export const importFormatOf = (name: string): ImportFormatClass | null =>
   FORMAT_BY_EXTENSION[importFileExtension(name)] ?? null;
 
-const maxBytesOf = (format: ImportFormatClass): number => {
+/** With the big migrations on, a table can be far bigger: the server says what can be done with it (u6-12). */
+const LARGE_EXTENSIONS: readonly string[] = ['csv', 'tsv', 'txt', 'xlsx'];
+
+const maxBytesOf = (format: ImportFormatClass, extension: string): number => {
+  if (IMPORT_ENABLED_SCOPE.large_files && LARGE_EXTENSIONS.includes(extension)) {
+    return extension === 'xlsx' ? IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES : IMPORT_ARCHIVE_MAX_BYTES;
+  }
   const table = IMPORT_LIMITS.maxBytesByFormat as Readonly<Record<string, number>>;
   return table[format] ?? IMPORT_LIMITS.maxBytesByFormat.sheet;
 };
@@ -146,6 +163,10 @@ const aiAnswerErrorText = (error: unknown): string => {
 export const importSourceHasNotice = (source: ImportSourceView): boolean =>
   !!source.error || !!source.duplicate_of || !!source.row_limit;
 
+/** Files over one of the row caps; an import already divided in 2 has nothing left to solve (u2-10). */
+export const importRowLimited = (view: Pick<ImportRunView, 'sources' | 'split'> | null): ImportSourceView[] =>
+  !view || view.split ? [] : view.sources.filter((source) => !!source.row_limit);
+
 /** Polling delays while the stream is down or for other readers (backoff, §13.1). */
 export const IMPORT_POLL_MS: readonly number[] = [2_000, 4_000, 8_000, 15_000, 30_000];
 
@@ -173,7 +194,7 @@ export class ImportRunStore {
   private readonly progressSig = signal<ImportProgressEvent | null>(null);
   private readonly connectionLostSig = signal(false);
   private readonly autoStartingSig = signal(false);
-  private readonly busySig = signal<'create' | 'analyze' | 'ai' | 'discard' | 'hint' | null>(null);
+  private readonly busySig = signal<'create' | 'analyze' | 'split' | ImportLargeMode | 'resume' | 'ai' | 'discard' | null>(null);
   private readonly entrySig = signal<{
     context: ImportTargetKey | null;
     movement: MovementKind | null;
@@ -198,6 +219,10 @@ export class ImportRunStore {
   readonly autoStarting = this.autoStartingSig.asReadonly();
   /** «¿Descartar esta importación?», asked from the shell or by whoever leaves it without files. */
   readonly discardOpen = signal(false);
+  /** Written by hand from «Analizando»: «Revisar» opens it to go on writing. */
+  readonly manualTable = signal<ImportManualTable | null>(null);
+  /** Table of «Revisar» the person is in; it outlives the screen while another file is analyzed. */
+  readonly tableOnScreen = signal<string | null>(null);
   /** Valid `return` of this visit (survives the replace to `:public_id`). */
   readonly returnTo = computed(() => this.entrySig().returnTo);
 
@@ -209,9 +234,15 @@ export class ImportRunStore {
   });
 
   readonly uploading = computed(() => this.filesSig().some((file) => file.status === 'uploading'));
-  readonly sourcesWithNotice = computed(() => (this.viewSig()?.sources ?? []).filter(importSourceHasNotice));
+  readonly sourcesWithNotice = computed(() => {
+    const view = this.viewSig();
+    // Already divided: its row cap is no longer something to see.
+    return (view?.sources ?? []).filter((source) =>
+      importSourceHasNotice(view?.split ? { ...source, row_limit: undefined } : source),
+    );
+  });
   /** A source over one of the row caps: the UI never analyzes it (D6). */
-  readonly rowLimitPending = computed(() => (this.viewSig()?.sources ?? []).some((source) => !!source.row_limit));
+  readonly rowLimitPending = computed(() => importRowLimited(this.viewSig()).length > 0);
 
   /** Changes when the import on screen is another one: what was asked before no longer applies. */
   private visit = 0;
@@ -254,8 +285,10 @@ export class ImportRunStore {
 
   /** Back to an empty «Subir» (route `new`). */
   reset(): void {
+    this.tableOnScreen.set(null);
     this.visit += 1;
     this.discardOpen.set(false);
+    this.manualTable.set(null);
     this.stopWatching();
     this.uploads.forEach((upload) => upload.unsubscribe());
     this.uploads.clear();
@@ -318,10 +351,11 @@ export class ImportRunStore {
    * first file; when the whole batch is stored and no file brings a notice
    * (`error`, `duplicate_of`, `row_limit`) the analysis starts on its own;
    * the same when they join an import that waits for the person about AI.
+   * `replaces`: the file they correct («Subir versión corregida»).
    */
-  async addFiles(files: readonly File[]): Promise<void> {
+  async addFiles(files: readonly File[], replaces?: number): Promise<void> {
     if (files.length === 0) return;
-    const accepted = this.screenFiles(files);
+    const accepted = this.screenFiles(files, replaces);
     if (accepted.length === 0) return;
     const batchHasReject = accepted.length < files.length;
 
@@ -335,7 +369,7 @@ export class ImportRunStore {
     }
 
     const results = await Promise.all(
-      accepted.map(({ file, entry }) => this.uploadOne(view.public_id, file, entry.id)),
+      accepted.map(({ file, entry }) => this.uploadOne(view.public_id, file, entry.id, replaces)),
     );
     const batchClean = !batchHasReject && results.every(Boolean);
     // A clean batch hides «Analizar N archivos» until it knows whether it starts alone.
@@ -459,6 +493,109 @@ export class ImportRunStore {
     }
   }
 
+  /**
+   * «Dividir en 2 importaciones»: this import keeps part 1 and its analysis
+   * starts at once; the server never divides it twice.
+   */
+  async split(): Promise<boolean> {
+    const view = this.viewSig();
+    if (!view || view.split || this.busySig()) return false;
+    const visit = this.visit;
+    this.busySig.set('split');
+    try {
+      await firstValueFrom(this.api.split(view.public_id));
+      if (visit !== this.visit) return false;
+      this.progressSig.set(null);
+      this.filesSig.set([]);
+      await this.refresh();
+      return true;
+    } catch (error) {
+      if (visit !== this.visit) return false;
+      await this.refresh();
+      const { devMessage } = parseApiError(error);
+      const refused = (error as { status?: number })?.status === 409 && !!devMessage;
+      this.toast.error(refused ? devMessage : IMPORT_REVIEW_COPY.splitError);
+      return false;
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
+  /** «Guardar todo para consulta» or «Cargar los asientos por periodos», for a file over the reading cap (u6-12). */
+  async chooseLarge(mode: ImportLargeMode): Promise<void> {
+    const view = this.viewSig();
+    if (!view || view.split) return;
+    await this.sendLarge(mode, this.api.chooseLarge(view.public_id, mode, view.revision), IMPORT_LARGE_COPY.chooseError);
+  }
+
+  /** «Continuar» with the parts that are left (u6-12). */
+  async resumePeriods(): Promise<void> {
+    const view = this.viewSig();
+    if (!view?.split?.periods) return;
+    const visit = this.visit;
+    let part: { public_id: string; part: number } | undefined;
+    await this.sendLarge('resume', this.api.resumePeriods(view.public_id).pipe(tap((made) => (part = made))), IMPORT_LARGE_COPY.resumeError);
+    // The first part made again is reviewed and confirmed again: it opens there.
+    if (visit === this.visit && part?.part === 1 && part.public_id !== view.public_id) await this.router.navigate([IMPORTS_BASE_ROUTE, part.public_id]);
+  }
+
+  private async sendLarge(busy: ImportLargeMode | 'resume', request: Observable<unknown>, failed: string): Promise<void> {
+    if (this.busySig()) return;
+    const visit = this.visit;
+    this.busySig.set(busy);
+    try {
+      await firstValueFrom(request);
+      if (visit !== this.visit) return;
+      this.progressSig.set(null);
+      this.filesSig.set([]);
+      await this.refresh();
+    } catch (error) {
+      if (visit !== this.visit) return;
+      await this.refresh();
+      const { devMessage } = parseApiError(error);
+      this.toast.error((error as { status?: number })?.status === 409 && devMessage ? devMessage : failed);
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
+  /** «Descartar» another open import that keeps this one from being analyzed. */
+  async discardOther(publicId: string): Promise<boolean> {
+    try {
+      await firstValueFrom(this.api.cancel(publicId));
+      await this.refresh();
+      return true;
+    } catch {
+      this.toast.error(IMPORT_COMMON_COPY.discardError);
+      return false;
+    }
+  }
+
+  /** The whole view as an edit answered it. */
+  adoptView(view: ImportRunView): void {
+    const open = this.viewSig();
+    if (open?.public_id === view.public_id && view.revision >= open.revision) this.setView(view);
+  }
+
+  /**
+   * Corrections of the person that leaving out those pages would take (without
+   * `asked`: that «Seguir sin IA» would). `null` when they could not be known,
+   * and it says so: they are never taken in silence.
+   */
+  async editsLost(asked?: readonly ImportPagesOfSource[]): Promise<number | null> {
+    const id = this.viewSig()?.public_id;
+    if (!id) return null;
+    const visit = this.visit;
+    try {
+      let lost = 0;
+      for (const pages of asked ?? [undefined]) lost += await firstValueFrom(this.api.editsLost(id, pages));
+      return visit === this.visit ? lost : null;
+    } catch {
+      if (visit === this.visit) this.toast.error(IMPORT_REVIEW_COPY.editsLost.error);
+      return null;
+    }
+  }
+
   /** Permission to read with AI: read (all or some pages), later or without AI. `null` when it was not saved. */
   readWithAi(answer: ImportAiReadAnswer): Promise<ImportAiAnswerResult | null> {
     return this.answerAi(
@@ -528,30 +665,18 @@ export class ImportRunStore {
     }
   }
 
-  /** «x» of «Desde: <módulo>»: drops `context` from the URL or `PATCH context_hint: null`. */
+  /** «x» of «Desde: <módulo>»: drops `context` from the URL. Only before the import exists: then the hint is part of it. */
   async removeContextHint(): Promise<void> {
-    const view = this.viewSig();
-    if (!view) {
-      this.entrySig.update((entry) => ({
-        ...entry,
-        context: null,
-        movement: null,
-      }));
-      await this.router.navigate([], {
-        queryParams: { context: null, movement: null },
-        queryParamsHandling: 'merge',
-        replaceUrl: true,
-      });
-      return;
-    }
-    this.busySig.set('hint');
-    try {
-      this.setView(await firstValueFrom(this.api.patch(view.public_id, { context_hint: null })));
-    } catch {
-      this.toast.error(IMPORT_UPLOAD_COPY.hintError);
-    } finally {
-      this.busySig.set(null);
-    }
+    this.entrySig.update((entry) => ({
+      ...entry,
+      context: null,
+      movement: null,
+    }));
+    await this.router.navigate([], {
+      queryParams: { context: null, movement: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 
   /** `new?context=…&return=…` again («Subir de nuevo»). */
@@ -588,15 +713,18 @@ export class ImportRunStore {
   }
 
   /** Local checks before uploading: format, size and counts (§12.1). */
-  private screenFiles(files: readonly File[]): { file: File; entry: ImportLocalFile }[] {
+  private screenFiles(files: readonly File[], replaces?: number): { file: File; entry: ImportLocalFile }[] {
     const accepted: { file: File; entry: ImportLocalFile }[] = [];
-    const view = this.viewSig();
+    // The corrected file takes the place of the one it replaces.
+    const stored = (this.viewSig()?.sources ?? []).filter((source) => source.source_id !== replaces);
     const liveLocal = this.filesSig().filter((file) => file.status === 'uploading');
-    let count = (view?.sources.length ?? 0) + liveLocal.length;
+    let count = stored.length + liveLocal.length;
     let bytes =
-      (view?.sources ?? []).reduce((sum, source) => sum + (source.size ?? 0), 0) +
+      stored.reduce((sum, source) => sum + (source.size ?? 0), 0) +
       liveLocal.reduce((sum, file) => sum + file.size, 0);
     const added: ImportLocalFile[] = [];
+    // One big file goes alone in its import, whatever it weighs.
+    const maxBytesPerRun = IMPORT_ENABLED_SCOPE.large_files ? IMPORT_ARCHIVE_MAX_BYTES : IMPORT_LIMITS.maxBytesPerRun;
 
     for (const file of files) {
       const format = importFormatOf(file.name);
@@ -604,11 +732,11 @@ export class ImportRunStore {
       let error: string | null = null;
       if (!format || !importFormatEnabled(extension)) error = importFormatOffMessage(extension);
       else if (file.size === 0) error = IMPORT_FILE_ERROR_COPY.empty;
-      else if (file.size > maxBytesOf(format)) error = IMPORT_FILE_ERROR_COPY.tooBig(megabytes(maxBytesOf(format)));
+      else if (file.size > maxBytesOf(format, extension)) error = IMPORT_FILE_ERROR_COPY.tooBig(megabytes(maxBytesOf(format, extension)));
       else if (count >= IMPORT_LIMITS.maxFilesPerRun)
         error = IMPORT_FILE_ERROR_COPY.tooMany(IMPORT_LIMITS.maxFilesPerRun);
-      else if (bytes + file.size > IMPORT_LIMITS.maxBytesPerRun)
-        error = IMPORT_FILE_ERROR_COPY.runTooBig(megabytes(IMPORT_LIMITS.maxBytesPerRun));
+      else if (bytes + file.size > maxBytesPerRun)
+        error = IMPORT_FILE_ERROR_COPY.runTooBig(megabytes(maxBytesPerRun));
 
       const entry: ImportLocalFile = {
         id: this.nextFileId++,
@@ -666,11 +794,11 @@ export class ImportRunStore {
     }
   }
 
-  private uploadOne(publicId: string, file: File, fileId: number): Promise<boolean> {
+  private uploadOne(publicId: string, file: File, fileId: number, replaces?: number): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       const update = (patch: Partial<ImportLocalFile>): void =>
         this.filesSig.update((list) => list.map((entry) => (entry.id === fileId ? { ...entry, ...patch } : entry)));
-      const subscription = this.api.upload(publicId, file).subscribe({
+      const subscription = this.api.upload(publicId, file, replaces).subscribe({
         next: (progress) => {
           if (progress.kind === 'progress') update({ percent: progress.percent });
           else
@@ -747,6 +875,7 @@ export class ImportRunStore {
     this.viewSig.set({
       ...view,
       counters: event.counters ?? view.counters,
+      ...(event.load_modules ? { load_modules: event.load_modules } : {}),
       eta_range: event.eta_range,
       message_key: event.message_key || view.message_key,
     });

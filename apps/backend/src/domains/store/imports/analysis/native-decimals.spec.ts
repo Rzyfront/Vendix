@@ -1,10 +1,11 @@
 import * as XLSX from 'xlsx';
+import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { TabularChunk } from '../extract/tabular/tabular-extract.types';
 import { XlsxWorkerExtractor } from '../extract/tabular/xlsx.extractor';
 import { collect } from '../extract/tabular/tabular.fixtures-spec';
 import type { NormalizedColumn, NormalizedRow } from '../normalize/normalize.types';
 import { TableNormalizer } from '../normalize/table-normalizer';
-import { compileLayout, fieldReadings, isFileNumber, layoutRow, rowData, writtenTexts } from '../staging/staging-layout';
+import { compileLayout, fieldReadings, isFileNumber, layoutRow, rowData, shownNumberNotices, writtenTexts } from '../staging/staging-layout';
 import { stagedRow } from './staged-cells';
 
 /**
@@ -100,7 +101,7 @@ describe('cifras con decimales de Excel', () => {
       }
     }));
     const texts = (at: number) => late.rows[at].cells.map((c) => c.raw);
-    expect(texts(LATE).slice(5)).toEqual([String(7701234500000 + LATE), '900123456', '110505', '3/4/26', '19%']);
+    expect(texts(LATE).slice(5)).toEqual([String(7701234500000 + LATE), '900123456', '110505', '2026-03-04', '19%']);
     const value = (header: string) => late.rows[LATE].cells[columnOf(late, header).index];
     expect(value('Fecha').value).toBe('2026-03-04');
     for (const header of ['Código de barras', 'NIT', 'Cuenta contable', 'Fecha', 'Descuento %'])
@@ -108,12 +109,43 @@ describe('cifras con decimales de Excel', () => {
     expect(dataOf(late, 10)).toMatchObject({ sku: 'SKU-10', quantity: '11', cost: '1010' });
   });
 
-  it('plata con formato de Excel: la cifra es la que se ve', async () => {
+  it('plata con formato de Excel: la cifra es la guardada', async () => {
     const table = await read(book(rows, (sheet) => {
       for (let r = 2; r <= TOTAL + 1; r++) sheet[`D${r}`].z = '"$"#,##0.00';
     }));
     expect(Number(dataOf(table, 10).cost)).toBe(1010);
-    expect(Number(dataOf(table, LATE).cost)).toBe(1234.57);
+    expect(Number(dataOf(table, LATE).cost)).toBe(1234.567);
+  });
+
+  /** Como dueño, quiero que entre el número que guarda mi Excel y que me avisen si la celda muestra otro. */
+  it.each<[stored: number, format: string, loaded: string, warned: boolean]>([
+    [12.5, '"$"#,##0', '12.5', true],
+    [0.85, '0', '0.85', true],
+    [16806.72, '"$"#,##0', '16806.72', true],
+    [16806.72, '"$"#,##0.00', '16806.72', false],
+    [0.4, '#,##0', '0.4', true],
+    [-5, '0;0', '-5', true],
+    [-5, '#,##0_);(#,##0)', '-5', false],
+    [1500, '"$"#,##0', '1500', false],
+    [0, '_("$"* #,##0_);_("$"* (#,##0);_("$"* "-"_);_(@_)', '0', false],
+  ])('%s con formato «%s» entra como %s (avisa: %s)', async (stored, format, loaded, warned) => {
+    const list = rows.slice(0, 20).map((r) => [...r]);
+    list[3][3] = stored;
+    const table = await read(book(list, (sheet) => (sheet['D5'].z = format)));
+    expect(Number(dataOf(table, 3).cost)).toBe(Number(loaded));
+    const ref = String(columnOf(table, 'Costo').index);
+    const notices = shownNumberNotices(stagedRow(table.rows[3], table.columns), compileLayout([]), [{ ref, field: 'cost', header: 'Costo' }], FIELDS);
+    expect(notices.map((n) => [n.field, n.code, n.severity])).toEqual(warned ? [['cost', 'number_shown_differs', 'warning']] : []);
+  });
+
+  it('un guion escrito en una columna de plata entra como 0 y se avisa', async () => {
+    const list = rows.slice(0, 20).map((r) => [...r]);
+    list[3][3] = '-';
+    const table = await read(book(list));
+    expect(Number(dataOf(table, 3).cost)).toBe(0);
+    const ref = String(columnOf(table, 'Costo').index);
+    const [notice] = shownNumberNotices(stagedRow(table.rows[3], table.columns), compileLayout([]), [{ ref, field: 'cost', header: 'Costo' }], FIELDS);
+    expect(notice).toMatchObject({ severity: 'warning', message: '«Costo» dice «-»: se carga como 0. Si no es cero, corrígelo.' });
   });
 
   it('1500 con formato de miles se ve «1,500» y queda guardado como número, también junto a «7,5» escrito', async () => {
@@ -160,5 +192,39 @@ describe('cifras con decimales de Excel', () => {
     expect(columnOf(table, 'Costo').decimal_ambiguous).toBeUndefined();
     expect(Number(dataOf(table, LATE, '.').quantity)).toBe(12.375);
     expect(Number(dataOf(table, LATE, ',').quantity)).toBe(12375);
+  });
+});
+
+describe('cifras que cambian según el título o la celda (QUI-1471)', () => {
+  const weight = (header: string, text: string) => rowData({ '0': text }, [{ ref: '0', field: 'weight', header }], FIELDS).weight;
+
+  it.each([
+    ['Peso (g)', '1500', 1.5],
+    ['Peso en gramos', '1.500', 1.5],
+    ['Peso (g)', '500 g', 0.5],
+    ['Peso (lb)', '2,5', 1.133981],
+    ['Peso (kg)', '1500', 1500],
+    ['Peso', '2,5', 2.5],
+  ])('«%s» con %s son %s kg', (header, text, kilos) => expect(parseMoneyCell(weight(header, text))).toBe(kilos));
+
+  it('un peso con una unidad distinta a la del título queda como está, para que la fila lo diga', () => {
+    expect(weight('Peso (g)', '2 lb')).toBe('2 lb');
+  });
+
+  const COUNT = [{ ref: '0', field: 'quantity', header: 'Cantidad' }];
+  const notices = (raw: object, movement?: string) => shownNumberNotices({ cells: [''], ...raw }, compileLayout([]), COUNT, FIELDS, movement).map((n) => n.message);
+
+  it('un guion es 0 al crear; en un conteo o al actualizar precios se pide la cifra', () => {
+    expect(rowData({ '0': '-' }, COUNT, FIELDS, {}, 'initial_stock').quantity).toBe('0');
+    expect(rowData({ '0': '-' }, COUNT, FIELDS, {}, 'stock_count').quantity).toBe('-');
+    expect(rowData({ '0': '-' }, [{ ref: '0', field: 'cost' }], FIELDS, {}, 'price_update').cost).toBe('-');
+    expect(notices({ cells: ['-'] }, 'initial_stock')[0]).toContain('se carga como 0');
+    expect(notices({ cells: ['-'] }, 'stock_count')[0]).toContain('no sabemos si es cero');
+  });
+
+  it('una cantidad en celda combinada se dice en cada fila, hasta que la persona la escribe', () => {
+    expect(notices({ cells: ['10'], merged: ['0'] })[0]).toContain('«10» se carga solo en esta');
+    expect(notices({ merged: ['0'] })[0]).toContain('quedó en la primera fila');
+    expect(notices({ merged: ['0'], edits: { '0': '4' } })).toEqual([]);
   });
 });

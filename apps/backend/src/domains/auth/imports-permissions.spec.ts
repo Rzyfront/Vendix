@@ -8,6 +8,8 @@ import {
   describeDestructiveE2E,
 } from '../../testing/destructive-e2e.guard';
 import { fakeSeedClient } from '../../testing/fake-seed-client';
+import { redactSensitiveRoute } from '../../common/utils/sensitive-route.util';
+import { ImportArchiveController } from '../store/imports/archive/import-archive.controller';
 import { ImportsController } from '../store/imports/imports.controller';
 import { PermissionsGuard } from './guards/permissions.guard';
 import { PENDING_DECISION } from './permission-role-decisions';
@@ -22,7 +24,10 @@ import { PENDING_DECISION } from './permission-role-decisions';
  * original; el administrador lo descarga pero no lo elimina; solo el dueño lo
  * elimina; el cajero recibe 403.
  *
- * El último bloque corre la migración en Postgres, sobre tablas temporales:
+ * u6-04 suma `archive:export` en su propia migración: dueño y administrador
+ * descargan en Excel las filas del archivo histórico; el gerente y el cajero, no.
+ *
+ * El último bloque corre las migraciones en Postgres, sobre tablas temporales:
  *
  *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_e2e npx jest … <this spec>
  */
@@ -31,12 +36,13 @@ const READ = 'store:imports:read';
 const REVERT = 'store:imports:revert';
 const ARCHIVE_READ = 'store:imports:archive:read';
 const ARCHIVE_DELETE = 'store:imports:archive:delete';
-const ALL = [USE, READ, REVERT, ARCHIVE_READ, ARCHIVE_DELETE];
+const ARCHIVE_EXPORT = 'store:imports:archive:export';
+const ALL = [USE, READ, REVERT, ARCHIVE_READ, ARCHIVE_DELETE, ARCHIVE_EXPORT];
 
 const GRANTS: Record<string, string[]> = {
   super_admin: ALL,
   owner: ALL,
-  admin: [USE, READ, REVERT, ARCHIVE_READ],
+  admin: [USE, READ, REVERT, ARCHIVE_READ, ARCHIVE_EXPORT],
   manager: [USE, READ, REVERT],
 };
 const PAIRS = Object.entries(GRANTS)
@@ -66,7 +72,19 @@ const SQL = readFileSync(
   ),
   'utf8',
 );
-const executable = SQL.replace(/--[^\n]*/g, '');
+/** u6-04: only `archive:export`. */
+const EXPORT_SQL = readFileSync(
+  resolve(
+    __dirname,
+    '../../../prisma/migrations/20270707080300_imports_archive_export_permission/migration.sql',
+  ),
+  'utf8',
+);
+const withoutComments = (sql: string) => sql.replace(/--[^\n]*/g, '');
+const executable = withoutComments(SQL);
+const exportExecutable = withoutComments(EXPORT_SQL);
+const both = `${executable}\n${exportExecutable}`;
+const FIRST_PAIRS = PAIRS.filter((pair) => !pair.endsWith(` ${ARCHIVE_EXPORT}`));
 
 const isImports = (name: string) => name.startsWith('store:imports:');
 
@@ -83,7 +101,7 @@ const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompar
 
 const migrationPermissions = (): PermissionRow[] =>
   [
-    ...executable.matchAll(
+    ...both.matchAll(
       /\('([^']+)', '([^']+)',\s*'([^']+)', '([A-Z]+)', '(\w+)', (TRUE|FALSE), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP\)/g,
     ),
   ]
@@ -97,8 +115,8 @@ const migrationPermissions = (): PermissionRow[] =>
     }))
     .sort(byName);
 
-const migrationPairs = () =>
-  [...executable.matchAll(/\('([a-z_]+)', '(store:[^']+)'\)/g)].map((m) => `${m[1]} ${m[2]}`).sort();
+const migrationPairs = (sql = both) =>
+  [...sql.matchAll(/\('([a-z_]+)', '(store:[^']+)'\)/g)].map((m) => `${m[1]} ${m[2]}`).sort();
 
 /** Does the real guard let `permissions` through a handler asking for `required`? */
 function allows(
@@ -145,14 +163,22 @@ function access(permissions: PermissionRow[]) {
     }),
     download: allows([ARCHIVE_READ], permissions, { method: 'GET', path: original }),
     remove: allows([ARCHIVE_DELETE], permissions, { method: 'DELETE', path: original }),
+    consult: allows(required(ImportArchiveController.prototype.entries), permissions, {
+      method: 'POST',
+      path: '/api/store/imports/archive/:archive_id/entries',
+    }),
+    export: allows(required(ImportArchiveController.prototype.export), permissions, {
+      method: 'POST',
+      path: '/api/store/imports/archive/:archive_id/export',
+    }),
   };
 }
 
 const EXPECTED_ACCESS = {
-  owner: { create: true, view: true, download: true, remove: true },
-  admin: { create: true, view: true, download: true, remove: false },
-  manager: { create: true, view: true, download: false, remove: false },
-  cashier: { create: false, view: false, download: false, remove: false },
+  owner: { create: true, view: true, download: true, remove: true, consult: true, export: true },
+  admin: { create: true, view: true, download: true, remove: false, consult: true, export: true },
+  manager: { create: true, view: true, download: false, remove: false, consult: false, export: false },
+  cashier: { create: false, view: false, download: false, remove: false, consult: false, export: false },
 };
 
 describe('u6-00b · permisos del importador: seed, migración y decisiones', () => {
@@ -166,7 +192,7 @@ describe('u6-00b · permisos del importador: seed, migración y decisiones', () 
   });
   afterAll(() => logSpy.mockRestore());
 
-  it('la migración crea las mismas filas de permissions que el seed', () => {
+  it('las migraciones crean las mismas filas de permissions que el seed', () => {
     const seeded = fake.permissions
       .filter((p) => isImports(p.name))
       .map(({ name, description, path, method, status, is_system_permission }) => ({
@@ -192,7 +218,7 @@ describe('u6-00b · permisos del importador: seed, migración y decisiones', () 
     }
   });
 
-  it('la migración y el seed dan los mismos pares (rol, permiso)', () => {
+  it('las migraciones y el seed dan los mismos pares (rol, permiso)', () => {
     const seeded = fake.roles
       .flatMap((r) =>
         fake
@@ -203,7 +229,8 @@ describe('u6-00b · permisos del importador: seed, migración y decisiones', () 
       .sort();
     expect(seeded).toEqual(PAIRS);
     expect(migrationPairs()).toEqual(PAIRS);
-    expect(PAIRS).toHaveLength(17);
+    expect(PAIRS).toHaveLength(20);
+    expect(migrationPairs(executable)).toEqual(FIRST_PAIRS);
   });
 
   it('los roles que crea en una base sin seed son idénticos a los del seed', () => {
@@ -227,7 +254,42 @@ describe('u6-00b · permisos del importador: seed, migración y decisiones', () 
     expect(executable).not.toMatch(/\b(DELETE FROM|UPDATE|TRUNCATE|DROP|ALTER|CASCADE)\b/);
   });
 
-  it('cada rol operativo del seed tiene los cinco en PENDING_DECISION', () => {
+  it('a quien no puede consultar el archivo se le niega sin dejar escrito el documento que buscó', () => {
+    const warn = jest.fn();
+    const guard = new PermissionsGuard({ getAllAndOverride: () => [ARCHIVE_READ] } as unknown as Reflector);
+    Object.assign(guard, { logger: { warn } });
+    const request = {
+      method: 'GET',
+      originalUrl: '/api/store/imports/archive/7/entries?limit=5&document=52.123.456',
+      user: { id: 9, roles: [], permissions: [] },
+    };
+    const context = { getHandler: () => undefined, getClass: () => undefined, switchToHttp: () => ({ getRequest: () => request }) };
+    expect(() => guard.canActivate(context as never)).toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('/api/store/imports/archive/7/entries?limit=5&document=[REDACTED]');
+    expect(warn.mock.calls[0][0]).not.toContain('52.123');
+  });
+
+  it('ni el nombre, si alguien lo pone en la dirección, solo o junto al documento (u6-37)', () => {
+    const base = '/api/store/imports/archive/kinds/historical_sales/entries';
+    expect(redactSensitiveRoute(`${base}?name=Laura%20G%C3%B3mez&limit=5`)).toBe(`${base}?name=[REDACTED]&limit=5`);
+    expect(redactSensitiveRoute(`${base}?document=52123456&limit=5&name=Laura`)).toBe(`${base}?document=[REDACTED]&limit=5&name=[REDACTED]`);
+    expect(redactSensitiveRoute('/api/store/products?name=Laura')).toBe('/api/store/products?name=Laura');
+  });
+
+  it('la de archive:export solo inserta su permiso, con lock_timeout y DATA IMPACT', () => {
+    expect(EXPORT_SQL).toMatch(/-- DATA IMPACT:/);
+    expect(exportExecutable).toContain(`SET LOCAL lock_timeout = '5s'`);
+    expect(exportExecutable.match(/INSERT INTO/g)).toHaveLength(2);
+    expect(exportExecutable.match(/r\."organization_id" IS NULL/g)).toHaveLength(1);
+    expect(exportExecutable.match(/ON CONFLICT[^;]*DO NOTHING/g)).toHaveLength(2);
+    expect(exportExecutable).not.toMatch(/\b(DELETE FROM|UPDATE|TRUNCATE|DROP|ALTER|CASCADE)\b/);
+    expect(migrationPairs(exportExecutable)).toEqual(
+      ['admin', 'owner', 'super_admin'].map((role) => `${role} ${ARCHIVE_EXPORT}`),
+    );
+  });
+
+  it('cada rol operativo del seed tiene los seis en PENDING_DECISION', () => {
     const decided = [...Object.keys(GRANTS), 'customer'];
     expect(
       fake.roles
@@ -299,6 +361,7 @@ describeDestructiveE2E('u6-00b · la migración en Postgres', () => {
 
   it('sin seed: dueño, administrador y gerente quedan con su acceso y el cajero con ninguno', async () => {
     await db.query(SQL);
+    await db.query(EXPORT_SQL);
     for (const [role, expected] of Object.entries(EXPECTED_ACCESS)) {
       expect({ role, ...access(await permissionsOf(role)) }).toEqual({ role, ...expected });
     }
@@ -306,9 +369,11 @@ describeDestructiveE2E('u6-00b · la migración en Postgres', () => {
 
   it('correrla dos veces no cambia nada', async () => {
     await db.query(SQL);
+    await db.query(EXPORT_SQL);
     const first = await snapshot();
-    expect(first.permissions).toHaveLength(5);
+    expect(first.permissions).toHaveLength(6);
     await db.query(SQL);
+    await db.query(EXPORT_SQL);
     expect(await snapshot()).toEqual(first);
   });
 
@@ -331,6 +396,7 @@ describeDestructiveE2E('u6-00b · la migración en Postgres', () => {
     );
     const before = await snapshot();
     await db.query(SQL);
+    await db.query(EXPORT_SQL);
     const after = await snapshot();
 
     expect(after.roles).toEqual(before.roles);

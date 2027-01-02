@@ -93,6 +93,15 @@ describe('DispatchNoteWizardService — valor de lo que se despacha (I17)', () =
     });
   });
 
+  it('reiniciar o cambiar de tipo suelta la consulta de marcas: traer la misma importación pide las suyas (u5-26)', () => {
+    for (const leave of ['reset', 'clearSelectedOrder'] as const) {
+      const wizard = newWizard();
+      wizard.importMarksLoading.set('run-1');
+      wizard[leave]();
+      expect(wizard.importMarksLoading()).withContext(leave).toBeNull();
+    }
+  });
+
   it('los productos que no se pesan al vender muestran el mismo IVA de siempre', () => {
     // El desglose difiere un centavo a propósito: aquí no debe usarse.
     const cases: [string, object, number, number][] = [

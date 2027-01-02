@@ -1,3 +1,4 @@
+import { inferDateOrder, parseDateCell } from '../../normalize/value-parsers';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import type { RawTableChunk } from '../../contracts/imports-contract';
 import { ImportParseSemaphore } from './parse-semaphore';
@@ -351,7 +352,8 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
         bytes: buffer,
         heapMb: 16,
         semaphore: new ImportParseSemaphore(1),
-        options: { sheetRows: 60_000, maxRows: 100_000 },
+        // Read whole, as xls and ods are: by parts it needs far less (u5-18).
+        options: { sheetRows: 60_000, maxRows: 100_000, windowBytes: 0 },
       }),
     ).catch((e: unknown) => e);
     expect((error as ImportExtractError).reason).toBe('parse_out_of_memory');
@@ -417,6 +419,19 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
       ['s2', true, 3],
     ]);
     expect(rowsOf(chunks, 's1').at(-1)).toEqual([]);
+  });
+
+  it.each(['xlsx', 'biff8'] as const)('QUI-1471 · an error of the sheet next to other values comes as it says it (%s)', async (bookType) => {
+    const wb = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([['sku', 'costo', 'cantidad'], ['A', 0, 10], ['B', 3000, 0], [0, 0, 0]]);
+    const failed = (v: number, w: string) => ({ t: 'e' as const, v, w });
+    Object.assign(sheet, { B2: failed(42, '#N/A'), C3: failed(7, '#DIV/0!'), A4: failed(42, '#N/A'), B4: failed(42, '#N/A'), C4: failed(42, '#N/A') });
+    XLSX.utils.book_append_sheet(wb, sheet, 'Datos');
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(XLSX.write(wb, { type: 'buffer', bookType }) as Buffer), ctx));
+    expect(rowsOf(chunks).slice(0, 3)).toEqual([['sku', 'costo', 'cantidad'], ['A', '#N/A', '10'], ['B', '3000', '#DIV/0!']]);
+    // A formula dragged past the data is no row.
+    expect(rowsOf(chunks)[3] ?? []).toEqual([]);
+    expect(chunks.at(-1)!.value_rows).toBe(3);
   });
 
   it('a hidden sheet does not count for the row cap, and it can be left out (u6-21a)', async () => {
@@ -609,10 +624,26 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     );
     const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer, `lista.${type}`), ctx));
     expect(rowsOf(chunks).slice(1)).toEqual([
-      ['7701234567890', '12345678901234', '123456789.12', '00042', '0.125', '3/4/26', '7701234567891', '0.3'],
-      ['-770123456789', 'SKU-7.70123E+12', '0.00000012', '00007', '1.250', '12/4/26', '1500', '12.5'],
+      ['7701234567890', '12345678901234', '123456789.12', '00042', '0.125', '2026-03-04', '7701234567891', '0.3'],
+      ['-770123456789', 'SKU-7.70123E+12', '0.00000012', '00007', '1.250', '2026-12-04', '1500', '12.5'],
     ]);
     expect(chunks[0].native_decimals).toEqual([4]);
+  });
+
+  it.each(['xlsx', 'xls'] as const)('QUI-1471 · %s: una fecha real sale año-mes-día aunque otras de su columna sean texto', async (type) => {
+    // 45355 = 4 de marzo de 2024.
+    const buffer = buildXlsx(
+      { Hoja1: [['Fecha de ingreso', 'Con hora', 'Mes'], [45355, 45355.5, 45355], ['25/04/2024', '', ''], ['03/04/2024', '', '']] },
+      type,
+      { formats: { A2: 'm/d/yy', B2: 'dd/mm/yyyy hh:mm', C2: 'mmm-yy' } },
+    );
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer, `empleados.${type}`), ctx));
+    const rows = rowsOf(chunks).slice(1);
+    expect(rows.map((row) => row[0])).toEqual(['2024-03-04', '25/04/2024', '03/04/2024']);
+    expect(rows[0].slice(1)).toEqual(['2024-03-04 12:00', 'Mar-24']);
+    const dates = rows.map((row) => String(row[0]));
+    const { order } = inferDateOrder(dates, 'es-CO');
+    expect(dates.map((date) => parseDateCell(date, order))).toEqual(['2024-03-04', '2024-04-25', '2024-04-03']);
   });
 
   it('says which «d.ddd» figures are numbers of the workbook (u6-24)', async () => {

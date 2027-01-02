@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { user_state_enum } from '@prisma/client';
 import { CustomersBulkService } from '../../customers/customers-bulk.service';
 import { BulkCustomerItemDto } from '../../customers/dto/bulk-customer.dto';
+import { countryCodeOf } from '@common/utils/country-code.util';
 import { validateBulkRow } from '@common/validators/bulk-validation.util';
 import { DOCUMENT_TYPE_CODES } from '@common/constants/document-types';
 import {
@@ -17,6 +18,7 @@ import {
 } from '../bulk-import.types';
 import { failedApplyResults } from '../services/bulk-import-apply-failure';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
+import { ODD_NAME_CODE, oddNameWarning, splitNamesFirst } from '../services/surnames-first';
 
 const VALID_DOC_TYPES = new Set<string>(DOCUMENT_TYPE_CODES);
 
@@ -95,6 +97,8 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
         m['full_name'],
         m['legal_name'],
       );
+      const oddName = oddNameWarning(m);
+      if (oddName) allIssues.push({ row: row.row_number, field: 'full_name', code: ODD_NAME_CODE, severity: 'warning', message: oddName });
       const rawDocType = (m['document_type'] || '').trim().toUpperCase();
       const rawPersonType = (m['person_type'] || '').trim().toUpperCase();
       const personType =
@@ -137,7 +141,7 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
       if (m['municipality_code']) {
         dto.municipality_code = m['municipality_code'].trim();
       }
-      if (m['country']) dto.country = m['country'].trim();
+      if (m['country']) dto.country = countryCodeOf(m['country']) ?? m['country'].trim();
 
       if (dto.document_number) {
         docItems.push({
@@ -368,13 +372,17 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
         lastName: last?.trim() || '-',
       };
     }
-    const source = (full || legal || '').trim();
+    // «Nombre cliente» next to «Apellidos cliente»: the last names come apart.
+    if (full?.trim() && last?.trim()) {
+      const surnames = last.trim();
+      const whole = full.trim();
+      const names = whole.toLowerCase().endsWith(` ${surnames.toLowerCase()}`) ? whole.slice(0, -surnames.length).trim() : whole;
+      return { firstName: names, lastName: surnames };
+    }
+    // A last name alone is the only name the file brings: it is never dropped.
+    const source = (full?.trim() || legal?.trim() || last || '').trim();
     if (!source) return { firstName: '', lastName: '' };
-    const parts = source.split(/\s+/);
-    if (parts.length === 1) return { firstName: parts[0], lastName: '-' };
-    return {
-      firstName: parts.slice(0, Math.ceil(parts.length / 2)).join(' '),
-      lastName: parts.slice(Math.ceil(parts.length / 2)).join(' '),
-    };
+    const { first_name, last_name } = splitNamesFirst(source);
+    return { firstName: first_name, lastName: last_name ?? '-' };
   }
 }

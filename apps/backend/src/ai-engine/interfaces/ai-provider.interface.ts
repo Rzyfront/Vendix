@@ -330,6 +330,7 @@ export interface AIStreamChunk {
       | 'list'
       | 'write_batch'
       | 'payment_check'
+      | 'import_handoff'
       | 'help_article'
       | 'video'
       | 'learning_path';

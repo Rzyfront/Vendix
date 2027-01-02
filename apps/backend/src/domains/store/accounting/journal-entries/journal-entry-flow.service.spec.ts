@@ -1,5 +1,6 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
-import { JournalEntryFlowService } from './journal-entry-flow.service';
+import { JournalEntryFlowService, resolveVoidPlacement } from './journal-entry-flow.service';
+import { ADJUSTMENT_SOURCE, ROUNDING_SOURCE } from '../bank-reconciliation/statement-causes.util';
 
 /**
  * FQ3 r2 · P2-2: `void` now delegates to the shared `voidEntryWithReversal`
@@ -292,6 +293,29 @@ describe('JournalEntryFlowService.void · FQ6', () => {
       message: expect.stringContaining('Crea o abre el periodo del mes actual'),
     });
     expect(tx.accounting_entries.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveVoidPlacement · mes abierto', () => {
+  const entry = {
+    id: 90,
+    entry_number: 'AE-2027-000090',
+    entry_date: new Date('2027-01-15T00:00:00.000Z'),
+    accounting_entity_id: 77,
+    fiscal_period_id: 1,
+    fiscal_period: { id: 1, name: 'Enero 2027', status: 'open' },
+    total_debit: 100,
+  };
+  const db = { tax_declaration_drafts: { findFirst: jest.fn() }, fiscal_periods: { findFirst: jest.fn() } };
+  const placed = (source_type: string | null) =>
+    resolveVoidPlacement({ ...entry, source_type } as never, db as never, new Date('2027-03-10T15:00:00.000Z'));
+
+  it.each([ADJUSTMENT_SOURCE, ROUNDING_SOURCE])('un asiento de conciliación (%s) se revierte en su mismo periodo y fecha', async (source) => {
+    expect(await placed(source)).toEqual({ fiscal_period_id: 1, entry_date: entry.entry_date });
+  });
+
+  it.each([null, 'inventory.adjusted'])('los demás (%s) siguen como «Anular»: sin otro lugar', async (source) => {
+    expect(await placed(source)).toBeNull();
   });
 });
 

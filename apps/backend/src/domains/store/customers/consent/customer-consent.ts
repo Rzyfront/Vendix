@@ -200,7 +200,7 @@ export function parseConsentCell(value: unknown): boolean | undefined {
     .replace(/[̀-ͯ]/g, '')
     .trim()
     .toLowerCase();
-  if (['si', 's', 'x', '1', 'true', 'yes', 'acepta', 'aceptado'].includes(normalized)) return true;
-  if (['no', 'n', '0', 'false', 'rechaza', 'rechazado'].includes(normalized)) return false;
+  if (['si', 's', 'x', '1', 'true', 'verdadero', 'yes', 'y', 'acepta', 'aceptado'].includes(normalized)) return true;
+  if (['no', 'n', '0', 'false', 'falso', 'rechaza', 'rechazado'].includes(normalized)) return false;
   return undefined;
 }

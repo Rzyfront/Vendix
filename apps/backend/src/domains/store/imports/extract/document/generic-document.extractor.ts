@@ -17,14 +17,16 @@ import {
   type ExtractionUsage,
 } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { parseAiJson } from '../../../../../ai-engine/utils/ai-json.util';
-import { DocumentPagesService } from '../../../../../common/ai-ingest/documents/document-pages.service';
+import {
+  DocumentPagesService,
+  type OpenedPdf,
+} from '../../../../../common/ai-ingest/documents/document-pages.service';
 import { HEIC_UNSUPPORTED_MESSAGE } from '../../../../../common/ai-ingest/images/image-prep';
 import { AiPoolService } from '../../../subscriptions/services/ai-pool.service';
 import {
   checkImportRunTransition,
   importAiBatchDedupId,
   importDocumentRowRef,
-  importTargetEnabled,
   isImportDeferredKind,
   isImportUnsupportedKind,
   isSplitAiBatch,
@@ -40,8 +42,7 @@ import {
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import { IMPORT_DOCUMENT_EXTRACT_APP_KEY } from '../../ai/import-ai.constants';
 import { ValueMasker } from '../../classify/masker';
-import { CascadeTargetCatalog, IMPORT_FORMAT_TARGETS } from '../../classify/cascade/target-catalog';
-import { IMPORT_TARGET_LABELS } from '../../classify/cascade/target-labels';
+import { CascadeTargetCatalog, importTargetChoices } from '../../classify/cascade/target-catalog';
 import {
   IMPORT_AI_FINAL_SOURCE_FAILURES,
   ImportAiLaneReader,
@@ -49,12 +50,17 @@ import {
   type ImportAiLaneReadResult,
 } from '../../analysis/import-ai-lane-reader';
 import type { ImportAiWork } from '../../analysis/ai-estimate.port';
+import { appendReadRows, moveReadRows, writeReadBatch, type ImportReadRow } from '../../archive/import-rows-archive';
+import type { ImportRowLedger } from '../../normalize/row-ledger';
 import {
   recordedCalls,
   rereadMarkOf,
   usageWithAsked,
   type ImportRereadBatch,
 } from '../../analysis/import-reread-rescue.service';
+import { aiTablePeers, isClassified } from '../../analysis/ai-table-groups';
+import { dropHalfBatch, dropHeaderOf, isEmptiedTable, wasTargetAsked, withoutEmptied } from '../../analysis/import-half-read';
+import { ImportAiTablesService } from '../../analysis/import-ai-tables.service';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
 import {
@@ -64,6 +70,7 @@ import {
   type StagingLayoutOp,
   type StagingRowDoubt,
   type StagingRunRecord,
+  type StagingTableRecord,
 } from '../../staging/staging.types';
 import { decisionColumn } from '../../staging/import-staging-decisions.service';
 import {
@@ -88,6 +95,7 @@ import {
   HeicUnsupportedError,
   PdfPageRangePreparer,
   preparePhotoPage,
+  releaseDownload,
   writePageObjects,
   type PageObjectsTarget,
   type PreparedReadPage,
@@ -106,7 +114,8 @@ export {
  * §8.2). It reads with AI ONLY what the person accepted (`ai_consent`):
  * `image` pages of a PDF, photos and free text without delimiters, for every
  * target module (D10). It never decides the target: tables go to the staging
- * with `ai-` keys and the cascade classifies them like a sheet (R12).
+ * with `ai-` keys and, when the read closes or stops, the cascade classifies
+ * them like a sheet (R12, `ImportAiTablesService`).
  *
  * Per batch (one in flight per run, 2 pages each):
  *  (1) type cut: the FIRST batch of a source whose `document_kind` is a
@@ -289,7 +298,7 @@ const CONFIG_ERROR_CODES = new Set([
 
 /**
  * `document_kind` → importer kind for the type cut. Only kinds whose module
- * is in `IMPORT_DEFERRED_KINDS` or `IMPORT_UNSUPPORTED_KINDS` cut anything;
+ * is in `IMPORT_DEFERRED_KINDS` or `IMPORT_ARCHIVE_KINDS` cut anything;
  * `invoice`, `delivery_note`, `list`, `statement` and `other` always go to
  * the cascade (they have a destination in E1). `other` is NOT the
  * unsupported kind `other` («Vendix aún no los importa»): a generic document
@@ -675,8 +684,12 @@ export function alignHeaders(existing: string[], incoming: string[]): number[] |
   return order;
 }
 
+/** Writes of the rows of a batch to S3 before giving up, and the wait between them. */
+const KEEP_READ_ATTEMPTS = 3;
+const KEEP_READ_RETRY_MS = 500;
+
 /** A ZIP container (DOCX): never sent as text. */
-const isZip = (buffer: Buffer): boolean =>
+export const isZip = (buffer: Buffer): boolean =>
   buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04;
 
 /** Bytes that are not text (a NUL in the first 8 KB). */
@@ -750,8 +763,13 @@ export interface StagedPageTable {
     document_header: unknown;
     layout_ops: unknown;
   };
-  /** Rows of the asked pages; `edits` = what the person did in each (cells, or leaving it out). */
-  rows: { id: bigint; page: number; edits: number }[];
+  /**
+   * Rows of the asked pages; `edits` = what the person did in each (cells,
+   * leaving it out, or what to do with the record the store already had);
+   * `keyed` = its key names the page (excluding it takes the row away); without
+   * it, a row added by hand, which has the page of its table and stays.
+   */
+  rows: { id: bigint; page: number; edits: number; keyed: boolean }[];
   /** Rows of other pages in the same table: they stay. */
   others: number;
   /** The asked pages it is a table of. */
@@ -887,8 +905,8 @@ export async function stagedTablesOfPages(
         where: { run_id: runId, table_id: table.id, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
         orderBy: { id: 'asc' },
         take: IMPORT_LIMITS.validatePageSize,
-        select: { id: true, row_ref: true, ...(withEdits ? { raw: true, edited: true, excluded: true } : {}) },
-      })) as { id: bigint; row_ref: string; raw?: unknown; edited?: boolean; excluded?: boolean }[];
+        select: { id: true, row_ref: true, ...(withEdits ? { raw: true, edited: true, excluded: true, existing_choice: true } : {}) },
+      })) as { id: bigint; row_ref: string; raw?: unknown; edited?: boolean; excluded?: boolean; existing_choice?: string | null }[];
       for (const row of rows) {
         const ref = PAGE_ROW_REF.exec(row.row_ref);
         // A row added by hand has no page of its own: the one of its table.
@@ -901,7 +919,8 @@ export async function stagedTablesOfPages(
         const cells = (isRecord(raw.edits) ? Object.keys(raw.edits).length : 0) || (row.edited ? 1 : 0);
         // A row a layout op removed was not left out by the person.
         const leftOut = row.excluded && !raw.layout_dropped ? 1 : 0;
-        found.rows.push({ id: row.id, page, edits: cells + leftOut });
+        const chosen = row.existing_choice && row.existing_choice !== 'keep' ? 1 : 0;
+        found.rows.push({ id: row.id, page, edits: cells + leftOut + chosen, keyed: !!ref });
       }
       if (rows.length < IMPORT_LIMITS.validatePageSize) break;
       cursor = rows[rows.length - 1].id;
@@ -1004,6 +1023,8 @@ export class GenericDocumentExtractor extends ImportAiLaneReader {
     @Optional() private readonly alerts?: PlatformAlertService,
     @Optional() private readonly catalog?: CascadeTargetCatalog,
     @Optional() options?: GenericDocumentExtractorOptions,
+    /** u4-09: the cascade over what was read. */
+    @Optional() private readonly aiTables?: ImportAiTablesService,
   ) {
     super();
     this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -1035,6 +1056,7 @@ export class GenericDocumentExtractor extends ImportAiLaneReader {
       pauser: this.pauser,
       alerts: this.alerts,
       catalog: this.catalog,
+      aiTables: this.aiTables,
       sleep: this.sleep,
       logger: this.logger,
     };
@@ -1055,7 +1077,6 @@ class ReadJob {
   private readonly photos = new Map<number, PreparedReadPage>();
   /** PDF pages each source got in the plan (after the 50-page cap). */
   protected readonly planned = new Map<number, number[]>();
-  private readonly opened: { close(): Promise<void> }[] = [];
   /** The tokens add to `since_consent` (a reread has its own ceiling, §7.6). */
   protected readonly countsForConsent: boolean = true;
   private visionChecked = false;
@@ -1082,10 +1103,17 @@ class ReadJob {
       : [];
   }
 
+  /** However the job ends (read, failed, paused, cancelled), nothing of its files stays. */
   async close(): Promise<void> {
-    for (const pdf of this.opened) {
-      await pdf.close().catch(() => undefined);
-    }
+    for (const id of [...this.preparers.keys(), ...this.photos.keys()]) await this.release(id);
+  }
+
+  /** Nothing more is asked of this source: its open PDF, pages and strips go. */
+  protected async release(sourceId: number): Promise<void> {
+    this.photos.delete(sourceId);
+    const preparer = this.preparers.get(sourceId);
+    this.preparers.delete(sourceId);
+    await preparer?.close();
   }
 
   protected get tenant(): PageObjectsTarget & { id: number } {
@@ -1129,16 +1157,19 @@ class ReadJob {
         // strip half) is not read yet: it goes `failed_ai` as a whole, and
         // `retry_pages` asks only its missing parts (dedup of saved parts).
         this.markProviderDown(item);
-        continue;
+      } else {
+        queue.unshift(...(await this.readItem(item)));
       }
-      const next = await this.readItem(item);
-      queue.unshift(...next);
+      if (item.source.failedSource || !queue.some((w) => w.source === item.source)) {
+        await this.release(item.source.row.id);
+      }
     }
     if (this.breakerTripped) {
       await this.persistAll();
       this.alertOnce(IMPORT_AI_PROVIDER_DOWN_ALERT, 'Proveedor de IA caído en lecturas del importador');
     }
 
+    await this.d.aiTables?.classify(this.runRow as unknown as StagingRunRecord, { checkpoint: () => this.checkpoint() });
     // Recount after the read (§12.1): over the cap the run opens `row_limit`.
     const moved = await this.d.staging.closeAiRead(this.runRow as unknown as StagingRunRecord);
     return moved ? { outcome: 'paused' } : { outcome: 'read' };
@@ -1370,7 +1401,14 @@ class ReadJob {
           const salvaged = salvageTruncatedJson(
             (error as AiExtractionError).response?.content,
           );
-          data = salvaged ?? { document_kind: 'other', tables: [] };
+          const named = !source.hasSaved && !!cutKindOf(salvaged?.document_kind);
+          if (!salvaged || (!named && !salvaged.tables.some((table) => table.rows.length > 0))) {
+            // Nothing of the page was kept: it is a page nobody could read,
+            // not one read with 0 rows (same reason as a reread).
+            await this.failBatch(entry, item, 'truncated');
+            return [];
+          }
+          data = salvaged;
           truncatedRows = true;
           break;
         }
@@ -1571,14 +1609,11 @@ class ReadJob {
     if (item.mode === 'free_text') return [{ page: 1, images: [], text: item.text ?? '' }];
     let preparer = this.preparers.get(source.row.id);
     if (!preparer) {
-      const buffer = await this.download(source);
-      const pdf = await this.unreadableOn(() => this.d.documents.openPdf(buffer));
-      this.opened.push(pdf);
       // Only the pages of the plan (50-page cap applied) are ever rendered.
       preparer = new PdfPageRangePreparer(
         this.d.documents,
         this.d.s3,
-        pdf,
+        () => this.openPdf(source),
         target,
         this.planned.get(source.row.id) ?? this.acceptedPages(source),
       );
@@ -1622,6 +1657,16 @@ class ReadJob {
   private async download(source: SourceState): Promise<Buffer> {
     if (!source.row.s3_key) throw new SourceUnreadableError(new Error('IMPORT_SOURCE_WITHOUT_OBJECT'));
     return this.unreadableOn(() => this.d.s3.downloadFile(source.row.s3_key as string));
+  }
+
+  /** The PDF of a source, open; the downloaded bytes do not outlive this call. */
+  private async openPdf(source: SourceState): Promise<OpenedPdf> {
+    const buffer = await this.download(source);
+    try {
+      return await this.d.documents.openPdf(buffer);
+    } finally {
+      releaseDownload(buffer);
+    }
   }
 
   /** The text (masked, E2m) and images of one batch for the model. */
@@ -1771,6 +1816,8 @@ class ReadJob {
       target: PageTable;
       headers: string[];
       order: number[] | null;
+      /** No earlier part had it: with this one lost, it goes whole. */
+      opened: boolean;
       base: number;
     }[] = [];
     for (const table of data.tables ?? []) {
@@ -1783,19 +1830,29 @@ class ReadJob {
       const headers = (table.headers ?? []).map((h) => this.restoreText(h, masker).value);
       const { target, order } = await this.targetOf(source, page, index, headers, used, pageTables.get(page)!);
       used.add(target.table_key);
-      planned.push({ table, page, target, headers, order, base: await this.d.staging.resumeFrom(staging, target.id) });
+      const base = await this.d.staging.resumeFrom(staging, target.id);
+      planned.push({ table, page, target, headers, order, opened: base === 0 && !target.headers.length, base });
     }
-    (entry as BatchEntry).staged_from = planned.map((p) => ({ table_key: p.target.table_key, after: p.base }));
+    (entry as BatchEntry).staged_from = planned.map((p) => ({ table_key: p.target.table_key, after: p.base, opened: p.opened }));
     await this.persist(source);
+
+    // What was read is kept before anybody can correct it (u6-23).
+    const read = planned.map((p) => ({ ...p, cells: this.rowsOf(p.table, masker, truncated, p.order) }));
+    await this.keepRead(
+      entry,
+      read.flatMap(({ target, page, headers, base, cells }) =>
+        this.asRead(target.table_key, page, target.headers.length ? target.headers : headers, base, cells),
+      ),
+    );
 
     // Phase 2: rows (a retry after a crash here deletes them first).
     /** Rows already staged per page, across all its tables (row_ref is per page). */
     const pageRows = new Map<number, number>();
     const headerFor = await this.placeHeaders(item, data, masker, planned);
-    for (const { table, page, target, headers, order, base } of planned) {
+    for (const { page, target, headers, base, cells } of read) {
       if (!pageRows.has(page)) pageRows.set(page, await this.stagedRowsOfPage(source.row.id, page));
       const pageBase = pageRows.get(page) as number;
-      const rows = this.rowsOf(table, masker, truncated, order).map((row, i) => ({
+      const rows = cells.map((row, i) => ({
         ...row,
         row_number: base + i + 1,
         page,
@@ -1804,7 +1861,9 @@ class ReadJob {
         row_in_page: pageBase + i + 1,
       }));
       pageRows.set(page, pageBase + rows.length);
-      await this.setTableMeta(target.id, headers, headerFor.get(target.table_key) ?? null);
+      await this.setTableMeta(target.id, headers, headerFor.get(target.table_key) ?? null, {
+        row_ledger: json(appendReadRows(await this.ledgerOf(target.id), base + 1, rows.length)),
+      });
       if (rows.length) {
         await this.d.staging.writeRows(
           staging,
@@ -1813,6 +1872,39 @@ class ReadJob {
         );
       }
     }
+  }
+
+  /** The rows of one table as they were read, numbered like in the staging. */
+  protected asRead(
+    table_key: string,
+    page: number,
+    headers: string[],
+    base: number,
+    rows: readonly Pick<ReadRow, 'cells'>[],
+  ): ImportReadRow[] {
+    return rows.map(({ cells }, i) => ({ table_key, row_number: base + i + 1, page, headers, cells }));
+  }
+
+  /** The rows of a batch, apart from the staging (`archive/import-rows-archive.ts`). */
+  protected async keepRead(entry: ImportAiBatch, rows: ImportReadRow[]): Promise<void> {
+    // The answer is already paid: a passing failure of S3 does not lose it.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await writeReadBatch(this.d.s3, this.tenant, entry.dedup_id, rows);
+      } catch (error) {
+        if (attempt >= KEEP_READ_ATTEMPTS) throw error;
+        this.d.logger.warn(`batch=${entry.dedup_id} rows not kept (attempt ${attempt}): ${(error as Error)?.message ?? error}`);
+        await this.d.sleep(KEEP_READ_RETRY_MS * attempt);
+      }
+    }
+  }
+
+  protected async ledgerOf(tableId: bigint, db: ImportDb = this.d.prisma): Promise<ImportRowLedger | null> {
+    const table = (await db.import_tables.findFirst({
+      where: { id: tableId, run_id: this.runRow.id },
+      select: { row_ledger: true },
+    })) as { row_ledger: unknown } | null;
+    return isRecord(table?.row_ledger) ? (table!.row_ledger as unknown as ImportRowLedger) : null;
   }
 
   /** E3u of the rows of one answered table, with why each one is doubtful. */
@@ -2000,32 +2092,54 @@ class ReadJob {
     return !!last && !!mine && last !== mine;
   }
 
-  /** The header of a page without tables, to the last table read before it; `false` when there is none of its invoice. */
+  /**
+   * The header of a page without tables, to the last table read before it that
+   * loads something of its invoice; `false` when there is none of its invoice.
+   */
   protected async attachHeader(source: SourceState, page: number, pairs: HeaderPairs): Promise<boolean> {
-    const tables = ((await this.d.prisma.import_tables.findMany({
-      where: { run_id: this.runRow.id, source_id: source.row.id, is_manual: false },
+    const id = await this.headerTable(source, page, pairs, this.d.prisma);
+    if (id === null) return false;
+    await this.setTableMeta(id, null, pairs);
+    return true;
+  }
+
+  protected async headerTable(source: SourceState, page: number, pairs: HeaderPairs, db: ImportDb): Promise<bigint | null> {
+    const mine = { run_id: this.runRow.id, store_id: this.runRow.store_id };
+    const tables = ((await db.import_tables.findMany({
+      where: { ...mine, source_id: source.row.id, is_manual: false },
       orderBy: { id: 'asc' },
-      select: { id: true, table_key: true, document_header: true, decided_by: true },
-    })) as { id: bigint; table_key: string; document_header: unknown; decided_by: unknown }[])
-      .filter((t) => !isStagingTableReplaced(t))
+      select: { id: true, table_key: true, status: true, document_header: true, decided_by: true },
+    })) as { id: bigint; table_key: string; status: string; document_header: unknown; decided_by: unknown }[])
+      // One left without rows with its page does not load: the header would go with it.
+      .filter((t) => !isStagingTableReplaced(t) && !isEmptiedTable(t))
       .map((t) => ({ ...t, page: documentTablePage({ table_key: t.table_key, is_manual: false }) }))
       .filter((t): t is typeof t & { page: number } => t.page !== null && t.page <= page)
       .sort((a, b) => a.page - b.page);
     const last = tables[tables.length - 1];
-    if (!last || this.otherInvoice(tables.map((t) => t.document_header), pairs)) return false;
-    await this.setTableMeta(last.id, null, pairs);
-    return true;
+    if (!last || this.otherInvoice(tables.map((t) => t.document_header), pairs)) return null;
+    // A page that says no number goes on with the invoice of the one before.
+    let number: string | undefined;
+    const numbers = tables.map((t) => (number = documentNumbers(t.document_header).pop() ?? number));
+    for (let i = tables.length - 1; i >= 0; i -= 1) {
+      if (numbers[i] && number && numbers[i] !== number) break;
+      if (STAGING_IGNORED_TABLE_STATUSES.includes(tables[i].status)) continue;
+      const loads = await db.import_staging_rows.count({ where: { ...mine, table_id: tables[i].id, excluded: false } });
+      if (loads > 0) return tables[i].id;
+    }
+    // All the invoice was left out: its data stay with it, in case it comes back.
+    return last.id;
   }
 
   /** Column names of a new table (never overwrites a mapping) and its header. */
-  private async setTableMeta(
+  protected async setTableMeta(
     tableId: bigint,
     headers: string[] | null,
     documentHeader: HeaderPairs | null,
     extra: Record<string, unknown> = {},
+    db: ImportDb = this.d.prisma,
   ): Promise<void> {
-    const current = (await this.d.prisma.import_tables.findFirst({
-      where: { id: tableId, run_id: this.runRow.id },
+    const current = (await db.import_tables.findFirst({
+      where: { id: tableId, run_id: this.runRow.id, store_id: this.runRow.store_id },
       select: { column_map: true, document_header: true },
     })) as { column_map: unknown; document_header: unknown } | null;
     const data: Record<string, unknown> = { ...extra };
@@ -2037,7 +2151,7 @@ class ReadJob {
     const merged = documentHeader ? mergeDocumentHeader(current?.document_header, documentHeader) : null;
     if (merged) data.document_header = json(merged);
     if (!Object.keys(data).length) return;
-    await this.saveTable(tableId, data);
+    await this.saveTable(tableId, data, db);
   }
 
   /**
@@ -2060,6 +2174,21 @@ class ReadJob {
     if ((updated?.count ?? 0) === 0) throw new StopReading({ outcome: 'read' });
   }
 
+  /** The tables a type cut leaves: the ones that were answered, or an empty one. */
+  protected cutTables(
+    item: WorkItem,
+    data: GenericExtractResult,
+  ): { table: GenericExtractTable | null; page: number; index: number; table_key: string }[] {
+    const answered = (data.tables ?? []).filter((t) => (t.headers ?? []).length || (t.rows ?? []).length);
+    const perPage = new Map<number, number>();
+    return (answered.length ? answered : [null]).map((table) => {
+      const page = table ? this.pageOf(item, table) : item.pages[0];
+      const index = perPage.get(page) ?? 0;
+      perPage.set(page, index + 1);
+      return { table, page, index, table_key: this.tableKeyOf(page, index) };
+    });
+  }
+
   /** Type cut (1): the table is deferred / unsupported, the rest excluded. */
   protected async saveCut(
     item: WorkItem,
@@ -2070,25 +2199,30 @@ class ReadJob {
   ): Promise<void> {
     const source = item.source;
     const staging = this.runRow as unknown as StagingRunRecord;
-    const first = (data.tables ?? [])[0];
-    const page = first ? this.pageOf(item, first) : item.pages[0];
-    const tableKey = this.tableKeyOf(page, 0);
-    const tableId = await this.d.staging.ensureTable(staging, {
-      source_id: source.row.id,
-      table_key: tableKey,
-      locator: this.locatorOf(source, page, 0),
-      layout: 'grid',
-    });
-    if (tableId === null) throw new StopReading({ outcome: 'read' });
-    // No rows: «<Tipo> · aún no se importa aquí» with the link to today's load.
-    await this.setTableMeta(
-      tableId,
-      (first?.headers ?? []).map((h) => this.restoreText(h, masker).value),
-      null,
-      cut.status === 'deferred'
-        ? { status: 'deferred', deferred_kind: cut.kind }
-        : { status: 'unsupported', unsupported_kind: cut.kind },
-    );
+    // The rows that came in the only answer are kept and counted (u6-23): they
+    // never reach the preview nor load.
+    const read = this.cutTables(item, data).map(({ table, ...at }) => ({
+      ...at,
+      headers: (table?.headers ?? []).map((h) => this.restoreText(h, masker).value),
+      rows: table ? this.rowsOf(table, masker, false, null) : [],
+    }));
+    await this.keepRead(entry, read.flatMap((t) => this.asRead(t.table_key, t.page, t.headers, 0, t.rows)));
+    for (const { page, index, table_key, headers, rows } of read) {
+      const tableId = await this.d.staging.ensureTable(staging, {
+        source_id: source.row.id,
+        table_key,
+        locator: this.locatorOf(source, page, index),
+        layout: 'grid',
+      });
+      if (tableId === null) throw new StopReading({ outcome: 'read' });
+      // No rows in the staging: «<Tipo> · aún no se importa aquí» with the link to today's load.
+      await this.setTableMeta(tableId, headers, null, {
+        ...(cut.status === 'deferred'
+          ? { status: 'deferred', deferred_kind: cut.kind }
+          : { status: 'unsupported', unsupported_kind: cut.kind }),
+        row_ledger: json(appendReadRows(null, 1, rows.length)),
+      });
+    }
     entry.status = 'saved';
     delete entry.staged_from;
     this.markPagesDone({ ...item, partial: false });
@@ -2375,28 +2509,13 @@ class ReadJob {
   }
 
   /**
-   * Rows an orphan batch wrote (`row_number > after` in each of its tables,
-   * `staged_from`). One batch is in flight per run, so nothing else wrote
-   * there since. A table the orphan opened (`after = 0`) also forgets the
-   * columns it named, so the retried answer names them again.
+   * What an orphan batch wrote (`staged_from`): its rows, the tables it opened
+   * and the data it gave to a table of an earlier page. One batch is in flight
+   * per run, so nothing else wrote there since.
    */
-  private async dropStagedRows(source: SourceState, orphan: BatchEntry): Promise<void> {
-    for (const { table_key, after } of orphan.staged_from ?? []) {
-      const table = (await this.d.prisma.import_tables.findFirst({
-        where: { run_id: this.runRow.id, source_id: source.row.id, table_key },
-        select: { id: true },
-      })) as { id: bigint } | null;
-      if (!table) continue;
-      await this.d.prisma.import_staging_rows.deleteMany({
-        where: { run_id: this.runRow.id, table_id: table.id, row_number: { gt: after } },
-      });
-      if (after === 0) {
-        await this.d.prisma.import_tables.updateMany({
-          where: { id: table.id, run_id: this.runRow.id },
-          data: { column_map: json([]) },
-        });
-      }
-    }
+  private dropStagedRows(source: SourceState, orphan: BatchEntry): Promise<void> {
+    const mine = { run_id: this.runRow.id, store_id: this.runRow.store_id };
+    return dropHalfBatch(this.d.prisma, mine, { id: source.row.id, ai_batches: source.batches }, orphan);
   }
 
   /** Next attempt of a batch: one more than any attempt seen for it. */
@@ -2414,6 +2533,7 @@ class ReadJob {
    * observed in this run («Leímos 18 de 40 páginas»).
    */
   private async stopForNewConsent(): Promise<never> {
+    await this.classifyRead();
     await this.d.staging.checkDocuments(this.runRow as unknown as StagingRunRecord);
     const estimate = this.pendingEstimate();
     const work: ImportAiWork[] = this.sources
@@ -2435,6 +2555,13 @@ class ReadJob {
       { lane: 'ai', pending_estimate: estimate, replace_consent: { observed: this.consent } },
     );
     throw new StopReading({ outcome: 'paused' });
+  }
+
+  /** The pages read before a stop get their module, or its question, like at the end. */
+  private async classifyRead(): Promise<void> {
+    if (!this.d.aiTables) return;
+    await this.persistAll();
+    await this.d.aiTables.classifyStopped(this.runRow as unknown as StagingRunRecord);
   }
 
   /** Estimate of every pending page, from the observed average per page. */
@@ -2476,6 +2603,7 @@ class ReadJob {
   private async pause(reason: ImportAiPauseReason, resetsAt: string | null): Promise<never> {
     await this.persistAll();
     // What was read before the pause can be reviewed already.
+    await this.classifyRead();
     await this.d.staging.checkDocuments(this.runRow as unknown as StagingRunRecord);
     await this.d.pauser.pause(
       { id: this.runRow.id, revision: this.runRow.revision },
@@ -2658,6 +2786,8 @@ interface PageSwap {
   next: (number | null)[];
   /** Old tables that stay with the rows of other pages. */
   kept: bigint[];
+  /** The rows of its new tables as they were read. */
+  read: ImportReadRow[];
   /** Data of a page without tables: they go with the lines read before it. */
   header: HeaderPairs | null;
 }
@@ -2701,6 +2831,8 @@ class RereadJob extends ReadJob {
   private readonly touched = new Set<bigint>();
   /** With the last table of a batch, the other pages of the documents it changed (u4-07). */
   private readonly regrouped = new Map<bigint, readonly bigint[]>();
+  /** New tables of pages nobody ever classified and without another page to follow (u5-43). */
+  private readonly unclassified = new Set<bigint>();
   /** Something written could not be put in order here: the rescue does it from what is stored. */
   private unclosed = false;
 
@@ -2716,7 +2848,7 @@ class RereadJob extends ReadJob {
     try {
       const units = (await this.steady('plan', () => this.loadUnits())) ?? [];
       await this.reportProgress(units[0]?.source.row.id);
-      for (const unit of units) {
+      for (const [i, unit] of units.entries()) {
         if (this.halted || this.unclosed) break;
         if (unit.source.failedSource) continue;
         await this.checkpoint();
@@ -2725,6 +2857,9 @@ class RereadJob extends ReadJob {
           await this.readUnit(unit);
         } finally {
           this.inBatch = false;
+        }
+        if (unit.source.failedSource || !units.slice(i + 1).some((u) => u.source === unit.source)) {
+          await this.release(unit.source.row.id);
         }
       }
     } catch (error) {
@@ -2735,13 +2870,46 @@ class RereadJob extends ReadJob {
         `[ImportReread] run=${this.runRow.public_id} stopped: ${(error as Error)?.message ?? error}`,
       );
     }
-    if (!this.unclosed) await this.settle();
+    if (!this.unclosed) {
+      await this.classifyNew();
+      await this.settle();
+    }
     if (this.unclosed) throw new Error('IMPORT_REREAD_NOT_CLOSED');
     // Not counted now: the cap is checked again before confirming.
     const moved = await this.steady('row limit', () =>
       this.d.staging.closeAiRead(this.runRow as unknown as StagingRunRecord),
     );
+    // The closing is what asks the module of a page nobody classified: without it, the rescue does.
+    if (moved === undefined && this.unclassified.size) throw new Error('IMPORT_REREAD_NOT_CLOSED');
     return moved ? { outcome: 'paused' } : { outcome: 'read' };
+  }
+
+  /**
+   * A page that left no table in the first reading was never classified: it
+   * goes through the cascade once, like the others did, with the module the
+   * import came from. What it cannot decide asks its module when the read
+   * closes (`closeAiRead`). Also the pages a cut job had already saved
+   * (`to_classify`): the ones it got to classify say so in their table. The
+   * pages that had a module, an answer or a card are not here: nothing is
+   * classified, nor charged, twice.
+   */
+  private async classifyNew(): Promise<void> {
+    const { aiTables } = this.d;
+    if (!this.unclassified.size || !aiTables) return;
+    try {
+      await aiTables.classify(this.runRow as unknown as StagingRunRecord, {
+        checkpoint: async () => {
+          if (await this.ctx.isCancelled()) throw new StopReading({ outcome: 'read' });
+        },
+      });
+    } catch (error) {
+      if (error instanceof StopReading) throw error;
+      this.d.logger.error(
+        `[ImportReread] run=${this.runRow.public_id} new pages not classified: ${(error as Error)?.message ?? error}`,
+      );
+    }
+    // Their rows were validated without a module.
+    for (const id of this.unclassified) this.touched.add(id);
   }
 
   /**
@@ -2787,6 +2955,7 @@ class RereadJob extends ReadJob {
         ai_batches: true,
       },
     })) as (SourceRow & { storage_status: string })[];
+    await this.loadUnclassified(rows);
     const failures = await this.sourceFailuresBefore();
     const units: RereadUnit[] = [];
     const bySource: ImportAiEstimate['by_source'] = [];
@@ -2831,6 +3000,19 @@ class RereadJob extends ReadJob {
       provider_note: null,
     };
     return units;
+  }
+
+  /** What this same reread saved and did not get to classify, if its job was cut (u5-59). */
+  private async loadUnclassified(rows: readonly SourceRow[]): Promise<void> {
+    const ids = rows.flatMap((row) =>
+      asBatches(row.ai_batches).flatMap((b: ImportRereadBatch) => (this.isMine(b) ? (b.to_classify ?? []).map(BigInt) : [])),
+    );
+    if (!ids.length) return;
+    const tables = (await this.d.prisma.import_tables.findMany({
+      where: { run_id: this.runRow.id, id: { in: ids } },
+      select: { id: true, decided_by: true },
+    })) as { id: bigint; decided_by: unknown }[];
+    tables.filter((t) => !isStagingTableReplaced(t)).forEach((t) => this.unclassified.add(t.id));
   }
 
   private isMine(batch: ImportAiBatch): boolean {
@@ -2898,8 +3080,8 @@ class RereadJob extends ReadJob {
       if (failed.has(page)) continue;
       try {
         const swap = await this.stagePage(source, entry, page, answers);
-        if (swap) swaps.push(swap);
-        else failed.set(page, 'invalid_output');
+        if (typeof swap === 'string') failed.set(page, swap);
+        else swaps.push(swap);
       } catch (error) {
         if (error instanceof StopReading) {
           await this.discard(swaps.flatMap((s) => s.created));
@@ -2951,13 +3133,7 @@ class RereadJob extends ReadJob {
 
   /** Modules a table can go to, and leaving it out (the options of a `target` card). */
   private targetOptions(): { value: string; label: string }[] {
-    const modules = (this.d.catalog?.list() ?? []).filter(
-      (spec) => importTargetEnabled(spec.key) && !IMPORT_FORMAT_TARGETS.has(spec.key),
-    );
-    return [
-      ...modules.map((spec) => ({ value: spec.key as string, label: IMPORT_TARGET_LABELS[spec.key] })),
-      { value: 'skip', label: 'No importar' },
-    ];
+    return importTargetChoices(this.d.catalog ?? { list: () => [] });
   }
 
   /** The parts of a batch: its pages, a photo, or the chunks of a text. */
@@ -3019,7 +3195,10 @@ class RereadJob extends ReadJob {
       } else if (usage) {
         entry.calls += usage.calls;
       }
-      delete entry.asked;
+      // Answered without charge: from now on, if this process dies (waiting to
+      // ask again, or before the next save), nobody adds its estimate.
+      entry.asked = null;
+      await this.steady('failed call', () => this.persist(item.source));
       const failure = classifyBatchFailure(error);
       if (failure.kind !== 'provider_error') this.providerErrors = 0;
       switch (failure.kind) {
@@ -3048,7 +3227,7 @@ class RereadJob extends ReadJob {
           const items = splitTruncated(item);
           if (items) return { kind: 'split', items };
           const data = salvageTruncatedJson((error as AiExtractionError).response?.content);
-          return data ? { kind: 'answer', data, truncated: true } : { kind: 'failed', reason: 'invalid_output' };
+          return data ? { kind: 'answer', data, truncated: true } : { kind: 'failed', reason: 'truncated' };
         }
       }
     }
@@ -3094,24 +3273,32 @@ class RereadJob extends ReadJob {
    * Writes the new answer of a page next to its rows, which stay until the
    * whole batch changes places ({@link commitBatch}). What it is about to
    * write is recorded first (`staged_from`): a process that dies here leaves
-   * tables the rescue recognizes and drops. `null`: the answer is worse than
-   * what the page has (no rows, or a cut one) and nothing changes.
+   * tables the rescue recognizes and drops. A reason instead of a swap: the
+   * answer is worse than what the page has (a cut one, or without rows) and
+   * nothing changes.
    */
   private async stagePage(
     source: SourceState,
     entry: ImportAiBatch,
     page: number,
     answers: RereadAnswer[],
-  ): Promise<PageSwap | null> {
+  ): Promise<PageSwap | 'truncated' | 'invalid_output'> {
     const mine = answers.filter((a) => a.item.pages.includes(page));
     const tables = this.tablesOf(page, mine);
-    const old = await stagedTablesOfPages(this.d.prisma, this.runRow.id, source.row.id, new Set([page]));
+    // One that lost its rows with its page was not left out for what it is: the
+    // page is read again to load it.
+    const old = (await stagedTablesOfPages(this.d.prisma, this.runRow.id, source.row.id, new Set([page]))).map((found) =>
+      isEmptiedTable(found.table)
+        ? { ...found, table: { ...found.table, status: 'ready', decided_by: withoutEmptied(found.table.decided_by) } }
+        : found,
+    );
     const hadRows = old.some((t) => t.rows.length > 0);
     const readRows = tables.reduce((sum, t) => sum + t.rows.length, 0);
-    if (hadRows && (readRows === 0 || mine.some((a) => a.truncated))) return null;
+    if (hadRows && mine.some((a) => a.truncated)) return 'truncated';
+    if (hadRows && readRows === 0) return 'invalid_output';
     const header = this.headerOfPage(page, mine);
     // Nothing to put in its place: its data go with the lines read before it.
-    if (!tables.length) return { page, tables, old: [], next: [], created: [], kept: [], header };
+    if (!tables.length) return { page, tables, old: [], next: [], created: [], kept: [], read: [], header };
 
     const staging = this.runRow as unknown as StagingRunRecord;
     const matched = matchRereadTables(
@@ -3123,6 +3310,7 @@ class RereadJob extends ReadJob {
       tables.map((table) => table.headers),
     );
     const siblings = old.length ? [] : await this.siblingTables(source, entry);
+    const neverClassified = !!this.d.aiTables && (await this.isUnseen(old));
     /** New table that continues the old one, if any. */
     const next = old.map((_, j) => matched.indexOf(j)).map((i) => (i < 0 ? null : i));
     const headed = old.findIndex((t) => t.table.document_header != null);
@@ -3147,7 +3335,7 @@ class RereadJob extends ReadJob {
     entry.staged_from = [...(entry.staged_from ?? []), ...keys.map((table_key) => ({ table_key, after: 0 }))];
     await this.persist(source);
 
-    const swap: PageSwap = { page, tables, old, next, created: [], kept: [], header: null };
+    const swap: PageSwap = { page, tables, old, next, created: [], kept: [], read: [], header: null };
     try {
       let rowInPage = 0;
       for (const [i, table] of tables.entries()) {
@@ -3160,6 +3348,7 @@ class RereadJob extends ReadJob {
         });
         if (id === null) throw new StopReading({ outcome: 'read' });
         swap.created.push(id);
+        swap.read.push(...this.asRead(table_key, page, table.headers, 0, table.rows));
         const from = matched[i] === null ? siblingOf(siblings, table.headers) : old[matched[i] as number].table;
         const { status, ...inherited } = this.inherited(from, table.headers, table.rows);
         const ignored = typeof status === 'string' && STAGING_IGNORED_TABLE_STATUSES.includes(status);
@@ -3170,6 +3359,7 @@ class RereadJob extends ReadJob {
           // Without a clear origin the page still asks for the payroll permission.
           ...(matched[i] === null && payroll ? { is_payroll: true } : {}),
           ...(i === headerAt && documentHeader ? { document_header: json(documentHeader) } : {}),
+          row_ledger: json(appendReadRows(null, 1, table.rows.length)),
         });
         const rows = table.rows.map((row, r) => ({
           ...row,
@@ -3181,13 +3371,36 @@ class RereadJob extends ReadJob {
         const written = await this.d.staging.writeRows(staging, { id, source_id: source.row.id, table_key }, rows);
         // The staging writes nothing once the run left `analyzing`.
         if (written < rows.length) throw new StopReading({ outcome: 'read' });
-        if (!inherited.target_key && !ignored) await this.d.staging.askTarget(staging, id, this.targetOptions());
+        if (inherited.target_key || ignored) continue;
+        if (neverClassified && !(from && isClassified(from))) this.unclassified.add(id);
+        else await this.d.staging.askTarget(staging, id, this.targetOptions());
       }
     } catch (error) {
       await this.discard(swap.created);
       throw error;
     }
     return swap;
+  }
+
+  /**
+   * Neither the cascade nor the person ever said, or was asked, where the page
+   * goes. One question speaks for all the pages of its group, and one that was
+   * withdrawn (its pages were left out) was asked all the same (u5-43), also
+   * when its card left with the rows of a page half read (`wasTargetAsked`).
+   */
+  private async isUnseen(old: readonly StagedPageTable[]): Promise<boolean> {
+    if (old.some(({ table }) => table.target_key || isClassified(table) || wasTargetAsked(table) || STAGING_IGNORED_TABLE_STATUSES.includes(table.status))) return false;
+    if (!old.length) return true;
+    const tables = (await this.d.prisma.import_tables.findMany({
+      where: { run_id: this.runRow.id },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    const group = old.flatMap(({ table }) => [table.id, ...aiTablePeers(tables, table).map((t) => t.id)]);
+    const asked = await this.d.prisma.import_decisions.count({
+      where: { run_id: this.runRow.id, table_id: { in: group }, kind: 'target' },
+    });
+    return asked === 0;
   }
 
   /**
@@ -3221,7 +3434,7 @@ class RereadJob extends ReadJob {
    */
   private async commitBatch(
     source: SourceState,
-    entry: ImportAiBatch,
+    entry: ImportRereadBatch,
     swaps: PageSwap[],
     failed: ReadonlyMap<number, ImportAiBatchReason>,
     truncated: boolean,
@@ -3229,6 +3442,12 @@ class RereadJob extends ReadJob {
     const back = this.snapshot(source, entry);
     const pages = swaps.map((s) => s.page);
     const created = swaps.flatMap((s) => s.created);
+    const toClassify = created.filter((id) => this.unclassified.has(id)).map(String);
+    const close = (read: number[]) => {
+      this.closeBatch(source, entry, read, failed, truncated);
+      // In the same write: if the job is cut before classifying them, the next one knows.
+      if (entry.status === 'saved' && toClassify.length) entry.to_classify = toClassify;
+    };
     const replaced = swaps.flatMap((s) => s.old.map(({ table }) => table.id));
     const regrouped = await this.steady('documents', () =>
       this.d.staging.documentTables(this.runRow as unknown as StagingRunRecord, replaced),
@@ -3237,7 +3456,9 @@ class RereadJob extends ReadJob {
     try {
       done = await this.steady('batch', async () => {
         back();
-        this.closeBatch(source, entry, pages, failed, truncated);
+        // First what was read: without it the pages keep what they had.
+        await this.keepRead(entry, swaps.flatMap((s) => s.read));
+        close(pages);
         await this.d.prisma.$transaction(
           async (tx: Prisma.TransactionClient) => {
             // First the batch: it only passes while the run is this job's.
@@ -3261,7 +3482,7 @@ class RereadJob extends ReadJob {
         this.unclosed = true;
         return;
       }
-      this.closeBatch(source, entry, landed ? pages : [], failed, truncated);
+      close(landed ? pages : []);
       if (!landed) {
         await this.discard(created);
         return;
@@ -3279,6 +3500,22 @@ class RereadJob extends ReadJob {
     if (last !== undefined && (!regrouped || regrouped.length)) this.regrouped.set(last, regrouped ?? []);
   }
 
+  /**
+   * What a page says of its document, read again: it leaves the table that had
+   * it (maybe one that no longer loads) and goes to the one that has it now,
+   * both at once, so it is neither lost nor in two of them (u5-59).
+   */
+  protected override async attachHeader(source: SourceState, page: number, pairs: HeaderPairs): Promise<boolean> {
+    const mine = { run_id: this.runRow.id, store_id: this.runRow.store_id };
+    return this.d.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const id = await this.headerTable(source, page, pairs, tx);
+      if (id === null) return false;
+      await dropHeaderOf(tx, mine, source.row.id, [page]);
+      await this.setTableMeta(id, null, pairs, {}, tx);
+      return true;
+    });
+  }
+
   /** The old rows of a page leave and what was decided about them follows its new table. */
   private async swapPage(swap: PageSwap, tx: ImportDb): Promise<void> {
     const { old, next, created, tables } = swap;
@@ -3286,11 +3523,15 @@ class RereadJob extends ReadJob {
     swap.kept = [];
     for (const [j, { table, rows, others }] of old.entries()) {
       if (others > 0) {
-        // A table of several pages keeps the rows of the others.
-        await tx.import_staging_rows.deleteMany({
-          where: { ...mine, table_id: table.id, id: { in: rows.map((r) => r.id) } },
-        });
+        // A table of several pages keeps the rows of the others, and only counts those.
+        const leaving = { ...mine, table_id: table.id, id: { in: rows.map((r) => r.id) } };
+        const numbers = (await tx.import_staging_rows.findMany({ where: leaving, select: { row_number: true } })) as { row_number: number }[];
+        await tx.import_staging_rows.deleteMany({ where: leaving });
         if ((await tx.import_staging_rows.count({ where: { ...mine, table_id: table.id } })) > 0) {
+          const ledger = await this.ledgerOf(table.id, tx);
+          if (ledger) {
+            await this.saveTable(table.id, { row_ledger: json(moveReadRows(ledger, numbers.map((r) => r.row_number))) }, tx);
+          }
           swap.kept.push(table.id);
           continue;
         }
@@ -3467,6 +3708,7 @@ class RereadJob extends ReadJob {
 
   /** New tables that never took their place: they were never in the preview. */
   private async discard(ids: bigint[]): Promise<void> {
+    ids.forEach((id) => this.unclassified.delete(id));
     if (!ids.length) return;
     const written = { run_id: this.runRow.id, table_id: { in: ids } };
     try {
@@ -3493,8 +3735,7 @@ class RereadJob extends ReadJob {
     cut: { status: 'deferred' | 'unsupported'; kind: string },
   ): Promise<void> {
     const item = { ...first.item, pages: [...entry.pages] };
-    const table = (first.data.tables ?? [])[0];
-    entry.staged_from = [{ table_key: this.tableKeyOf(table ? this.pageOf(item, table) : item.pages[0], 0), after: 0 }];
+    entry.staged_from = this.cutTables(item, first.data).map(({ table_key }) => ({ table_key, after: 0 }));
     await this.persist(source);
     const rest = source.batches.filter((b) => b !== entry && this.isMine(b) && b.status === 'in_flight');
     for (const b of rest) {
@@ -3540,6 +3781,7 @@ class RereadJob extends ReadJob {
   ): void {
     if (entry.status !== 'in_flight') return;
     delete entry.staged_from;
+    delete (entry as ImportRereadBatch).asked;
     const lost = entry.pages.filter((p) => !read.includes(p));
     const reason = failed.get(lost[0]) ?? 'skipped';
     for (const f of source.failed) {
@@ -3610,6 +3852,8 @@ class RereadJob extends ReadJob {
         delete b.staged_from;
         delete (b as ImportRereadBatch).asked;
       }
+      // Classified by now, or asked when the read closes.
+      for (const b of source.batches) if (this.isMine(b)) delete (b as ImportRereadBatch).to_classify;
       const kept = await this.steady(`source=${source.row.id} batches`, async () => {
         await this.persist(source);
         return true;

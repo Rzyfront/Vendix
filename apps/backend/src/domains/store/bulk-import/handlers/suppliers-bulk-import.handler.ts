@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { SuppliersService } from '../../inventory/suppliers/suppliers.service';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { countryCodeOf } from '@common/utils/country-code.util';
 import {
   BulkImportApplyOptions,
   BulkImportApplyRowResult,
@@ -29,13 +30,31 @@ const CATEGORY_MAP: Record<string, 'goods' | 'carrier' | 'service'> = {
   servicios: 'service',
   servicio: 'service',
 };
-const BANK_TYPE_MAP: Record<string, 'savings' | 'checking'> = {
-  savings: 'savings',
-  ahorros: 'savings',
-  ahorro: 'savings',
-  checking: 'checking',
-  corriente: 'checking',
-};
+/** «Ahorros», «Cuenta de ahorros», «Cta. corriente». */
+export function supplierBankType(value: string): 'savings' | 'checking' | null {
+  const words = headerKey(value);
+  const savings = /\b(savings|ahorros?)\b/.test(words);
+  const checking = /\b(checking|corriente)\b/.test(words);
+  return savings === checking ? null : savings ? 'savings' : 'checking';
+}
+
+/** «Activo», «Sí», «1», «VERDADERO», «Vigente». */
+const ACTIVE_STATE = /^(activ[oa]|active|habilitad[oa]|vigente|si|yes|true|verdadero|1|s|y)$/;
+/** «Inactivo», «No», «0», «FALSO»: a nadie se le compra ahí. */
+const INACTIVE_EXACT = /^(inactiv[oa]|inactive|no activ[oa]|no|false|falso|0|n)$/;
+/** Estados descriptivos de inactividad («Bloqueado por cartera», «Archivado», «Cancelado», «Vetado»). */
+const INACTIVE_PREFIX = /^(inactiv[oa]|bloquead[oa]|retirad[oa]|suspendid[oa]|deshabilitad[oa]|desactivad[oa]|archivad[oa]|cancelad[oa]|vetad[oa])\b/;
+
+/** Interpreta el estado del proveedor; `null` si el valor no se reconoce como activo ni inactivo. */
+export function parseSupplierState(value: unknown): 'active' | 'inactive' | null {
+  if (typeof value === 'boolean') return value ? 'active' : 'inactive';
+  if (value === null || value === undefined) return null;
+  const key = headerKey(String(value));
+  if (!key) return null;
+  if (INACTIVE_EXACT.test(key) || INACTIVE_PREFIX.test(key)) return 'inactive';
+  if (ACTIVE_STATE.test(key)) return 'active';
+  return null;
+}
 
 /**
  * Suppliers bulk import handler (F2).
@@ -127,9 +146,18 @@ export class SuppliersBulkImportHandler implements BulkImportEntityHandler {
       }
       if (m['notes']) dto.notes = m['notes'].trim();
       if (m['state']) {
-        const st = headerKey(m['state']);
-        dto.state =
-          st === 'inactivo' || st === 'inactive' ? 'inactive' : 'active';
+        const parsedState = parseSupplierState(m['state']);
+        if (parsedState) {
+          dto.state = parsedState;
+        } else {
+          allIssues.push({
+            row: row.row_number,
+            field: 'state',
+            code: 'INVALID_SUPPLIER_STATE',
+            severity: 'warning',
+            message: `Estado «${m['state'].trim()}» no reconocido: usa «Activo» o «Inactivo» (sin corregirlo, un proveedor nuevo queda activo).`,
+          });
+        }
       }
       if (m['supplier_category']) {
         const cat = CATEGORY_MAP[headerKey(m['supplier_category'])];
@@ -141,8 +169,18 @@ export class SuppliersBulkImportHandler implements BulkImportEntityHandler {
         dto.bank_account_number = m['bank_account_number'].trim();
       }
       if (m['bank_account_type']) {
-        const bt = BANK_TYPE_MAP[headerKey(m['bank_account_type'])];
-        if (bt) dto.bank_account_type = bt;
+        const bt = supplierBankType(m['bank_account_type']);
+        if (bt) {
+          dto.bank_account_type = bt;
+        } else if (m['bank_account_type'].trim()) {
+          allIssues.push({
+            row: row.row_number,
+            field: 'bank_account_type',
+            code: 'INVALID_BANK_ACCOUNT_TYPE',
+            severity: 'warning',
+            message: `Tipo de cuenta «${m['bank_account_type'].trim()}» no reconocido: usa «Ahorros» o «Corriente» (sin corregirlo, el tipo de cuenta no se guarda).`,
+          });
+        }
       }
 
       if (m['address_line1'] || m['city']) {
@@ -151,7 +189,7 @@ export class SuppliersBulkImportHandler implements BulkImportEntityHandler {
           address_line2: m['address_line2']?.trim() || undefined,
           city: (m['city'] ?? '').trim(),
           state_province: m['state_province']?.trim() || undefined,
-          country_code: m['country_code']?.trim().toUpperCase() || 'CO',
+          country_code: countryCodeOf(m['country_code']) ?? (m['country_code']?.trim().toUpperCase() || 'CO'),
           postal_code: m['postal_code']?.trim() || undefined,
         };
       }

@@ -140,9 +140,15 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
   const buttonByText = (text: string, scope: ParentNode = root()): HTMLButtonElement =>
     Array.from(scope.querySelectorAll('button')).find((button) => button.textContent?.trim().includes(text))!;
 
-  const open = async (view: ImportRunView = analyzing): Promise<void> => {
-    await harness.navigateByUrl(`/admin/settings/imports/${view.public_id}`);
+  const open = async (view: ImportRunView = analyzing, query = ''): Promise<void> => {
+    await harness.navigateByUrl(`/admin/settings/imports/${view.public_id}${query}`);
     http.expectOne(`${BASE}/${view.public_id}`).flush({ success: true, data: view });
+    await settle();
+    harness.detectChanges();
+  };
+  /** Correcciones que se irían con las páginas sin terminar. */
+  const answerEditsLost = async (edits_lost: number): Promise<void> => {
+    http.expectOne(`${url}/edits-lost`).flush({ success: true, data: { edits_lost } });
     await settle();
     harness.detectChanges();
   };
@@ -459,9 +465,27 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
       expect(step()!.querySelector('[aria-current="step"]')!.textContent).toContain('página 1 de 40');
     });
 
+    it('«Continuar con lo leído» con 2 filas corregidas a medio leer: avisa antes, y cancelar no salta nada (u5-41)', async () => {
+      await open(paused());
+      const lost = (): HTMLElement | null => root().querySelector('app-import-edits-lost-confirm');
+      buttonByText('Continuar con lo leído', banner()).click();
+      await answerEditsLost(2);
+      expect(lost()!.textContent).toContain('Perderás 2 ediciones');
+      buttonByText('Cancelar', lost()!).click();
+      harness.detectChanges();
+      expect(lost()).toBeNull();
+      http.expectNone(`${url}/ai-read`);
+
+      buttonByText('Continuar con lo leído', banner()).click();
+      await answerEditsLost(2);
+      buttonByText('Seguir sin IA', lost()!).click();
+      expect(http.expectOne(`${url}/ai-read`).request.body).toEqual({ mode: 'skip', revision: 2 });
+    });
+
     it('«Seguir sin IA» envía skip y pasa a Revisar', async () => {
       await open(consent());
       buttonByText('Seguir sin IA', step()!).click();
+      await answerEditsLost(0);
       const skip = http.expectOne(`${url}/ai-read`);
       expect(skip.request.body).toEqual({ mode: 'skip', revision: 2 });
       skip.flush({ success: true, data: { revision: 3, status: 'ready', needs_input_reason: null } });
@@ -471,8 +495,10 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
       expect(root().querySelector('app-import-review-step')).not.toBeNull();
     });
 
-    it('la pausa ocupa el lugar de «Leer con IA», con las etiquetas de 14.9 y las demás etapas a la vista', async () => {
+    it('la pausa va debajo de las etapas, fuera de la lista, con las etiquetas de 14.9', async () => {
       await open(paused());
+      expect(banner().closest('ol, ul')).toBeNull();
+      expect(step()!.querySelector('[aria-current="step"]')!.textContent).toContain('Leer con IA');
       expect(states()).toEqual(['done', 'current', 'pending', 'pending', 'pending', 'pending']);
       expect(banner().querySelector('[data-testid="pause-text"]')!.textContent).toBe(
         'La IA se pausó porque se acabó tu saldo de IA por ahora. Leímos 18 de 40 páginas. ' +
@@ -633,8 +659,8 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
     });
 
     /** Agrega desde el permiso un archivo que el servidor rechaza porque ya está en otra importación abierta. */
-    const addDuplicate = async (message: string, details: object): Promise<void> => {
-      await open(consent());
+    const addDuplicate = async (message: string, details: object, query = ''): Promise<void> => {
+      await open(consent(), query);
       const picker = step()!.querySelector<HTMLInputElement>('app-import-analyze-added-files input[type="file"]')!;
       const data = new DataTransfer();
       data.items.add(new File(['a,b'], 'repetido.csv', { type: 'text/csv' }));
@@ -664,6 +690,56 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
     it('si no puede abrir esa otra importación, el motivo sin enlace', async () => {
       await addDuplicate('Otra persona de la tienda tiene este archivo en una importación que sigue abierta.', {});
       expect(addedLink()).toBeNull();
+    });
+
+    it('«Escribir a mano» en la pausa abre la entrada manual sin saltar nada; «Continuar con lo leído» sigue igual (u5-03)', async () => {
+      await open(paused());
+      buttonByText('Escribir a mano', banner()).click();
+      await settle();
+      harness.detectChanges();
+      http.expectNone(`${url}/ai-read`);
+      const dialog = root().querySelector<HTMLElement>('app-import-manual-entry [role="dialog"]')!;
+      expect(dialog.textContent).toContain('¿Qué datos hay en esta página?');
+      const page = http.expectOne(`${url}/sources/1/pages/19`);
+      page.flush({ success: true, data: { image_url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' } });
+      buttonByText('Cancelar', dialog).click();
+      harness.detectChanges();
+
+      buttonByText('Continuar con lo leído', banner()).click();
+      await answerEditsLost(0);
+      expect(http.expectOne(`${url}/ai-read`).request.body).toEqual({ mode: 'skip', revision: 2 });
+    });
+
+    it('con páginas que no se pudieron leer, la pausa cuenta las mismas 40 (u5-03)', async () => {
+      const failed = [19, 20].map((page) => ({ page, code: 'provider_error' as const }));
+      await open(paused({ sources: [{ ...scan, pages_done: 18, pages_failed_ai: failed, pages_unread: pagesTo(40).slice(20) }] }));
+      expect(banner().querySelector('[data-testid="pause-text"]')!.textContent).toContain('Leímos 18 de 40 páginas');
+    });
+
+    it('quitar una línea con el teclado lleva el foco a un control visible, y un rechazo se anuncia (u5-03)', async () => {
+      await addDuplicate('Este archivo ya está en la importación #41, que sigue abierta. Continúa en ella.', {
+        run_public_id: 'imp_41',
+        run_number: 41,
+      });
+      const status = step()!.querySelector('[data-testid="rejected"]')!;
+      expect(status.getAttribute('role')).toBe('status');
+      expect(status.textContent).toContain('repetido.csv: Este archivo ya está en la importación #41');
+      const remove = step()!.querySelector<HTMLButtonElement>('app-import-analyze-added-files li button')!;
+      remove.focus();
+      remove.click();
+      await settle();
+      harness.detectChanges();
+      await settle();
+      expect((document.activeElement as HTMLElement).textContent!.trim()).toBe('Agregar archivo');
+    });
+
+    it('el enlace a la otra importación conserva a dónde volver (u5-03)', async () => {
+      await addDuplicate(
+        'Este archivo ya está en la importación #41, que sigue abierta. Continúa en ella.',
+        { run_public_id: 'imp_41', run_number: 41 },
+        '?return=%2Fadmin%2Fproducts%3Fstatus%3Ddraft',
+      );
+      expect(addedLink()!.getAttribute('href')).toBe('/admin/settings/imports/imp_41?return=%2Fadmin%2Fproducts%3Fstatus%3Ddraft');
     });
 
     it('en la importación de otra persona se ve el permiso o la pausa, sin ningún botón', async () => {

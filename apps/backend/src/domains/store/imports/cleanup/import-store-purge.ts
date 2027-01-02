@@ -11,6 +11,9 @@ const MAX_ROUNDS = 25;
 
 type ImportTablesClient = Pick<
   PrismaClient,
+  | 'import_archive_attachments'
+  | 'import_archive_entries'
+  | 'import_archives'
   | 'import_run_effects'
   | 'import_run_items'
   | 'import_row_outcomes'
@@ -20,6 +23,7 @@ type ImportTablesClient = Pick<
   | 'import_tables'
   | 'import_sources'
   | 'import_runs'
+  | 'import_migrations'
   | 'import_mapping_cache'
 >;
 
@@ -38,6 +42,9 @@ type ImportTablesClient = Pick<
 export function storeImportsCleanup(client: ImportTablesClient, store_id: number) {
   const where = { store_id };
   return [
+    client.import_archive_attachments.deleteMany({ where }),
+    client.import_archive_entries.deleteMany({ where }),
+    client.import_archives.deleteMany({ where }),
     client.import_run_effects.deleteMany({ where }),
     client.import_run_items.deleteMany({ where }),
     client.import_reverts.deleteMany({ where }),
@@ -50,6 +57,7 @@ export function storeImportsCleanup(client: ImportTablesClient, store_id: number
     // delete cannot take a chain, so the links go first.
     client.import_runs.updateMany({ where: { store_id, parent_run_id: { not: null } }, data: { parent_run_id: null } }),
     client.import_runs.deleteMany({ where }),
+    client.import_migrations.deleteMany({ where }),
     client.import_mapping_cache.deleteMany({ where }),
   ] as const;
 }
@@ -93,24 +101,34 @@ export async function purgeStoreImportFiles(
       }
       if (!complete) throw new Error('versions left after the last round');
     } catch (error) {
-      const message = (error as Error)?.message ?? String(error);
-      new Logger('ImportStorePurge').error(`Files under ${prefix} of deleted store ${store.id} not deleted: ${message}`);
-      alerts?.capture({
-        source: 'http',
-        process: 'borrado de tienda · archivos del importador',
-        errorType: 'IMPORT_STORE_FILES_DELETE_FAILED',
-        severity: 'critical',
-        title: 'Quedaron archivos importados de una tienda eliminada',
-        message: `Hay que borrar a mano ${prefix} con todas sus versiones: ${message}`.slice(0, 500),
-        details: { prefix },
-        organizationId: store.organization_id,
-        groupKey: `import-store-files-delete-failed:${store.id}`,
-        context: {
-          module: 'Importador',
-          action: 'borrar los archivos importados de una tienda eliminada (D21)',
-          origin: 'http:tiendas/eliminar',
-        },
-      });
+      tellStoreFilesLeft(store, prefix, error, alerts);
     }
   }
+}
+
+/** Nobody is left to try again what S3 did not let go of a store that no longer exists: a person has to. */
+export function tellStoreFilesLeft(
+  store: { id: number; organization_id: number },
+  prefix: string,
+  error: unknown,
+  alerts?: Pick<PlatformAlertService, 'capture'>,
+): void {
+  const message = (error as Error)?.message ?? String(error);
+  new Logger('ImportStorePurge').error(`Files under ${prefix} of deleted store ${store.id} not deleted: ${message}`);
+  alerts?.capture({
+    source: 'http',
+    process: 'borrado de tienda · archivos del importador',
+    errorType: 'IMPORT_STORE_FILES_DELETE_FAILED',
+    severity: 'critical',
+    title: 'Quedaron archivos importados de una tienda eliminada',
+    message: `Hay que borrar a mano ${prefix} con todas sus versiones: ${message}`.slice(0, 500),
+    details: { prefix },
+    organizationId: store.organization_id,
+    groupKey: `import-store-files-delete-failed:${store.id}`,
+    context: {
+      module: 'Importador',
+      action: 'borrar los archivos importados de una tienda eliminada (D21)',
+      origin: 'http:tiendas/eliminar',
+    },
+  });
 }

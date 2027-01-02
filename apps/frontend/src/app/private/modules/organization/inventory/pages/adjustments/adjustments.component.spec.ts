@@ -18,7 +18,6 @@ import {
   runningLine,
   settle,
 } from '../../../../../../shared/testing/import-entry.testing';
-import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 import { OrgAdjustmentsService } from '../../services/org-adjustments.service';
 import { OrgInventoryService } from '../../services/org-inventory.service';
 import { OrgAdjustmentsComponent } from './adjustments.component';
@@ -26,14 +25,14 @@ import { ImportStorePickerModalComponent } from './components/import-store-picke
 
 const CREATE = 'organization:inventory:adjustments:create';
 const STORES = [
-  { id: 1, slug: 'centro', name: 'Tienda Centro' },
-  { id: 2, slug: 'norte', name: 'Tienda Norte' },
+  { slug: 'centro', name: 'Tienda Centro' },
+  { slug: 'norte', name: 'Tienda Norte' },
 ];
 
 interface Session {
   permissions?: readonly string[];
-  roles?: readonly string[];
   scope?: 'ORGANIZATION' | 'STORE';
+  /** Stores the server lets the person enter. */
   stores?: typeof STORES | 'error';
 }
 
@@ -50,10 +49,10 @@ describe('OrgAdjustmentsComponent · Importar (u5-19, SP33)', () => {
   let restore: () => void = () => undefined;
 
   async function render(session: Session = {}): Promise<HTMLElement> {
-    const { permissions = [IMPORTS_USE, CREATE], roles = ['owner'], scope = 'ORGANIZATION', stores = STORES } = session;
+    const { permissions = [IMPORTS_USE, CREATE], scope = 'ORGANIZATION', stores = STORES } = session;
     enter = jasmine.createSpy('performEnvironmentSwitch').and.resolveTo(true);
     getStores = jasmine
-      .createSpy('getAllStores')
+      .createSpy('listEnterableStores')
       .and.returnValue(stores === 'error' ? throwError(() => new Error('403')) : of(stores));
     toastError = jasmine.createSpy('error');
     TestBed.configureTestingModule({
@@ -70,13 +69,11 @@ describe('OrgAdjustmentsComponent · Importar (u5-19, SP33)', () => {
             userPermissions: signal([...permissions]),
             operatingScope: signal(scope),
             hasPermission: (permission: string) => permissions.includes(permission),
-            hasAnyRole: (some: readonly string[]) => some.some((role) => roles.includes(role)),
           },
         },
         { provide: OrgAdjustmentsService, useValue: { list: () => of({ data: [] }), invalidateCache: () => undefined } },
         { provide: OrgInventoryService, useValue: { getLocations: () => of({ data: [] }) } },
-        { provide: OrganizationStoresService, useValue: { getAllStores: getStores } },
-        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch: enter } },
+        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch: enter, listEnterableStores: getStores } },
         { provide: ToastService, useValue: { error: toastError, success: () => undefined } },
       ],
     });
@@ -105,15 +102,15 @@ describe('OrgAdjustmentsComponent · Importar (u5-19, SP33)', () => {
     restore = launchTargets(['org_inventory_adjustments']);
     const root = await render();
     expect(menuLabels(await openActionsMenu(fixture))).toEqual([...TODAY, 'Importar']);
-    expect(getStores).toHaveBeenCalledOnceWith({ is_active: true });
+    expect(getStores).toHaveBeenCalledTimes(1);
     expect(importNotice(root)).not.toBeNull();
     expect(runningLine(root)).toBeNull();
   });
 
   const HIDDEN: ReadonlyArray<[string, Session]> = [
     ['sin poder crear ajustes de la organización', { permissions: [IMPORTS_USE] }],
+    ['con una tienda asignada pero sin poder crear ajustes', { permissions: [IMPORTS_USE], stores: [STORES[1]] }],
     ['sin poder usar el importador', { permissions: [CREATE] }],
-    ['con un rol que no entra a cualquier tienda', { roles: ['org_admin'] }],
     ['cuando cada tienda lleva su inventario', { scope: 'STORE' }],
     ['sin tiendas donde abrirlo', { stores: [] }],
     ['si las tiendas no se pueden leer', { stores: 'error' }],
@@ -146,6 +143,16 @@ describe('OrgAdjustmentsComponent · Importar (u5-19, SP33)', () => {
     expect(enter).toHaveBeenCalledOnceWith('STORE_ADMIN', 'norte', '/admin/settings/imports/new');
     expect(open).toHaveBeenCalledOnceWith({ target: 'org_inventory_adjustments', fromOrganization: true });
     expect(enter).toHaveBeenCalledBefore(open);
+  });
+
+  it('quien solo tiene una tienda asignada ve «Importar» y solo esa tienda', async () => {
+    restore = launchTargets(['org_inventory_adjustments']);
+    const root = await render({ stores: [STORES[1]] });
+    expect(importNotice(root)).not.toBeNull();
+    await chooseAction(fixture, 'Importar');
+    const modal = picker().componentInstance as ImportStorePickerModalComponent;
+    expect(modal.isOpen()).toBeTrue();
+    expect(modal.stores()).toEqual([{ slug: 'norte', name: 'Tienda Norte' }]);
   });
 
   it('si la tienda llegó a su límite de sesiones, no navega', async () => {

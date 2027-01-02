@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { EmployeesBulkService } from '../../payroll/employees/employees-bulk.service';
+import { employeeDocumentNumber } from '../../payroll/employees/employee-document.util';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import {
   BulkImportApplyOptions,
@@ -14,6 +15,7 @@ import {
 } from '../bulk-import.types';
 import { failedApplyResults } from '../services/bulk-import-apply-failure';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
+import { ODD_NAME_CODE, oddNameWarning } from '../services/surnames-first';
 
 const CONTRACT_TYPE_MAP: Record<string, string> = {
   indefinido: 'indefinite',
@@ -26,6 +28,9 @@ const CONTRACT_TYPE_MAP: Record<string, string> = {
   service: 'service',
   aprendiz: 'apprentice',
   apprentice: 'apprentice',
+  'obra o labor': 'obra_labor',
+  'obra labor': 'obra_labor',
+  obra_labor: 'obra_labor',
 };
 
 const PAYMENT_FREQ_MAP: Record<string, string> = {
@@ -74,7 +79,7 @@ export class EmployeesBulkImportHandler implements BulkImportEntityHandler {
     const existingByDoc = new Map<string, number>();
     for (const e of existingEmployees) {
       existingByDoc.set(
-        `${(e.document_type || 'CC').toUpperCase()}:${e.document_number.trim().toLowerCase()}`,
+        `${(e.document_type || 'CC').toUpperCase()}:${employeeDocumentNumber(e.document_number)}`,
         e.id,
       );
     }
@@ -90,6 +95,8 @@ export class EmployeesBulkImportHandler implements BulkImportEntityHandler {
         m['last_name'],
         m['full_name'],
       );
+      const oddName = oddNameWarning(m);
+      if (oddName) allIssues.push({ row: row.row_number, field: 'full_name', code: ODD_NAME_CODE, severity: 'warning', message: oddName });
       const docType = (m['document_type'] || 'CC').trim().toUpperCase();
       const docNum = (m['document_number'] || '').trim();
       const hireDate =
@@ -140,7 +147,7 @@ export class EmployeesBulkImportHandler implements BulkImportEntityHandler {
       if (m['phone']) dto.phone = m['phone'].trim();
 
       if (docNum) {
-        docItems.push({ row_number: row.row_number, value: `${docType}:${docNum}` });
+        docItems.push({ row_number: row.row_number, value: `${docType}:${employeeDocumentNumber(docNum)}` });
       }
       parsedRows.push({ row_number: row.row_number, dto });
     }
@@ -224,7 +231,7 @@ export class EmployeesBulkImportHandler implements BulkImportEntityHandler {
         });
       }
 
-      const key = `${item.dto.document_type}:${String(item.dto.document_number).toLowerCase()}`;
+      const key = `${item.dto.document_type}:${employeeDocumentNumber(item.dto.document_number)}`;
       const existingId = existingByDoc.get(key);
       if (existingId && action !== 'skip') {
         action = 'update';

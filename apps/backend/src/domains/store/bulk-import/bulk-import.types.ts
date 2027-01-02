@@ -133,6 +133,12 @@ export interface BulkVariantStockSummary {
   not_loaded_by_reason: Record<string, number>;
 }
 
+/** Columns of the file that say the same price, cost, salary or quantity: the person picks one. */
+export interface RivalColumns {
+  field: string;
+  columns: string[];
+}
+
 export interface BulkImportColumnMapResult {
   entity: BulkImportEntity;
   file_name: string;
@@ -145,6 +151,7 @@ export interface BulkImportColumnMapResult {
   mapped: MappedColumnEntry[];
   unmapped_with_data: string[];
   missing_required: string[][];
+  rivals: RivalColumns[];
   sample_rows: Record<string, string>[];
   untrusted_warnings: UntrustedContentWarning[];
   suggested_uniqueness_rule?: UniquenessRule;

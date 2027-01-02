@@ -6,7 +6,9 @@ import type { BulkLineLookupClient } from '../../../orders/purchase-orders/purch
 import { tenantWhere } from '../../common/import-tenant-sql';
 import { checkImportRunTransition } from '../../contracts/imports-contract';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
+import type { HandwrittenTable } from '../../extract/document/reread-pages';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
+import { openFailedPages } from '../../staging/import-run-view.service';
 import {
   STAGING_IGNORED_TABLE_STATUSES,
   STAGING_UNCONFIRMABLE_TABLE_STATUSES,
@@ -129,7 +131,7 @@ export class ImportDocumentLinesService {
     if (STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(table.status)) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Todavía se está leyendo esta tabla.');
     }
-    await this.assertOnlyDocumentLines(run);
+    await this.assertNothingLeftBehind(run);
 
     const now = new Date();
     const check = checkImportRunTransition(
@@ -211,24 +213,44 @@ export class ImportDocumentLinesService {
   /**
    * «Llevar al asistente» is the primary only when every table that would
    * load goes to an assistant (§14.4): closing a run with other tables would
-   * drop them without loading.
+   * drop them without loading. A page nobody could read, or read by half, holds it too: its
+   * lines would stay out and the run would already be closed.
    */
-  private async assertOnlyDocumentLines(run: StagingRunRecord): Promise<void> {
-    const tables = await this.prisma.withoutScope().import_tables.findMany({
-      where: tenantWhere({ store_id: run.store_id }, { run_id: run.id }),
-      select: { status: true, target_key: true, decided_by: true },
-    });
+  private async assertNothingLeftBehind(run: StagingRunRecord): Promise<void> {
+    const db = this.prisma.withoutScope();
+    const where = tenantWhere({ store_id: run.store_id }, { run_id: run.id });
+    const [allTables, sources] = await Promise.all([
+      db.import_tables.findMany({
+        where,
+        select: {
+          status: true,
+          target_key: true,
+          decided_by: true,
+          source_id: true,
+          table_key: true,
+          locator: true,
+          is_manual: true,
+        },
+      }) as Promise<(HandwrittenTable & { target_key: string | null; decided_by: unknown })[]>,
+      db.import_sources.findMany({ where, select: { id: true, pages_failed_ai: true, pages_pending: true, ai_batches: true } }),
+    ]);
+    const tables = allTables.filter((t) => !isStagingTableReplaced(t));
     const other = tables.some(
       (t) =>
         !!t.target_key &&
         t.target_key !== 'document_lines' &&
-        !isStagingTableReplaced(t) &&
         !STAGING_IGNORED_TABLE_STATUSES.includes(t.status),
     );
     if (other) {
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
         'Esta importación tiene otras tablas por cargar; cárgalas desde el Importador.',
+      );
+    }
+    if (sources.some((source) => openFailedPages(source, tables, true).length > 0)) {
+      throw new VendixHttpException(
+        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+        'Hay páginas que no se pudieron leer. Vuelve a intentarlas, escríbelas a mano o exclúyelas en el Importador antes de llevar las líneas.',
       );
     }
   }

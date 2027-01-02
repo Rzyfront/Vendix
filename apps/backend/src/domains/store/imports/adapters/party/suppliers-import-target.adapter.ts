@@ -12,6 +12,7 @@ import type {
   ImportRunEffect,
   ImportRunItem,
   ImportStagingRow,
+  LaterActivity,
 } from '../../contracts/imports-contract';
 import {
   changeOf,
@@ -51,12 +52,14 @@ import {
   isEmptyValue,
   type PartyDocumentFields,
 } from './import-party-document';
-import { hasIncompleteAddress, incompleteAddressIssue, SUPPLIER_ADDRESS, withdrawAddresses } from './party-existing-address';
+import { hasIncompleteAddress, incompleteAddressIssue, SUPPLIER_ADDRESS, unknownCountryIssue, withdrawAddresses } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
   profileSynonyms,
   recomputeValidation,
 } from './party-import-target.adapter';
+import { parseSupplierState } from '../../../bulk-import/handlers/suppliers-bulk-import.handler';
+import { changedAddresses, supplierAddressOf } from './party-written-address';
 
 const syn = profileSynonyms('suppliers');
 
@@ -223,13 +226,16 @@ const alphanumeric = (value: string): string =>
  * - Undo: a created supplier is archived (`state = archived`, same as
  *   «Eliminar») unless a document of the organization uses it; an updated one
  *   gets its previous values back while nobody changed it after the import.
- *   The address is edited in place by the legacy writer and is not restored; a
- *   chosen row («Actualizar», «Reemplazar») gives the supplier another one, so
- *   the previous one comes back.
+ *   The address of the row is always another record the supplier points to,
+ *   in a table that updates («Crear y actualizar», «Actualizar») as in a
+ *   chosen row: the previous one comes back whole and the new one is taken
+ *   away while nothing else uses it. Somebody edited the new one: the supplier
+ *   is not undone (`changed_after_import`).
  */
 export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks, ImportFileRepeatHooks {
   readonly derivedFields = ['code'] as const;
   readonly fileRepeatCodes = ['tax_id_repeated_in_file'] as const;
+  readonly repeatsAcrossFiles = true;
 
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
     super(inner, prisma, {
@@ -423,24 +429,32 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
    */
   async fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
     const rows = await fileRowsWith(this.prisma.withoutScope() as unknown as ExistingRawClient, scope, 'tax_id', { chosen: true });
+    const order = new Map(rows.map((row, at) => [row.id, at]));
     const pairs = sameDocumentRows(rows, supplierDocument, (row, other) => {
       if (row.existing_id !== null && other.existing_id !== null) return row.existing_id !== other.existing_id;
+      if (row.table_id !== other.table_id) return true;
       const [code, theirs] = [textKey(row.data.code), textKey(other.data.code)];
       return !!code && !!theirs && code !== theirs;
     });
     return new Map(
-      [...pairs].map(([id, { row, other }]) => [
-        id,
-        {
-          field: 'tax_id',
-          code: this.fileRepeatCodes[0],
-          message:
-            row.existing_id !== null && other.existing_id !== null
-              ? `La ${fileRowOf(other, row)} deja el mismo NIT en otro proveedor que ya tienes: los dos quedan con ese NIT. Corrige el que no sea.`
-              : `La ${fileRowOf(other, row)} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`,
-          severity: 'warning' as const,
-        },
-      ]),
+      [...pairs].map(([id, { row, other }]) => {
+        const [code, theirs] = [textKey(row.data.code), textKey(other.data.code)];
+        const differentCode = !!code && !!theirs && code !== theirs;
+        return [
+          id,
+          {
+            field: 'tax_id',
+            code: this.fileRepeatCodes[0],
+            message:
+              row.existing_id !== null && other.existing_id !== null
+                ? `La ${fileRowOf(other, row)} deja el mismo NIT en otro proveedor que ya tienes: los dos quedan con ese NIT. Corrige el que no sea.`
+                : differentCode
+                  ? `La ${fileRowOf(other, row)} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`
+                  : `La ${fileRowOf(other, row)} trae este mismo proveedor y se carga ${order.get(other.id)! < order.get(row.id)! ? 'primero' : 'después'}. Si es el mismo, excluye solo una de las dos.`,
+            severity: 'warning' as const,
+          },
+        ];
+      }),
     );
   }
 
@@ -487,7 +501,15 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     return out;
   }
 
-  /** The address a repeated row added goes with its item (§18.4.3). */
+  protected override undoUses(): CreatedDependentsSpec {
+    return SUPPLIER_PROBE_DEPENDENTS;
+  }
+
+  protected override extraLaterActivity(probe: PosteriorActivityProbe, items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    return changedAddresses(probe, items, supplierAddressOf, ctx);
+  }
+
+  /** The address the row added goes with its item (§9.3, §18.4.3). */
   protected override revertEffects(item: ImportRunItem, effects: ImportRunEffect[], ctx: RevertCtx): Promise<void> {
     return withdrawAddresses(effects, item.store_id, ctx);
   }
@@ -571,8 +593,20 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     scope: ImportValidateScope,
   ): ImportRowIssue[] {
     const issues = super.validateRowData(row, scope);
+    if (!isEmptyValue(row.data.state) && parseSupplierState(row.data.state) === null) {
+      issues.push({
+        field: 'state',
+        code: 'unknown_supplier_state',
+        message: `Estado «${String(row.data.state).trim()}» no reconocido: usa «Activo» o «Inactivo» (sin corregirlo, un proveedor nuevo queda activo).`,
+        severity: 'warning',
+      });
+    }
     // The supplier goes in without an address, never with half of one (D21).
     if (hasIncompleteAddress(row.data, SUPPLIER_ADDRESS)) issues.push(incompleteAddressIssue(row.data, SUPPLIER_ADDRESS));
+    else {
+      const country = unknownCountryIssue(row.data, 'country_code');
+      if (country) issues.push(country);
+    }
     return issues;
   }
 }

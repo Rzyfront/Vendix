@@ -117,18 +117,18 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     (await previewSheets(store, target_key, fields, [rows]))[0];
 
   /** One file with several sheets of the same module. */
-  async function previewSheets(store: SpecStore, target_key: ImportTargetKey, fields: string[], sheets: Cells[][]): Promise<Preview[]> {
+  async function previewSheets(store: SpecStore, target_key: ImportTargetKey, fields: string[], sheets: Cells[][], movement = 'create'): Promise<Preview[]> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const run = await db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready' } });
     const source = await db().import_sources.create({
       data: { ...tenant, run_id: run.id, file_name: 'lista.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
     const out: Preview[] = [];
-    for (const [index, rows] of sheets.entries()) out.push(await addSheet(store, run, source.id, target_key, fields, rows, index + 1));
+    for (const [index, rows] of sheets.entries()) out.push(await addSheet(store, run, source.id, target_key, fields, rows, index + 1, movement));
     return out;
   }
 
-  async function addSheet(store: SpecStore, run: any, source_id: number, target_key: ImportTargetKey, fields: string[], rows: Cells[], sheet: number): Promise<Preview> {
+  async function addSheet(store: SpecStore, run: any, source_id: number, target_key: ImportTargetKey, fields: string[], rows: Cells[], sheet: number, movement = 'create'): Promise<Preview> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const table = await db().import_tables.create({
       data: {
@@ -138,7 +138,7 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
         table_key: `s${sheet}`,
         locator: `Hoja ${sheet}`,
         target_key,
-        movement: 'create',
+        movement,
         status: 'ready',
         layout: 'grid',
         column_map: fields.map((field, column_index) => ({
@@ -805,14 +805,36 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect((await all()).slice(1)).toEqual(['create', 'skip:name', 'skip:name']);
   });
 
-  it('un archivo distinto de la misma importación no se compara con este', async () => {
+  it('dos archivos de la misma importación también comparan repetidos y homónimos entre sí (M11)', async () => {
     const a = await createStore('A');
+    // Customers: homonym across two files names the first file.
     const p = await preview(a, 'customers', ['first_name', 'phone'], [['María', '3001112233']]);
     const other = await db().import_sources.create({
       data: { store_id: a.store_id, organization_id: a.organization_id, run_id: p.run.id, file_name: 'otra.xlsx', sha256: 'b'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
     const q = await addSheet(a, p.run, other.id, 'customers', ['first_name', 'phone'], [['María', '3001112233']], 1);
-    expect(states(await rowsOf(a, q))).toEqual(['create']);
+    const qRows = await rowsOf(a, q);
+    expect(states(qRows)).toEqual(['skip:name']);
+    expect(qRows[0].issues[0].message).toContain('del archivo «lista.xlsx»');
+
+    // Products: duplicate SKU across two files is flagged on the second file.
+    const prodA = await preview(a, 'products', ['name', 'sku', 'base_price'], [['Café', 'CAF-X1', 1000]]);
+    const otherProd = await db().import_sources.create({
+      data: { store_id: a.store_id, organization_id: a.organization_id, run_id: prodA.run.id, file_name: 'sede_sur.xlsx', sha256: 'c'.repeat(64), size_bytes: 1, storage_status: 'stored' },
+    });
+    const prodB = await addSheet(a, prodA.run, otherProd.id, 'products', ['name', 'sku', 'base_price'], [['Café sur', 'CAF-X1', 1200]], 1);
+    const prodBRows = await rowsOf(a, prodB);
+    expect(codes(prodBRows[0])).toContain('sku_repeated_in_file');
+
+    // Suppliers: duplicate NIT across two files is flagged on the second file.
+    const supNit = nit();
+    const supA = await preview(a, 'suppliers', ['name', 'tax_id'], [['Prov Norte', supNit]]);
+    const otherSup = await db().import_sources.create({
+      data: { store_id: a.store_id, organization_id: a.organization_id, run_id: supA.run.id, file_name: 'prov_sur.xlsx', sha256: 'd'.repeat(64), size_bytes: 1, storage_status: 'stored' },
+    });
+    const supB = await addSheet(a, supA.run, otherSup.id, 'suppliers', ['name', 'tax_id'], [['Prov Sur', supNit]], 1);
+    const supBRows = await rowsOf(a, supB);
+    expect(codes(supBRows[0])).toContain('tax_id_repeated_in_file');
   });
 
   // ─── Tiendas y organizaciones ───────────────────────────────────────────
@@ -827,7 +849,7 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(result.rows[0].match).toEqual({ by: 'document', other_store: true });
     expect(result.rows[1].match).toEqual({ by: 'email', other_store: true });
     expect(result.rows[0]).not.toHaveProperty('changes');
-    expect(result.rows[0].issues[0].message).toBe('Ya existe en otra tienda de tu organización. Podrás agregarlo a esta tienda en la próxima versión.');
+    expect(result.rows[0].issues[0].message).toBe('Ya existe en otra tienda de tu organización. Elige «Actualizar» para agregarlo a esta tienda, sin cambiar sus datos.');
     const answer = JSON.stringify(result.rows.slice(0, 2));
     for (const hidden of ['Secreta', 'Reservada', '3209998877', `:${secret.id}`]) expect(answer).not.toContain(hidden);
     // The name is only compared inside the store: it would tell who is in the other one.
@@ -1110,6 +1132,14 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(await warned()).toEqual([expect.stringContaining('fila 2 de «Hoja 2», que se carga primero'), undefined]);
   });
 
+  it('el mismo proveedor en dos hojas: una dice que la otra va primero y la otra que va después', async () => {
+    const a = await createStore('A');
+    const [id, code] = [nit(), `PR-${uid()}`];
+    const [one, two] = await previewSheets(a, 'suppliers', ['name', 'code', 'tax_id'], [[['Granos', code, id]], [['Granos', code, id]]]);
+    const warned = [await rowsOf(a, one), await rowsOf(a, two)].map(([row]) => row.issues.find((i) => i.code === 'tax_id_repeated_in_file')?.message);
+    expect(warned).toEqual([expect.stringContaining('se carga después. Si es el mismo, excluye solo una'), expect.stringContaining('se carga primero. Si es el mismo, excluye solo una')]);
+  });
+
   it('el aviso de repetido entre dos hojas aparece y se va igual al editar en cualquiera de las dos', async () => {
     const a = await createStore('A');
     const [sku, other] = [`E-${uid()}`, `E-${uid()}`];
@@ -1124,5 +1154,73 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(await warned()).toEqual([false, true]);
     await edit(a, two, 0, { '1': other });
     expect(await warned()).toEqual([false, false]);
+  });
+
+  // ─── Conteos ─────────────────────────────────────────────────────────────
+
+  /** A product with 7 units in the warehouse of the store. */
+  async function counted(store: SpecStore): Promise<any> {
+    const created = await product(store);
+    const location = await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+    await db().stock_levels.create({ data: { product_id: created.id, location_id: location.id, quantity_on_hand: 7, quantity_available: 7, quantity_reserved: 0 } });
+    return created;
+  }
+  const onHand = async (p: any) => Number((await db().stock_levels.findFirstOrThrow({ where: { product_id: p.id } })).quantity_on_hand);
+
+  it('un producto repetido en una hoja de conteo: «Quedarme con la última» carga la última', async () => {
+    const a = await createStore('A');
+    const [twice, once] = [await counted(a), await counted(a)];
+    const [p] = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[twice.sku, 8], [once.sku, 10], [twice.sku, 12]]], 'stock_count');
+    const rows = await rowsOf(a, p);
+    expect(rows.map((row) => [row.action, codes(row).includes('duplicate_in_file')])).toEqual([['skip', true], ['create', false], ['create', false]]);
+    // Reading the table again says the same.
+    await inStore(a, async () => validation.revalidateTable(await current(p), p.table_id));
+    expect((await rowsOf(a, p)).map((row) => row.action)).toEqual(['skip', 'create', 'create']);
+    await load(a, p);
+    expect([await onHand(twice), await onHand(once)]).toEqual([12, 10]);
+  });
+
+  it('un producto contado en dos hojas: la segunda avisa que queda solo su cantidad', async () => {
+    const a = await createStore('A');
+    const [both, alone] = [await counted(a), await counted(a)];
+    const [one, two] = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[both.sku, 5], [alone.sku, 2]], [[both.sku, 4]]], 'stock_count');
+    const warned = async () => [...(await rowsOf(a, one)), ...(await rowsOf(a, two))].map((row) => row.issues.find((i) => i.code === 'counted_in_another_sheet')?.message);
+    expect(await warned()).toEqual([undefined, undefined, expect.stringContaining('fila 2 de «Hoja 1»')]);
+    await exclude(a, one, 0, true);
+    expect(await warned()).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('un producto contado en dos archivos avisa, y deja de avisar cuando se quita el otro archivo', async () => {
+    const a = await createStore('A');
+    const p = await counted(a);
+    const [one] = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[p.sku, 10]]], 'stock_count');
+    const run = await current(one);
+    const tenant = { store_id: a.store_id, organization_id: a.organization_id };
+    const source = await db().import_sources.create({
+      data: { ...tenant, run_id: run.id, file_name: 'conteo-mostrador.csv', sha256: 'b'.repeat(64), size_bytes: 1, storage_status: 'stored' },
+    });
+    const two = await addSheet(a, run, source.id, 'inventory_adjustments', ['sku', 'quantity'], [[p.sku, 5]], 1, 'stock_count');
+    const warned = async () => [...(await rowsOf(a, one)), ...(await rowsOf(a, two))].map((row) => row.issues.find((i) => i.code === 'counted_in_another_sheet')?.message);
+    expect(await warned()).toEqual([undefined, expect.stringContaining('fila 2 del archivo «lista.xlsx», hoja «Hoja 1»')]);
+    await db().import_staging_rows.deleteMany({ where: { table_id: one.table_id } });
+    await inStore(a, async () => validation.syncFileRepeats(await current(two)));
+    expect((await rowsOf(a, two))[0].issues.map((i) => i.code)).not.toContain('counted_in_another_sheet');
+  });
+
+  it('en una hoja, el mismo SKU escrito «AB» y «ab» lejos uno del otro también avisa', async () => {
+    const a = await createStore('A');
+    const p = await counted(a);
+    const far = Array.from({ length: 520 }, (_, i): Cells => [`NO-EXISTE-${i}`, 1]);
+    const [sheet] = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[p.sku.toUpperCase(), 10], ...far, [p.sku.toLowerCase(), 5]]], 'stock_count');
+    const last = await db().import_staging_rows.findFirstOrThrow({ where: { table_id: sheet.table_id }, orderBy: { row_number: 'desc' } });
+    expect(last.errors.map((i: any) => i.message)).toEqual([expect.stringContaining('contado en la fila 2:')]);
+  });
+
+  it('un ajuste suma: el mismo producto en dos hojas no avisa nada', async () => {
+    const a = await createStore('A');
+    const p = await counted(a);
+    const sheets = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[p.sku, 5], [p.sku, 1]], [[p.sku, 4]]], 'stock_adjustment');
+    const rows = (await Promise.all(sheets.map((sheet) => rowsOf(a, sheet)))).flat();
+    expect(rows.map((row) => [row.action, codes(row).filter((code) => /duplicate|another_sheet/.test(code))])).toEqual([['create', []], ['create', []], ['create', []]]);
   });
 });

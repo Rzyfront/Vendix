@@ -304,7 +304,7 @@ export class OrgLocationsService {
     const { address, ...locationData } = dto;
 
     return this.orgPrisma.$transaction(async (tx: any) => {
-      const data: any = { ...locationData };
+      const data: any = { ...locationData, updated_at: new Date() };
 
       // Always normalize: when central, force store_id = null.
       if (data.is_central_warehouse === true) {

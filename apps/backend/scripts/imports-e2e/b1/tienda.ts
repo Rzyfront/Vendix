@@ -347,6 +347,17 @@ export class Base {
        WHERE p.store_id = $1 AND ($2::int IS NULL OR s.location_id = $2)`,
       [this.t.store_id, bodega ?? null],
     );
+  /** Productos que la carga dejó sin inventario: la importación, la fila y el motivo guardado con ella. */
+  async sinInventario(publicId: string): Promise<{ importacion: number; fila: number; codigo: string; motivo: string | null; mensaje: string }[]> {
+    const { rows } = await this.e.sql.query(
+      `SELECT r.id AS importacion, s.row_number AS fila, i.aviso ->> 'code' AS codigo, i.aviso ->> 'reason' AS motivo, i.aviso ->> 'message' AS mensaje
+       FROM import_runs r JOIN import_staging_rows s ON s.run_id = r.id
+       CROSS JOIN LATERAL jsonb_array_elements(s.errors) AS i(aviso)
+       WHERE r.public_id = $1 AND r.store_id = $2 AND i.aviso ->> 'code' = 'stock_not_loaded' ORDER BY s.row_number LIMIT 50`,
+      [publicId, this.t.store_id],
+    );
+    return rows;
+  }
   /** Asientos del inventario: cuántos, y la suma del débito. */
   async asientos(): Promise<{ n: number; total: number; descuadrados: number }> {
     const { rows } = await this.e.sql.query(

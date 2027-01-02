@@ -3,13 +3,17 @@ import {
   headerKey,
   mapColumnsBySynonyms,
   missingRequiredGroups,
+  titleKey,
   unmappedHeadersWithData,
 } from '@common/ai-ingest/sheets/column-mapper';
+import { givesWay, isAmountField, neverTakes, saysMoney } from '@common/ai-ingest/sheets/column-title-rules';
+import { SURNAMES_FIRST_TITLES, surnamesFirst, withSplitName } from './surnames-first';
 import {
   BulkImportDuplicateGroup,
   BulkImportDuplicateResolution,
   BulkImportEntity,
   MappedColumnEntry,
+  RivalColumns,
   UniquenessRule,
   UntrustedContentWarning,
 } from '../bulk-import.types';
@@ -39,6 +43,18 @@ export interface EntityColumnProfile {
   primaryUniqueField?: string;
 }
 
+/** One column with the whole name of a person: neither its first name nor its last one. */
+export const WHOLE_NAME_TITLES: readonly string[] = [
+  'nombres y apellidos',
+  'nombre y apellido',
+  'nombre y apellidos',
+  'nombres apellidos',
+  'nombre apellido',
+  // «Nombre(s) y apellido(s)».
+  'nombre s y apellido s',
+  ...SURNAMES_FIRST_TITLES,
+];
+
 /**
  * Header profiles with Spanish and English synonyms for every Vex bulk entity (F4, FV8).
  * Keys are canonical internal field names; synonym matching runs through `headerKey`
@@ -57,7 +73,13 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'articulo',
           'item',
           'titulo',
-          'referencia nombre',
+          'nombre articulo',
+          'nombre item',
+          'nombre comercial',
+          'nombre productos',
+          'descripcion producto',
+          'descripcion articulo',
+          'descripcion item',
           'name',
           'product',
           'product name',
@@ -68,8 +90,17 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'codigo',
           'cod',
           'codigo producto',
+          'codigo articulo',
+          'codigo item',
+          'codigo interno',
+          'cod producto',
+          'cod articulo',
+          'sku producto',
           'referencia',
+          'referencia producto',
+          'referencia articulo',
           'ref',
+          'ref producto',
           'clave',
           'id producto',
           'code',
@@ -85,6 +116,28 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'valor venta',
           'valor unitario',
           'precio unitario',
+          'precio al publico',
+          'precio publico',
+          'precio venta al publico',
+          'precio venta publico',
+          'precio venta unitario',
+          'precio venta actual',
+          'precio detal',
+          'precio al detal',
+          'precio venta detal',
+          'precio actual',
+          'precio fijo',
+          'precio normal',
+          'precio producto',
+          'precio unidad',
+          'precio por unidad',
+          'precio x unidad',
+          'precio und',
+          'precio x und',
+          'valor unidad',
+          'valor producto',
+          'valor publico',
+          'valor al publico',
           'tarifa',
           'price',
           'base price',
@@ -98,6 +151,35 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'costo unitario',
           'precio compra',
           'precio de compra',
+          'precio unitario compra',
+          'precio compra unitario',
+          'precio ultima compra',
+          'ultimo precio compra',
+          'precio compra sin iva',
+          'precio adquisicion',
+          'valor compra',
+          'valor unitario compra',
+          'valor costo',
+          'valor unitario costo',
+          'valor costo unitario',
+          'valor adquisicion',
+          'costo actual',
+          'costo producto',
+          'costo promedio',
+          'costo compra',
+          'costo adquisicion',
+          'costo unidad',
+          'costo por unidad',
+          'costo x unidad',
+          'costo und',
+          'costo x und',
+          'costo sin iva',
+          'costo s iva',
+          'costo antes iva',
+          'costo unitario sin iva',
+          'ultimo costo',
+          'costo ultimo',
+          'costo ultima compra',
           'compra',
           'cost',
           'cost price',
@@ -116,6 +198,32 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'qty',
           'quantity',
           'stock inicial',
+          'stock actual',
+          'stock disponible',
+          'existencia actual',
+          'existencias actuales',
+          'inventario actual',
+          'inventario inicial',
+          'inventario disponible',
+          'cantidad actual',
+          'cantidad disponible',
+          'cantidad existente',
+          'cantidad inicial',
+          'cantidad en stock',
+          'cantidad en inventario',
+          'cantidad stock',
+          'cantidad inventario',
+          'saldo actual',
+          'saldo inventario',
+          // What was counted goes before what the system said.
+          'conteo',
+          'conteo fisico',
+          'cantidad contada',
+          'cantidad fisica',
+          'existencia fisica',
+          'existencias fisicas',
+          'inventario fisico',
+          'stock fisico',
         ],
         barcode: [
           'codigo barras',
@@ -125,7 +233,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'upc',
           'barcode',
         ],
-        brand_name: ['marca', 'brand', 'fabricante'],
+        brand_name: ['marca', 'marca producto', 'nombre marca', 'brand', 'fabricante'],
         category_names: [
           'categoria',
           'categorias',
@@ -166,7 +274,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
         ],
         is_on_sale: ['en oferta', 'oferta', 'promocion', 'on sale'],
         sale_price: ['precio oferta', 'precio promocion', 'promo price'],
-        tax_category_names: ['impuesto', 'impuestos', 'iva', 'tax', 'taxes'],
+        tax_category_names: ['impuesto', 'impuestos', 'iva', 'tipo iva', 'porcentaje iva', 'tarifa iva', 'tipo impuesto', 'porcentaje impuesto', 'tax', 'taxes'],
         weight: ['peso', 'weight'],
         // F7: Variant hierarchy & attribute columns
         parent_sku: [
@@ -203,12 +311,20 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
     customers: {
       entity: 'customers',
       synonyms: {
-        first_name: ['nombre', 'nombres', 'primer nombre', 'first name'],
-        last_name: ['apellido', 'apellidos', 'last name'],
+        first_name: ['nombre', 'nombres', 'primer nombre', 'nombre s', 'nombre comercial', 'first name'],
+        last_name: ['apellido', 'apellidos', 'primer apellido', 'last name'],
         full_name: [
+          ...WHOLE_NAME_TITLES,
           'nombre completo',
           'cliente',
+          'nombre cliente',
+          'nombres cliente',
+          'nombre completo cliente',
           'razon social o nombre',
+          'nombre o razon social',
+          // «Nombre / Razón social».
+          'nombre razon social',
+          'nombres o razon social',
           'full name',
           'customer',
           'customer name',
@@ -217,6 +333,8 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
         document_type: [
           'tipo documento',
           'tipo de documento',
+          'tipo de identificacion',
+          'tipo identificacion',
           'tipo doc',
           'tipo id',
           'document type',
@@ -229,6 +347,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'nit',
           'cc',
           'identificacion',
+          'numero de identificacion',
           'rut',
           'doc',
           'document number',
@@ -247,7 +366,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
         person_type: ['tipo persona', 'persona', 'person type'],
         legal_name: ['razon social', 'empresa', 'compania', 'legal name', 'company'],
         verification_digit: ['dv', 'digito verificacion', 'verification digit'],
-        location_name: ['nombre sede', 'sede', 'sucursal', 'location name'],
+        location_name: ['nombre sede', 'sede', 'nombre sucursal', 'sucursal', 'location name'],
         address_line_1: [
           'direccion',
           'direccion 1',
@@ -263,7 +382,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'interior',
           'address line 2',
         ],
-        city: ['ciudad', 'municipio', 'city'],
+        city: ['ciudad', 'municipio', 'nombre ciudad', 'nombre municipio', 'ciudad residencia', 'city'],
         state: ['departamento', 'estado', 'provincia', 'state'],
         country: ['pais', 'country'],
         municipality_code: ['codigo municipio', 'dane', 'municipality code'],
@@ -301,6 +420,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'razon social',
           'empresa',
           'nombre proveedor',
+          'nombre razon social',
           'name',
           'supplier',
           'supplier name',
@@ -334,6 +454,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'tax id',
           'documento',
           'identificacion',
+          'numero de identificacion',
           'numero documento',
           'cedula',
         ],
@@ -645,8 +766,8 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
       entity: 'employees',
       synonyms: {
         first_name: ['nombre', 'nombres', 'first name'],
-        last_name: ['apellido', 'apellidos', 'last name'],
-        full_name: ['nombre completo', 'empleado', 'colaborador', 'full name'],
+        last_name: ['apellido', 'apellidos', 'primer apellido', 'last name'],
+        full_name: [...WHOLE_NAME_TITLES, 'nombre completo', 'empleado', 'colaborador', 'full name'],
         document_type: ['tipo documento', 'tipo doc', 'document type'],
         document_number: [
           'numero documento',
@@ -667,12 +788,17 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
         base_salary: [
           'salario',
           'salario base',
+          'salario basico',
+          'salario actual',
+          'salario mensual',
+          'sueldo basico',
+          'sueldo actual',
           'sueldo',
           'basico',
           'base salary',
           'salary',
         ],
-        position: ['cargo', 'puesto', 'rol laboral', 'position'],
+        position: ['cargo', 'nombre cargo', 'puesto', 'rol laboral', 'position'],
         department: ['departamento', 'area', 'department'],
         cost_center: ['centro costo', 'centro de costos', 'cost center'],
         payment_frequency: [
@@ -681,10 +807,10 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'periodo pago',
           'payment frequency',
         ],
-        bank_name: ['banco', 'bank', 'bank name'],
+        bank_name: ['banco', 'nombre banco', 'entidad bancaria', 'bank', 'bank name'],
         bank_account_number: ['numero cuenta', 'cuenta', 'account number'],
         bank_account_type: ['tipo cuenta', 'account type'],
-        health_provider: ['eps', 'salud', 'health provider'],
+        health_provider: ['eps', 'nombre eps', 'salud', 'health provider'],
         pension_fund: ['fondo pension', 'pension', 'afp', 'pension fund'],
         arl_risk_level: ['nivel riesgo arl', 'riesgo arl', 'arl', 'arl risk level'],
         severance_fund: ['fondo cesantias', 'cesantias', 'severance fund'],
@@ -711,6 +837,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
       entity: 'memberships',
       synonyms: {
         full_name: [
+          ...WHOLE_NAME_TITLES,
           'nombre completo',
           'socio',
           'miembro',
@@ -896,6 +1023,9 @@ export class BulkColumnMapperService {
    * 1. Explicit caller overrides (`column_mapping`), validated against entity fields.
    * 2. Deterministic synonym matching (`mapColumnsBySynonyms`).
    * 3. Content-based inference for still-unmapped columns (never overrides 1 or 2).
+   *
+   * `rivals`: two columns with a title of the list of one price, cost, salary
+   * or quantity. Which one the store uses is for the person to say (QUI-1471).
    */
   mapHeaders(
     entity: BulkImportEntity,
@@ -907,6 +1037,7 @@ export class BulkColumnMapperService {
     headerToField: Map<string, string>;
     unmapped_with_data: string[];
     missing_required: string[][];
+    rivals: RivalColumns[];
   } {
     const profile = this.getProfile(entity);
     const validFields = new Set(Object.keys(profile.synonyms));
@@ -954,7 +1085,13 @@ export class BulkColumnMapperService {
         remainingSynonyms[field] = syns;
       }
     }
-    let synMap = mapColumnsBySynonyms(remainingHeaders, remainingSynonyms);
+    const takes = (header: string, field: string): boolean | 'last' => {
+      if (neverTakes(header, field)) return false;
+      // «Descripción» is the name of the product only when no other column is.
+      const describes = entity === 'products' && field === 'name' && titleKey(header) === 'descripcion';
+      return describes || givesWay(header, field, headers) ? 'last' : true;
+    };
+    let synMap = mapColumnsBySynonyms(remainingHeaders, remainingSynonyms, takes);
     // Un parecido parcial no vale para estos campos: se reparte sin ellos. La
     // columna descartada tampoco se adivina por contenido («Tipo de precio»
     // con 1, 2, 3 no son existencias).
@@ -963,13 +1100,13 @@ export class BulkColumnMapperService {
       const header = [...synMap].find(([, f]) => f === field)?.[0];
       if (
         header === undefined ||
-        profile.synonyms[field].some((s) => headerKey(s) === headerKey(header))
+        profile.synonyms[field].some((s) => titleKey(s) === titleKey(header))
       ) {
         continue;
       }
       discardedHeaders.add(header);
       delete remainingSynonyms[field];
-      synMap = mapColumnsBySynonyms(remainingHeaders, remainingSynonyms);
+      synMap = mapColumnsBySynonyms(remainingHeaders, remainingSynonyms, takes);
     }
     for (const [header, field] of synMap.entries()) {
       headerToField.set(header, field);
@@ -981,6 +1118,16 @@ export class BulkColumnMapperService {
         confidence: 0.95,
       });
     }
+    const isListed = (header: string, field: string) => profile.synonyms[field].some((s) => titleKey(s) === titleKey(header));
+    const rivals: RivalColumns[] = [];
+    for (const [header, field] of synMap) {
+      if (!isAmountField(field) || !isListed(header, field)) continue;
+      const others = unmappedHeadersWithData(remainingHeaders, headerToField, sampleRows)
+        .filter((other) => isListed(other, field) && takes(other, field) === takes(header, field));
+      if (others.length) rivals.push({ field, columns: remainingHeaders.filter((h) => h === header || others.includes(h)) });
+      // Nor is the one that waits for the answer guessed by its content as something else.
+      others.forEach((other) => discardedHeaders.add(other));
+    }
 
     // 3. Content-based inference for still-unmapped headers with data
     const sample = sampleRows.slice(0, 30);
@@ -991,7 +1138,7 @@ export class BulkColumnMapperService {
       let bestRatio = 0;
 
       for (const header of stillUnmapped) {
-        if (headerToField.has(header) || discardedHeaders.has(header)) continue;
+        if (headerToField.has(header) || discardedHeaders.has(header) || neverTakes(header, field) || (hint === 'code' && saysMoney(header))) continue;
         const values = sample
           .map((r) => (r[header] ?? '').trim())
           .filter((v) => v.length > 0);
@@ -1024,6 +1171,7 @@ export class BulkColumnMapperService {
       headerToField,
       unmapped_with_data: unmapped,
       missing_required: missing,
+      rivals,
     };
   }
 
@@ -1042,7 +1190,8 @@ export class BulkColumnMapperService {
         }
       }
     }
-    return out;
+    const title = [...headerToField].find(([, field]) => field === 'full_name')?.[0];
+    return title !== undefined && surnamesFirst(title) ? withSplitName(out) : out;
   }
 
   /**
@@ -1245,10 +1394,10 @@ export class BulkColumnMapperService {
     if (typeof raw === 'boolean') return raw;
     if (raw === null || raw === undefined) return null;
     const norm = headerKey(String(raw));
-    if (['si', 'yes', 'true', '1', 'activo', 'activa', 's', 'y'].includes(norm)) {
+    if (['si', 'yes', 'true', 'verdadero', '1', 'activo', 'activa', 's', 'y'].includes(norm)) {
       return true;
     }
-    if (['no', 'false', '0', 'inactivo', 'inactiva', 'n'].includes(norm)) {
+    if (['no', 'false', 'falso', '0', 'inactivo', 'inactiva', 'n'].includes(norm)) {
       return false;
     }
     return null;

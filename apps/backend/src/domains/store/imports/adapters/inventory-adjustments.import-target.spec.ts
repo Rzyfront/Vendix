@@ -1,6 +1,8 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   closeTwoStoreHarness,
   describeTwoStores,
@@ -113,6 +115,20 @@ describe('InventoryAdjustmentsImportTarget · contract', () => {
     expect(positive.parsed).toBeUndefined();
   });
 
+  it('QUI-1471 · sin bodega, el SKU solo es lo que se repite en un conteo; dos ajustes del mismo producto son dos', () => {
+    const key = (data: Record<string, unknown>, movement: 'stock_count' | 'stock_adjustment' | null) => target.matchKeyOf(data, movement);
+    expect(key({ sku: 'A1 ', quantity: '5' }, 'stock_count')).toBe(key({ sku: 'A1', quantity: '8', location: '' }, 'stock_count'));
+    // A store may have both as two products.
+    expect(key({ sku: 'A1' }, 'stock_count')).not.toBe(key({ sku: 'a1' }, 'stock_count'));
+    expect(key({ sku: 'A1' }, 'stock_count')).not.toBeNull();
+    // With its warehouse, the two of them: another warehouse is another count.
+    expect(key({ sku: 'A1', location: 'Norte' }, 'stock_count')).toBe(key({ sku: 'A1', location: 'NORTE ' }, 'stock_count'));
+    expect(key({ sku: 'A1', location: 'Norte' }, 'stock_count')).not.toBe(key({ sku: 'A1', location: 'Sur' }, 'stock_count'));
+    // No key, and not the one of `matchKeys` either: the card said one row stayed and both loaded.
+    expect(key({ sku: 'A1' }, 'stock_adjustment')).toBe('');
+    expect(key({ sku: 'A1', location: 'Norte' }, 'stock_adjustment')).toBe('');
+  });
+
   it('validateRows never guesses the movement: missing → waits for the card; foreign → error', async () => {
     const row = {
       id: 7, table_id: 't1', row_ref: '1:s1:2', row_number: 2,
@@ -165,6 +181,42 @@ describe('InventoryAdjustmentsImportTarget · contract', () => {
   });
 });
 
+describe('InventoryAdjustmentsImportTarget · un producto que se lleva en gramos (u5-60)', () => {
+  const target = new InventoryAdjustmentsImportTarget({} as never, {} as never, {} as never);
+  const g = { code: 'g', dimension: 'mass', factor_to_base: 1 };
+  const units = new Map([g, { code: 'kg', dimension: 'mass', factor_to_base: 1000 }].map((unit) => [unit.code, unit]));
+  const read = (quantity: string, movement: MovementKind, data: Record<string, unknown> = {}) => {
+    const row = { id: 1, data: { sku: 'QUESO', quantity, ...data } };
+    const columns = new Map([[1, [{ field: 'stock_quantity', header: 'Cantidad', text: quantity }]]]);
+    return (target as any).inStockUnit(row, movement, g, { columns, decimal: null, units });
+  };
+
+  it.each([
+    ['stock_count', '10', 10, 'Este producto lleva su inventario en g: la cantidad se lee como 10 g.'],
+    ['stock_count', '10 kg', 10_000, '10 kg entran como 10.000 g.'],
+    ['stock_adjustment', '-7,5 kg', -7_500, '-7,5 kg entran como -7.500 g.'],
+  ] as const)('%s con «%s» se lee como %s g y se dice', (movement, quantity, loaded, message) => {
+    const { parsed, issues, data } = read(quantity, movement);
+    expect(parsed.quantity).toBe(loaded);
+    expect(issues).toEqual([expect.objectContaining({ field: 'quantity', severity: 'warning', message })]);
+    // As the file says it too: what the report that compares with the previous system adds up (u6-13).
+    const said = Number(quantity.replace(' kg', '').replace(',', '.'));
+    expect(data.__stocked).toEqual({ unit: 'g', from: { quantity, unit_cost: undefined }, file: { quantity: said, value: null } });
+  });
+
+  it.each([['7,5', 'stock_unit_required'], ['10 caja', 'stock_unit_not_converted'], ['0,0005 kg', 'measure_not_exact']])('«%s» queda en error con su motivo', (quantity, code) => {
+    const { parsed, issues, data } = read(quantity, 'stock_count');
+    expect([parsed, data]).toEqual([undefined, undefined]);
+    expect(issues).toEqual([expect.objectContaining({ field: 'quantity', code, severity: 'error' })]);
+  });
+
+  it('el costo de un inventario inicial en kilos entra por gramo', () => {
+    const { parsed, data } = read('10 kg', 'initial_stock', { unit_cost: 21_000 });
+    expect(parsed).toMatchObject({ quantity: 10_000, unit_cost: 21 });
+    expect(data.__stocked.from).toEqual({ quantity: '10 kg', unit_cost: 21_000 });
+  });
+});
+
 // ─── Postgres (two stores) ───────────────────────────────────────────────────
 
 type Method = 'weighted_average' | 'fifo';
@@ -203,12 +255,25 @@ interface World {
   all<T>(sql: Prisma.Sql): Promise<T[]>;
 }
 
+interface PlanNode {
+  'Actual Rows': number;
+  'Actual Loops': number;
+  'Rows Removed by Filter'?: number;
+  'Rows Removed by Join Filter'?: number;
+  Plans?: PlanNode[];
+}
+
+/** Rows every node of a measured plan went through. */
+const rowsRead = (node: PlanNode): number =>
+  (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0) + (node['Rows Removed by Join Filter'] ?? 0)) * node['Actual Loops'] +
+  (node.Plans ?? []).reduce((sum, child) => sum + rowsRead(child), 0);
+
 let seq = 0;
 const uid = () => `${process.pid}-${Date.now().toString(36)}-${++seq}`;
 
 async function world(
   h: TwoStoreHarness,
-  options: { method?: Method; store?: HarnessStore } = {},
+  options: { method?: Method; store?: HarnessStore; opening?: () => { balanceNow: jest.Mock; loadedWithoutEntry?: jest.Mock; readsBooks?: jest.Mock } } = {},
 ): Promise<World> {
   const store = options.store ?? h.a;
   const tx = h.tx;
@@ -267,6 +332,8 @@ async function world(
     prisma,
     adjustments,
     reversal as never,
+    undefined,
+    options.opening as never,
   );
   const run = await h.createRun(store);
   const context = {
@@ -472,6 +539,22 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
 
   // ── Load ───────────────────────────────────────────────────────────────────
 
+  it('un producto en gramos cuya fila no se leyó en gramos no se carga: su existencia queda igual (u5-60)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const [gram] = await w.all<{ id: number }>(Prisma.sql`SELECT id FROM units_of_measure WHERE code = 'g' LIMIT 1`);
+      const uom = gram?.id ?? ((await h.insert('units_of_measure', { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: 1, is_base: true, updated_at: new Date() })) as number);
+      const id = await w.product({ sku: 'QUESO-G', stock_uom_id: uom });
+      await w.stock(id, 12_375, 21);
+      const unread = await w.load('stock_count', [{ sku: 'QUESO-G', quantity: 10 }], { existing: true });
+      expect(unread.results[0]).toMatchObject({ status: 'error' });
+      expect((await stockOf(w, id)).quantity_on_hand).toBe(12_375);
+      const read = await w.load('stock_count', [{ sku: 'QUESO-G', quantity: 10_000, __stocked: { unit: 'g', from: { quantity: '10 kg' } } }], { existing: true });
+      expect(read.results[0]).toMatchObject({ status: 'created' });
+      expect((await stockOf(w, id)).quantity_on_hand).toBe(10_000);
+    });
+  });
+
   it('initial_stock: writes with the run mark and records adjustment, movement, layer, cost and emit_pending effects', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);
@@ -505,6 +588,17 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       );
       // Nothing announced before the commit.
       expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+    });
+  });
+
+  it('QUI-1471 · un producto sin existencias no es un error: no carga nada y dice qué pasa con su costo', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `SKU-${uid()}`;
+      await w.product({ sku });
+      const { results, items } = await w.load('initial_stock', [{ sku, quantity: 0, unit_cost: 900 }]);
+      expect(results).toEqual([expect.objectContaining({ status: 'skipped' })]);
+      expect(items).toEqual([]);
     });
   });
 
@@ -630,6 +724,40 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     });
   });
 
+  it('en una tienda que las estadísticas no conocen, buscar los asientos por emitir no recorre todos los ajustes por cada uno', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `SKU-${uid()}`;
+      await w.product({ sku, cost_price: 10 });
+      const { items } = await w.load('initial_stock', [{ sku, quantity: 12, unit_cost: 15 }]);
+      // Las estadísticas son de antes de la carga, que ya va por 2.000 ajustes emitidos.
+      await h.tx.$executeRaw(Prisma.sql`ANALYZE import_run_effects, inventory_adjustments`);
+      await h.tx.$executeRaw(Prisma.sql`
+        WITH made AS (
+          INSERT INTO inventory_adjustments (organization_id, product_id, location_id, adjustment_type, quantity_before, quantity_after, quantity_change)
+          SELECT a.organization_id, a.product_id, a.location_id, a.adjustment_type, 0, 1, 1
+          FROM inventory_adjustments a, generate_series(1, 2000) WHERE a.id = ${items[0].entity_id} RETURNING id)
+        INSERT INTO import_run_effects (run_id, store_id, organization_id, item_id, kind, ref_table, ref_id, ref_status)
+        SELECT ${w.run.id}, ${w.store.store_id}, ${w.store.organization_id}, ${items[0].id}, 'accounting_entry', 'inventory_adjustments', made.id, 'pending' FROM made`);
+      const asked: Prisma.Sql[] = [];
+      (w.target as unknown as { prisma: unknown }).prisma = {
+        withoutScope: () => ({
+          $queryRaw: (sql: Prisma.Sql) => (asked.push(sql), h.tx.$queryRaw(sql)),
+          $executeRaw: (sql: Prisma.Sql) => h.tx.$executeRaw(sql),
+        }),
+      };
+      const plan = async () => {
+        const [row] = await w.all<Record<string, [{ Plan: PlanNode }]>>(
+          Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${asked[0]}`,
+        );
+        return rowsRead(row['QUERY PLAN'][0].Plan);
+      };
+      const snapshot = { store_id: w.store.store_id, organization_id: w.store.organization_id, user_id: w.store.user_id };
+      await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 1 });
+      expect(await plan()).toBeLessThan(20_000);
+    });
+  });
+
   it('worker killed between emit and mark: the resumed run re-emits the IDENTICAL event (same source_type + source_id, one entry)', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);
@@ -660,7 +788,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
 
   it('D17 «sin asiento»: the effect is skipped_by_decision and nothing is emitted', async () => {
     await withTwoStores(async (h) => {
-      const w = await world(h);
+      // The balance of this import, about to be loaded.
+      const w = await world(h, { opening: () => ({ balanceNow: jest.fn(async () => ({ subject: 'run', left: null })) }) });
       await h.insert('import_decisions', {
         run_id: w.run.id,
         store_id: w.store.store_id,
@@ -668,7 +797,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         kind: 'opening_includes_subledgers',
         impact: 'high',
         status: 'resolved',
-        chosen: { value: 'yes' },
+        chosen: { value: 'yes:15.00:15.00' },
+        suggested: { value: null, column: 'stock' },
       });
       const sku = `SKU-${uid()}`;
       await w.product({ sku });
@@ -686,6 +816,71 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     });
   });
 
+  it('un balance publicado después de revisar, sin respuesta de D17: la fila falla con la pregunta y no escribe; respondida, carga', async () => {
+    await withTwoStores(async (h) => {
+      const balanceNow = jest.fn(async () => ({ subject: 'live:1', left: new Prisma.Decimal(15) }));
+      const w = await world(h, { opening: () => ({ balanceNow, readsBooks: jest.fn(async () => true) }) });
+      const sku = `SKU-${uid()}`;
+      const productId = await w.product({ sku });
+      const other = `SKU-${uid()}`;
+      await w.product({ sku: other });
+      const rows = [{ sku, quantity: 3, unit_cost: 5 }, { sku: other, quantity: 1, unit_cost: 5 }];
+      const { results } = await w.load('initial_stock', rows);
+      expect(results.map((r) => r.status)).toEqual(['error', 'error']);
+      expect(JSON.stringify(results, (_key, value) => (typeof value === 'bigint' ? String(value) : value))).toContain('opening_unanswered');
+      expect(balanceNow).toHaveBeenCalledTimes(1);
+      expect(await w.all(Prisma.sql`SELECT id FROM inventory_adjustments WHERE product_id = ${productId}`)).toEqual([]);
+
+      await h.insert('import_decisions', {
+        run_id: w.run.id, store_id: w.store.store_id, organization_id: w.store.organization_id,
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'no' }, suggested: { value: null, column: 'stock' },
+      });
+      const answered = await w.load('initial_stock', rows);
+      expect(answered.results.map((r) => r.status)).toEqual(['created', 'created']);
+      expect(balanceNow).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /** What the card had in sight, the answer, the balance at the load, and why the row does not load. */
+  it.each<[string, { subject: string; left: number }, 'yes' | 'no', { subject: string; left: number | null } | null, string | null, boolean?]>([
+    ['«Sí» y el balance es otro', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:2', left: 15 }, 'ya no son los que revisaste'],
+    ['«Sí» y el balance ya no está', { subject: 'live:1', left: 15 }, 'yes', null, 'ya no están en tu contabilidad'],
+    ['«Sí» y otra importación usó una parte', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 5 }, 'ahora traen $5 para él y no los $15'],
+    ['«Sí» y otra importación lo usó todo', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 0 }, 'ya no les queda saldo de inventario'],
+    ['«Sí» y todo sigue igual', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 15 }, null],
+    ['«Sí» al balance de esta importación, que todavía no carga', { subject: 'run', left: 15 }, 'yes', { subject: 'run', left: null }, null],
+    ['«Sí» al balance de esta importación, que falló', { subject: 'run', left: 15 }, 'yes', null, 'no hay ningún balance publicado'],
+    ['«Sí» al balance de esta importación, que cargó sin asiento', { subject: 'run', left: 15 }, 'yes', null, 'no publicó ningún asiento: lo que traía ya estaba registrado o quedó por fuera de la carga', true],
+    ['«No» porque no traía inventario, y ahora sí', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:2', left: 15 }, 'ahora sí lo traen'],
+    ['«No» porque no traía inventario, y sigue sin traerlo', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:1', left: 0 }, null],
+    ['«No» viendo que lo traía', { subject: 'live:1', left: 15 }, 'no', { subject: 'live:1', left: 15 }, null],
+  ])('D17 al cargar: %s (u5-39)', async (_name, seen, said, now, why, recorded = false) => {
+    await withTwoStores(async (h) => {
+      const w = await world(h, { opening: () => ({ balanceNow: jest.fn(async () => now && { ...now, left: now.left === null ? null : new Prisma.Decimal(now.left) }), loadedWithoutEntry: jest.fn(async () => recorded), readsBooks: jest.fn(async () => true) }) });
+      await h.insert('import_decisions', {
+        run_id: w.run.id, store_id: w.store.store_id, organization_id: w.store.organization_id,
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: said === 'yes' ? 'yes:15.00:15.00' : 'no' },
+        suggested: { value: null, column: 'stock', details: { books: [{ stores: [w.store.store_id], subject: seen.subject, balance: `${seen.left}.00`, used: '0.00' }] } },
+      });
+      const sku = `SKU-${uid()}`;
+      await w.product({ sku });
+      const { results } = await w.load('initial_stock', [{ sku, quantity: 3, unit_cost: 5 }]);
+      expect(results[0]).toMatchObject(why === null ? { status: 'created' } : { status: 'error', error: { code: seen.subject === 'run' && !recorded ? 'IMPORT_ROW_INVALID' : 'opening_unanswered', message: expect.stringContaining(why) } });
+      // A row without a value changes no books: it loads whatever the balance is (u5-61).
+      const free = `SKU-${uid()}`;
+      await w.product({ sku: free, cost_price: 0 });
+      expect((await w.load('initial_stock', [{ sku: free, quantity: 3 }])).results[0]).toMatchObject({ status: 'created' });
+      // Trying the balance again would bring nothing else.
+      if (recorded) return expect(results[0].error?.message).toContain('Si es inventario nuevo, usa «Corregir ahora» y responde «No»');
+      // Like the portfolio: it is loaded again with its balance, not by hand (u5-61).
+      if (seen.subject === 'run' && why !== null) return expect(results[0].error?.message).toContain('Corrige el balance y usa «Corregir ahora» para cargar las dos hojas, o responde «No» para cargarlo con su asiento');
+      if (why === null) return;
+      // Without a balance there is nothing to answer again: the next try loads it with its entry (u5-61).
+      expect(results[0].error?.message).toMatch(now === null ? /\. Vuelve a cargar tu balance y usa «Corregir ahora» para responder otra vez; sin balance, «Corregir ahora» lo carga con su asiento$/ : /\. Usa «Corregir ahora» y responde otra vez$/);
+      expect(results[0].error?.message).not.toContain('Carga con plantilla');
+    });
+  });
+
   it('D17 only silences the initial stock: a count of the same run keeps its entry (emit_pending)', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);
@@ -696,7 +891,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         kind: 'opening_includes_subledgers',
         impact: 'high',
         status: 'resolved',
-        chosen: { value: 'yes' },
+        chosen: { value: 'yes:15.00:15.00' },
+        suggested: { value: null, column: 'stock' },
       });
       const sku = `SKU-${uid()}`;
       const productId = await w.product({ sku });
@@ -782,6 +978,80 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const foreign = await w.load('create' as MovementKind, [{ sku, quantity: 10 }]);
       expect(foreign.results[0].error?.code).toBe('invalid_movement');
       expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(5);
+    });
+  });
+
+  it('a refusal of the writer is write_failed with a text for the person, never the internal one (u5-56)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `REF-${uid()}`;
+      await w.product({ sku });
+      const initial = 'Carga inicial solo permitida con cantidad actual 0 y una entrada positiva; usa diferencia de conteo para modificar existencias.';
+      const needsApproval = 'El stock cambió mientras se aplicaba la carga inicial: necesita aprobación.';
+      const internal = 'No se pudo registrar la existencia';
+      const cases: [Error, string][] = [
+        [new BadRequestException('Failed to create inventory transaction: Unique constraint failed'), internal],
+        [new ConflictException('Insufficient stock available'), internal],
+        [new VendixHttpException(ErrorCodes.INV_FIND_001), internal],
+        [new BadRequestException(initial), initial],
+        [new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_REQUIRED, needsApproval), needsApproval],
+      ];
+      for (const [refusal, message] of cases) {
+        const writer = jest.spyOn(w.adjustments, 'createAdjustmentInTransaction').mockRejectedValue(refusal);
+        const { results } = await w.load('initial_stock', [{ sku, quantity: 5 }]);
+        expect(results.map((r) => [r.status, r.error])).toEqual([['error', { code: 'write_failed', message }]]);
+        writer.mockRestore();
+      }
+    });
+  });
+
+  it('stock the product got after the row was compared: the row shows the reason of the real service, in Spanish (u5-51)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `REAL-${uid()}`;
+      const productId = await w.product({ sku });
+      // Somebody receives goods between the plan of the row and its write; the service answers by itself.
+      const real = w.adjustments.createAdjustmentInTransaction.bind(w.adjustments);
+      jest.spyOn(w.adjustments, 'createAdjustmentInTransaction').mockImplementationOnce(async (...args) => {
+        await w.stock(productId, 4, 10);
+        return real(...args);
+      });
+      const { results } = await w.load('initial_stock', [{ sku, quantity: 5 }]);
+      expect(results.map((r) => [r.status, r.error?.code])).toEqual([['error', 'write_failed']]);
+      expect(results[0].error?.message).toMatch(/^Carga inicial solo permitida .*diferencia de conteo/);
+      expect(await w.one<{ n: number }>(Prisma.sql`SELECT count(*)::int AS n FROM inventory_adjustments WHERE product_id = ${productId}`)).toEqual({ n: 0 });
+    });
+  });
+
+  it('a write that came back without its row (SYS_BUSY_001) is of the moment: the page gets it, never write_failed (u5-51)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `BUSY-${uid()}`;
+      const productId = await w.product({ sku });
+      const survived = jest.spyOn(StockLevelManager.prototype as any, 'assertWriteSurvived').mockImplementationOnce(() => {
+        throw new VendixHttpException(ErrorCodes.SYS_BUSY_001);
+      });
+      await expect(w.load('initial_stock', [{ sku, quantity: 5 }])).rejects.toMatchObject({ code: 'P2028' });
+      survived.mockRestore();
+      // Nothing of it stayed, and tried again it goes in once.
+      const { results } = await w.load('initial_stock', [{ sku, quantity: 5 }]);
+      expect(results.map((r) => r.status)).toEqual(['created']);
+      expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(5);
+    });
+  });
+
+  it('a deadlock the writer wraps in a 400 is not a refusal of the row: the page gets it as it was (u5-56)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `DL-${uid()}`;
+      await w.product({ sku });
+      jest.spyOn(w.adjustments, 'createAdjustmentInTransaction').mockImplementation(async (tx) => {
+        await tx.$executeRawUnsafe(`DO $$ BEGIN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END $$`).catch((error: Error) => {
+          throw new BadRequestException(`Failed to create inventory transaction: ${error.message}`);
+        });
+        throw new Error('unreachable');
+      });
+      await expect(w.load('initial_stock', [{ sku, quantity: 5 }])).rejects.toMatchObject({ code: 'P2010' });
     });
   });
 
@@ -1311,6 +1581,25 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     const ask = (w: World, rows: ImportStagingRow[], movement: MovementKind = 'stock_count') =>
       w.as(() => w.target.requestApprovals(rows, { movement })).catch((e) => e);
 
+    it('governed store: a count of a product with no stock record asks for its approval; the manual adjustment answers as today (u5-51)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const sku = `NUNCA-${uid()}`;
+        const productId = await w.product({ sku });
+        const rows = [{ id: 1, table_id: String(w.run.table_id), row_ref: '1:s1:2', row_number: 2, data: { sku, quantity: 1_000 }, action: 'create', status: 'valid', issues: [] }] as unknown as ImportStagingRow[];
+        const ask = () => w.as(() => w.target.requestApprovals(rows, { movement: 'stock_count' })).then((counts) => counts, (error) => error);
+        expect(await ask()).toMatchObject({ required: 0 });
+        await governed(w);
+        expect(await ask()).toMatchObject({ status: 'pending', required: 1 });
+        const { results } = await w.load('stock_count', [{ sku, quantity: 1_000 }], { existing: true });
+        expect(results.map((r) => r.error?.code)).toEqual(['IMPORT_APPROVAL_REQUIRED']);
+        expect(await w.one<{ n: number }>(Prisma.sql`SELECT count(*)::int AS n FROM stock_levels WHERE product_id = ${productId}`)).toEqual({ n: 0 });
+        // The service itself still takes it as nothing to hold.
+        const dto = { product_id: productId, location_id: w.store.location_id, type: 'count_variance', quantity_after: 1_000 } as never;
+        expect(await w.as(() => w.adjustments.adjustmentGateInput(dto))).toBeNull();
+      });
+    });
+
     it('load: without approval the row is not written; «Solicitar» opens retry requests and stays waiting; once approved it applies once with the run mark', async () => {
       await withTwoStores(async (h) => {
         const w = await world(h);
@@ -1737,6 +2026,24 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
           ]),
         );
       });
+    });
+  });
+
+  it('the items of one undo ask once who governs the store, and which import they are of (u6-12)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const skus = [`UNO-${uid()}`, `DOS-${uid()}`];
+      const products = [await w.product({ sku: skus[0] }), await w.product({ sku: skus[1] })];
+      const { items } = await w.load('initial_stock', skus.map((sku) => ({ sku, quantity: 4, unit_cost: 10 })));
+      await h.tx.$executeRaw(Prisma.sql`UPDATE import_run_effects SET ref_status = 'pending' WHERE run_id = ${w.run.id} AND kind = 'accounting_entry'`);
+      const governs = jest.spyOn(w.target as any, 'storeIsGoverned');
+      const heads = jest.spyOn(h.tx, '$queryRaw');
+      expect((await w.revert(items)).map((outcome) => outcome.status)).toEqual(['reverted', 'reverted']);
+      expect(governs).toHaveBeenCalledTimes(1);
+      const asked = heads.mock.calls.filter(([sql]) => (sql as unknown as Prisma.Sql).strings?.join('?').includes('SELECT r."number", r."organization_id"'));
+      expect(asked).toHaveLength(1);
+      heads.mockRestore();
+      expect(await Promise.all(products.map(async (id) => num((await stockOf(w, id)).quantity_on_hand)))).toEqual([0, 0]);
     });
   });
 

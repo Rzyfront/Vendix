@@ -57,14 +57,17 @@ export class ExpensesService {
     );
   }
 
-  /** `ownGateNotice`: la pantalla avisa ella misma si falta la aprobación. */
+  /**
+   * `ownGateNotice`: la pantalla avisa ella misma si falta la aprobación.
+   * `opening_cutoff`: corte de los saldos iniciales que la persona confirmó.
+   */
   approveExpense(
     id: number,
-    { ownGateNotice = false } = {},
+    { ownGateNotice = false, opening_cutoff }: { ownGateNotice?: boolean; opening_cutoff?: string } = {},
   ): Observable<ApiResponse<Expense>> {
     return this.http.post<ApiResponse<Expense>>(
       this.getApiUrl(`${id}/approve`),
-      {},
+      opening_cutoff ? { opening_cutoff } : {},
       { context: new HttpContext().set(SKIP_APPROVAL_GATE_NOTICE, ownGateNotice) },
     );
   }

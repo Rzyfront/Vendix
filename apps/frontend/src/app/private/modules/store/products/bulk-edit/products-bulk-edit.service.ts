@@ -111,6 +111,9 @@ export function buildBulkSelectionQuery(
   if (filters.state) {
     query.state = filters.state as ProductState;
   }
+  if (filters.import_run) {
+    query.import_run = filters.import_run;
+  }
   const target = query as Record<string, unknown>;
   for (const key of LIST_FILTER_KEYS) {
     if (filters[key].length) target[key] = filters[key];
@@ -158,6 +161,7 @@ export type _NoUntranslatedBulkFilters = AssertNever<
     keyof BulkSelectionFilters,
     | 'search'
     | 'state'
+    | 'import_run'
     | (typeof LIST_FILTER_KEYS)[number]
     | (typeof WITHOUT_FILTER_KEYS)[number]
     | (typeof YES_NO_FILTER_KEYS)[number]

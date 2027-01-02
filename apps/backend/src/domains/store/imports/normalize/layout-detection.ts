@@ -21,6 +21,10 @@ export interface SourceLine {
   cells: string[];
   /** Cells as the extractor gave them (native numbers of JSON sources). */
   values?: unknown[];
+  /** Columns of a count merged over several rows: it stays in the first one, and nobody knows how much is of each. */
+  merged?: number[];
+  /** What the cells whose formula failed say («#N/A»), by column: blank in `cells`. */
+  errors?: ReadonlyMap<number, string>;
 }
 
 /** Rows scanned to find the header (same window as the sheet parser). */
@@ -247,6 +251,9 @@ export function buildHeaderNames(
 
 const TOTAL_LABEL =
   /^((gran|sub) ?)?totale?s?( generale?s?| a pagar)?$|^sumas?( iguales)?$/;
+/** «TOTAL CARTERA», «Saldo total», «Total por cobrar»: the whole table, with one figure (u6-13). */
+const WHOLE_TOTAL_LABEL =
+  /^(gran )?total (de )?(la |las |los )?(cartera|saldos?|deudas?|cuentas por (cobrar|pagar)|por (cobrar|pagar))$|^saldo total( (de )?(la )?cartera)?$/;
 /** «Total de la bodega», «Total por cliente»: a total only with ≥ 2 figures. */
 const QUALIFIED_TOTAL_LABEL = /^((gran|sub) ?)?totale?s? (del?|por|para) .+$/;
 /** «2 registros», «15 ítems»: a count next to a total label. */
@@ -289,8 +296,21 @@ export function isTotalLine(cells: readonly string[]): boolean {
   if (label === null || label.length > TOTAL_LABEL_MAX_CHARS) return false;
   if (figures === 0) return TOTAL_WITH_VALUE.test(label);
   const key = normalizeLabel(label);
-  if (TOTAL_LABEL.test(key)) return true;
+  if (TOTAL_LABEL.test(key) || WHOLE_TOTAL_LABEL.test(key)) return true;
   return figures >= 2 && QUALIFIED_TOTAL_LABEL.test(key);
+}
+
+/**
+ * How much a totals row says of the whole table (u6-13): 2 «Gran total»,
+ * «Total general»; 1 «Total», «Sumas iguales»; 0 a subtotal or a total of
+ * something («Total de la bodega»), which is only a part of it.
+ */
+export function wholeTotalRank(cells: readonly string[]): 0 | 1 | 2 {
+  const label = cells.find((cell) => cell !== '' && !isNumericText(cell) && !COUNT_TEXT.test(cell) && !CURRENCY_CODE_TEXT.test(cell));
+  const key = normalizeLabel(label ?? '');
+  if (WHOLE_TOTAL_LABEL.test(key)) return 1;
+  if (!TOTAL_LABEL.test(key) || /^sub/.test(key)) return 0;
+  return /^gran|generale?s?$/.test(key) ? 2 : 1;
 }
 
 /** «Generado por…», «Página 1 de 3»: a one-cell row that closes a report. */

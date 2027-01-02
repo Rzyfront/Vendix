@@ -8,6 +8,25 @@ import {
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
+import { ImportArchiveAttachmentsController } from './archive/attachments/import-archive-attachments.controller';
+import { ImportArchiveAttachmentsRepository } from './archive/attachments/import-archive-attachments.repository';
+import { ImportArchiveAttachmentsService } from './archive/attachments/import-archive-attachments.service';
+import { ImportArchiveBackfillRepository } from './archive/backfill/import-archive-backfill.repository';
+import { ImportArchiveBackfillService } from './archive/backfill/import-archive-backfill.service';
+import { ImportArchiveErasureController } from './archive/erasure/import-archive-erasure.controller';
+import { ImportArchiveErasureRepository } from './archive/erasure/import-archive-erasure.repository';
+import { ImportArchiveSetErasureService } from './archive/erasure/import-archive-set-erasure.service';
+import { ImportArchiveStoreLock } from './archive/erasure/import-archive-store-lock';
+import { ImportPersonErasureService } from './archive/erasure/import-person-erasure.service';
+import { ImportArchiveModule } from './archive/import-archive.module';
+import { ImportArchiveController } from './archive/import-archive.controller';
+import { ImportArchiveExportProcessor } from './archive/import-archive-export.processor';
+import { IMPORT_ARCHIVE_EXPORT_QUEUE, ImportArchiveExportService } from './archive/import-archive-export.service';
+import { ImportArchiveQueryService } from './archive/import-archive-query.service';
+import { ImportFromArchiveController } from './archive/import-from-archive.controller';
+import { ImportFromArchiveService } from './archive/import-from-archive.service';
+import { CustomerSalesHistoryController } from './archive/sales-history/customer-sales-history.controller';
+import { CustomerSalesHistoryService } from './archive/sales-history/customer-sales-history.service';
 import { ImportSourceArchiveController } from './archive/import-source-archive.controller';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
@@ -43,6 +62,7 @@ import {
   ImportAiReadPause,
 } from './extract/document/generic-document.extractor';
 import { AiPauseService } from './analysis/ai-pause.service';
+import { ImportAiTablesService } from './analysis/import-ai-tables.service';
 import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
@@ -52,7 +72,9 @@ import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory
 import { ImportCleanupModule } from './cleanup/import-cleanup.module';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { ImportSplitController } from './split/import-split.controller';
+import { ImportPeriodsStage } from './split/import-periods.rules';
 import { ImportSplitStage } from './split/import-split.rules';
+import { ImportYearSplitService } from './runs/import-year-split.service';
 import { ImportSplitService } from './split/import-split.service';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { ImportDuplicateFileCheck } from './ingest/duplicate-file.check';
@@ -78,6 +100,8 @@ import { ImportRowOutcomesService } from './outcomes/import-row-outcomes.service
 import { ImportHistoryController } from './history/import-history.controller';
 import { ImportHistoryService } from './history/import-history.service';
 import { ImportReportsController } from './reports/import-reports.controller';
+import { ReconciliationController } from './reports/migration-reconciliation/reconciliation.controller';
+import { ReconciliationService } from './reports/migration-reconciliation/reconciliation.service';
 import { ImportReportsService } from './reports/import-reports.service';
 import { ImportRevertsController } from './revert/import-reverts.controller';
 import {
@@ -89,7 +113,9 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
 import { AccountingModule } from '../accounting/accounting.module';
 import { OpeningBalancesImportTargetsRegistrar } from './adapters/accounting/opening-balances.import-target';
 import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
+import { AgentImportCounterService } from './vex/agent-import-counter.service';
 import { ImportToolsRegistrar } from './vex/import-tools.registrar';
+import { ImportVexEligibility } from './vex/import-vex-eligibility';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -109,6 +135,8 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  *   fill) with the source-system profiles (`IMPORT_SOURCE_PROFILE_PROVIDERS`)
  *   and the staging, through the ports of `analysis/import-analysis.ports.ts`.
  *   With the cascade mounted, the load also remembers the confirmed mapping.
+ * - u4-09: the tables the AI read go through that same cascade
+ *   (`ImportAiTablesService`), when the read closes or stops half way.
  * - u4-06: `POST …/pages/reread` and the page viewer (`PageRereadService`).
  * - u4-04: `POST …/ai-read` (`ImportAiController`, `AiConsentService`) and
  *   the live `ai_consent` of the run view.
@@ -123,10 +151,13 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  * - u2-07: state machine services. `ImportRunOutcomesService` is bound to
  *   the post-move seam `ImportRunTransitionHooks` (bell to the author and
  *   `import.run.finished`); `ImportRunControlService` cancels in every
- *   status, closes a `partial` and creates the «Reintentar filas con error»
+ *   status, closes a `partial` and creates the «Corregir ahora»
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u6-13: the report that compares a migration with the previous system
+ *   (`reports/migration-reconciliation/`): its totals are kept when the load
+ *   ends; behind `IMPORT_ENABLED_SCOPE.reconciliation`.
  * - u3-13: the undo engine (`revert/`): preview, start, status and approval
  *   request (`ImportRevertsController`), its job inside `import-apply`
  *   (routed by name in `ImportApplyProcessor`, same locks), the recovery of
@@ -137,6 +168,18 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  *   (`ImportStockEntryCheck`, `stock_entry` of the run view).
  * - u6-01: the kept original (`archive/`): copied before «Importar», then
  *   downloaded or deleted by `ImportSourceArchiveController`.
+ * - u6-02: the historical archive (`archive/import-archive-writer.service.ts`):
+ *   every row of the file, written after the load by a job of `import-apply`.
+ * - u6-04: what it keeps, only to consult it (`ImportArchiveController`): sets,
+ *   rows and their Excel, made in its own queue `import-archive-export`.
+ * - u6-16: the archive of the imports made before u6-02 (`archive/backfill/`,
+ *   every minute, worker only) and «Importar ahora»
+ *   (`ImportFromArchiveController`): a new import of a kept original.
+ * - u6-14: its attachments (`archive/attachments/`, a ZIP with PDFs and images)
+ *   and what is deleted of it (`archive/erasure/`): a whole set or the data of a
+ *   person. One change per store at a time (`ImportArchiveStoreLock`).
+ * - u6-06: the sales it keeps, in the profile of their customer
+ *   (`CustomerSalesHistoryController`).
  * - u5-05: the one history of the store (`history/`): imports plus the
  *   legacy loads, read-only.
  * - u5-10: the repeated file (`ImportDuplicateFileCheck`): `duplicate_of` of
@@ -148,6 +191,9 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  *   (`IMPORT_DEFERRED_KINDS`) until O5.
  * - u5-11: the Vex tools (`vex/`). The playbook `importar-datos.md` names them,
  *   so the backend does not boot without this provider; they stay hidden until O5.
+ * - u5-12a: what an assistant may load from the chat (`ImportVexEligibility`)
+ *   and its rows per conversation (`AgentImportCounterService`, exported for
+ *   the legacy loads of u5-12b).
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -164,6 +210,8 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     ImportAiModule,
     // Release of the kept originals (`ImportSourceArchiveService`, u6-01).
     ImportCleanupModule,
+    // Historical archive (u6-02): its job runs in `ImportApplyProcessor`.
+    ImportArchiveModule,
     // Writer of the stock target (`InventoryAdjustmentsService`).
     InventoryAdjustmentsModule,
     // Accounts of the initial stock (`AccountMappingService`, u6-22) and the
@@ -173,14 +221,22 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
       { name: IMPORT_ANALYZE_QUEUE },
       { name: IMPORT_ANALYZE_AI_QUEUE },
       { name: IMPORT_APPLY_QUEUE },
+      { name: IMPORT_ARCHIVE_EXPORT_QUEUE },
     ),
   ],
-  // `ImportHistoryController` goes first: `GET store/imports/history` must win
-  // over `GET store/imports/:public_id` (Express resolves in order).
+  // `ImportHistoryController` and `ImportArchiveController` go first: `GET
+  // store/imports/history` and `…/archive` must win over `GET
+  // store/imports/:public_id` (Express resolves in order).
   controllers: [
     ImportHistoryController,
+    ImportArchiveController,
+    ImportFromArchiveController,
+    ImportArchiveAttachmentsController,
+    ImportArchiveErasureController,
+    CustomerSalesHistoryController,
     ImportsController,
     ImportReportsController,
+    ReconciliationController,
     ImportAiController,
     ImportSplitController,
     ImportSourceArchiveController,
@@ -211,6 +267,7 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     AiConsentService,
     PageRereadService,
     { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
+    ImportAiTablesService,
     AiPauseService,
     { provide: ImportAiReadPause, useExisting: AiPauseService },
     ...IMPORT_STAGING_PROVIDERS,
@@ -226,6 +283,7 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    ReconciliationService,
     ...IMPORT_REVERT_PROVIDERS,
     ImportRevertEngine,
     ImportRevertService,
@@ -235,11 +293,28 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     ImportStockEntryCheck,
     ImportHistoryService,
     ImportDuplicateFileCheck,
+    ImportArchiveQueryService,
+    CustomerSalesHistoryService,
+    ImportArchiveExportService,
+    ImportArchiveExportProcessor,
+    ImportArchiveBackfillRepository,
+    ImportArchiveBackfillService,
+    ImportFromArchiveService,
+    ImportArchiveStoreLock,
+    ImportArchiveAttachmentsRepository,
+    ImportArchiveAttachmentsService,
+    ImportArchiveErasureRepository,
+    ImportArchiveSetErasureService,
+    ImportPersonErasureService,
     InventoryAdjustmentsImportTargetsRegistrar,
     OpeningBalancesImportTargetsRegistrar,
+    AgentImportCounterService,
+    ImportVexEligibility,
     ImportToolsRegistrar,
     ImportSplitService,
     { provide: ImportSplitStage, useExisting: ImportSplitService },
+    ImportYearSplitService,
+    { provide: ImportPeriodsStage, useExisting: ImportYearSplitService },
   ],
   exports: [
     ImportTargetRegistry,
@@ -249,6 +324,7 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     ...IMPORT_STAGING_EXPORTS,
     ImportApplyLockService,
     ImportRunControlService,
+    AgentImportCounterService,
   ],
 })
 export class ImportsModule {}

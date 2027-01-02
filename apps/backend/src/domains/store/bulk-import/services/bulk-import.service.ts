@@ -19,6 +19,7 @@ import {
   BulkImportRowIssue,
   BulkImportSessionRecord,
   BulkImportSessionSummary,
+  RivalColumns,
   BulkPreparedRow,
   BulkVariantStockSummary,
 } from '../bulk-import.types';
@@ -112,6 +113,10 @@ function assertWithinChatImportCap(total: number, cap: number): void {
   }
 }
 
+/** Nothing is written until the person says which of the columns it is. */
+const rivalDecision = ({ field, columns }: RivalColumns): string =>
+  `Las columnas ${columns.map((column) => `«${column}»`).join(', ')} dicen lo mismo (${field}) y solo se usa una. Pregunta a la persona cuál y vuelve a validar con column_mapping, por ejemplo ${JSON.stringify({ [columns[0]]: field })}.`;
+
 @Injectable()
 export class BulkImportService {
   private readonly logger = new Logger(BulkImportService.name);
@@ -159,9 +164,9 @@ export class BulkImportService {
       rowLimit,
     });
 
-    const sampleRaw = parsed.rows.slice(0, 30).map((r) => r.raw);
-    const { mapped, headerToField, unmapped_with_data, missing_required } =
-      this.mapper.mapHeaders(dto.entity, parsed.headers, sampleRaw);
+    const rawRows = parsed.rows.map((r) => r.raw);
+    const { mapped, headerToField, unmapped_with_data, missing_required, rivals } =
+      this.mapper.mapHeaders(dto.entity, parsed.headers, rawRows);
 
     const untrustedWarnings = this.mapper.scanUntrustedContent(
       parsed.headers,
@@ -198,6 +203,7 @@ export class BulkImportService {
       mapped,
       unmapped_with_data,
       missing_required,
+      rivals,
       sample_rows: parsed.rows.slice(0, 5).map((r) => r.raw),
       untrusted_warnings: untrustedWarnings,
       suggested_uniqueness_rule:
@@ -258,9 +264,9 @@ export class BulkImportService {
       assertWithinChatImportCap(parsed.totalFileRows, opts.maxTotalRows);
     }
 
-    const sampleRaw = parsed.rows.slice(0, 30).map((r) => r.raw);
-    const { mapped, headerToField, unmapped_with_data, missing_required } =
-      this.mapper.mapHeaders(entity, parsed.headers, sampleRaw, dto.column_mapping);
+    const rawRows = parsed.rows.map((r) => r.raw);
+    const { mapped, headerToField, unmapped_with_data, missing_required, rivals } =
+      this.mapper.mapHeaders(entity, parsed.headers, rawRows, dto.column_mapping);
 
     const untrustedWarnings = this.mapper.scanUntrustedContent(
       parsed.headers,
@@ -337,7 +343,7 @@ export class BulkImportService {
     }
 
     const summary = this.computeSummary(handlerResult.rows);
-    const pendingDecisions = [...handlerResult.pending_decisions];
+    const pendingDecisions = [...rivals.map(rivalDecision), ...handlerResult.pending_decisions];
     const status =
       pendingDecisions.length > 0
         ? 'needs_decision'

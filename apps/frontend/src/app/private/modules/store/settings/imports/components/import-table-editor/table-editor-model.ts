@@ -4,6 +4,7 @@ import { IMPORT_REVIEW_COPY, importCellError } from '../../constants/copy/review
 import type {
   ImportReviewCell,
   ImportReviewColumns,
+  ImportReviewIssue,
   ImportReviewRow,
 } from '../../services/review.api';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
@@ -11,18 +12,27 @@ import type { ImportRowIssue } from '../../../../../../../shared/constants/impor
 
 /** From here on the rows are a grid; below, one card per row (ODD §14.4 «Tabla»). */
 const WIDE_QUERY = '(min-width: 1024px)';
+/** From here on the original document fits beside the rows (ODD §14.4 «Origen»). */
+const PANEL_QUERY = '(min-width: 1280px)';
+
+const screenSignal = (media: string): Signal<boolean> => {
+  const matches = signal(true);
+  if (typeof matchMedia === 'function') {
+    const query = matchMedia(media);
+    matches.set(query.matches);
+    query.addEventListener('change', (event) => matches.set(event.matches));
+  }
+  return matches.asReadonly();
+};
 
 export const IMPORT_WIDE_SCREEN = new InjectionToken<Signal<boolean>>('IMPORT_WIDE_SCREEN', {
   providedIn: 'root',
-  factory: () => {
-    const wide = signal(true);
-    if (typeof matchMedia === 'function') {
-      const query = matchMedia(WIDE_QUERY);
-      wide.set(query.matches);
-      query.addEventListener('change', (event) => wide.set(event.matches));
-    }
-    return wide.asReadonly();
-  },
+  factory: () => screenSignal(WIDE_QUERY),
+});
+
+export const IMPORT_PANEL_SCREEN = new InjectionToken<Signal<boolean>>('IMPORT_PANEL_SCREEN', {
+  providedIn: 'root',
+  factory: () => screenSignal(PANEL_QUERY),
 });
 
 /** Data that is money or an amount: aligned to the right and with its thousands in sight. */
@@ -92,6 +102,8 @@ export interface ImportEditorCell {
   error: string | null;
   /** «Usamos el código de barras como SKU», «Nueva: se crea al cargar». */
   note: string | null;
+  /** Why the AI is not sure of it. */
+  doubt: string | null;
 }
 
 export type ImportRowTone = 'success' | 'warning' | 'error' | 'neutral' | 'info';
@@ -105,9 +117,19 @@ export interface ImportEditorRow {
   issues: ImportRowIssue[];
 }
 
+/** A line Vendix adds that is not a row of the file («Cuadre de apertura», §14.5). */
+export interface ImportAddedLine {
+  name: string;
+  /** Its data, by field. */
+  values: Readonly<Record<string, string>>;
+  detail: string;
+}
+
 export interface ImportCellsEdit {
   row: ImportReviewRow;
   cells: Record<string, string | null>;
+  /** The form waits for it: what the person wrote stays there until it is saved. */
+  settled?: (saved: boolean) => void;
 }
 
 /** Mapped columns and the ones waiting for an answer; what is not imported stays in «Columnas». */
@@ -161,8 +183,11 @@ function badgeOf(row: ImportReviewRow): ImportEditorRow['badge'] {
 }
 
 /** «Se creará la categoría «Lácteos»» → what is created and its name. */
-export function importCreatedReference(issue: ImportRowIssue): { noun: string; name: string } | null {
-  const match = issue.code === 'will_create_reference' ? /^Se creará la (\S+) «(.+)»/.exec(issue.message) : null;
+export function importCreatedReference(issue: ImportReviewIssue): { noun: string; name: string } | null {
+  if (issue.code !== 'will_create_reference') return null;
+  const noun = IMPORT_REVIEW_COPY.createdNouns[issue.field ?? ''];
+  if (noun && issue.reference) return { noun, name: issue.reference };
+  const match = /^Se creará la (\S+) «(.+)»/.exec(issue.message);
   return match && { noun: match[1], name: match[2] };
 }
 
@@ -188,11 +213,15 @@ export function importEditorRow(row: ImportReviewRow, columns: readonly ImportEd
       note: cell?.derived
         ? (IMPORT_REVIEW_COPY.derived[column.field ?? ''] ?? IMPORT_REVIEW_COPY.derivedOther)
         : createdNote(row, column, cell?.value ?? ''),
+      doubt: cell?.doubt?.message ?? (cell?.confidence === 'low' ? IMPORT_REVIEW_COPY.document.doubt : null),
     };
   });
-  const shown = new Set(columns.map((column) => byRef.get(column.ref)?.error?.message));
-  // Said by the note of its cell; with an error there, or without that column, the row says it.
-  const noted = new Set(cells.filter((cell) => cell.note && !cell.error).map((cell) => cell.column.field));
+  const shown = new Set([
+    ...columns.map((column) => byRef.get(column.ref)?.error?.message),
+    ...cells.map((cell) => cell.doubt),
+  ]);
+  // Said by the note of its cell; with an error or a doubt there, or without that column, the row says it.
+  const noted = new Set(cells.filter((cell) => cell.note && !cell.error && !cell.doubt).map((cell) => cell.column.field));
   const named = cells.find((cell) => cell.column.field === 'name' && cell.value) ?? cells.find((cell) => cell.value);
   return {
     row,
@@ -211,14 +240,22 @@ export function importEditorRow(row: ImportReviewRow, columns: readonly ImportEd
 }
 
 /**
- * Cells of a card: the ones to fix, then the ones that change, then the first
- * ones. They are 3, and more only when another one has something to say: what
- * its error or its note says is not said anywhere else on the card.
+ * Cells of a card: the ones to fix, the doubtful ones, the ones that change,
+ * then the first ones. They are 3, and more only when another one has
+ * something to say: what its error, its doubt or its note says is not said
+ * anywhere else on the card.
  */
 export function importCardCells(row: ImportEditorRow): ImportEditorCell[] {
-  const weight = (cell: ImportEditorCell): number => (cell.error ? 0 : cell.before !== null ? 1 : cell.note ? 2 : 3);
+  const weight = (cell: ImportEditorCell): number => (cell.error ? 0 : cell.doubt ? 1 : cell.before !== null ? 2 : cell.note ? 3 : 4);
   return row.cells
-    .filter((cell) => cell.error || cell.note || cell.value !== row.name)
+    .filter((cell) => cell.error || cell.doubt || cell.note || cell.value !== row.name)
     .sort((a, b) => weight(a) - weight(b))
-    .filter((cell, index) => index < 3 || !!cell.error || !!cell.note);
+    .filter((cell, index) => index < 3 || !!cell.error || !!cell.doubt || !!cell.note);
+}
+
+/** Data of a row its card does not show; the name counts only when there is something else to see. */
+export function importHiddenCells(row: ImportEditorRow): number {
+  const shown = importCardCells(row);
+  const others = row.cells.filter((cell) => !shown.includes(cell) && cell.value !== row.name).length;
+  return others > 0 ? row.cells.length - shown.length : 0;
 }

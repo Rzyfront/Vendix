@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { detectImportFile } from '@common/ai-ingest/ingest-file.detector';
 import { AuditService } from '@common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -8,9 +9,11 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { ReceivedDocumentsService } from '../../../../received-documents/received-documents.service';
 import { ReceivedDocumentsContextService } from '../../../../received-documents/services/received-documents-context.service';
 import { ImportSourceArchiveService } from '../../archive/import-source-archive.service';
+import { LOAD_END_TX } from '../../apply/import-apply.repository';
 import { tenantWhere } from '../../common/import-tenant-sql';
 import { IMPORTS_S3_PREFIX, checkImportRunTransition } from '../../contracts/imports-contract';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
+import { recordRegisteredRows, settleRowOutcomes, writeOutcomesOutsideTheLoad } from '../../outcomes/import-row-outcomes.store';
 import { ImportRunAccessService, stagingEditLease } from '../../staging/import-run-access.service';
 import {
   STAGING_IGNORED_TABLE_STATUSES,
@@ -21,7 +24,8 @@ import {
 } from '../../staging/staging.types';
 import { UBL_DERIVED_TARGET } from '../tabular/xml.extractor';
 import { zipTabularEntries } from '../tabular/zip.extractor';
-import { RECEIVED_XML_PERMISSION, isReceivedXmlRegistered, receivedXmlDeliveryOf, receivedXmlRunAccepts } from './received-xml-delivery';
+import { onlyReceivedXmlLeft } from './received-xml-close';
+import { RECEIVED_XML_PERMISSION, receivedXmlDeliveryOf, receivedXmlRunAccepts } from './received-xml-delivery';
 import { claimReceivedXml, saveReceivedXml } from './received-xml-delivery.store';
 
 export const RECEIVED_XML_AUDIT_ACTION = 'import.received_document_registered';
@@ -127,7 +131,15 @@ export class ImportReceivedXmlService {
       await saveReceivedXml(db, table, { status: 'failed', at: new Date().toISOString(), message: message ?? RETRY_TEXT });
       throw message === null ? new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, RETRY_TEXT) : error;
     }
-    await saveReceivedXml(db, table, { status: 'registered', at: new Date().toISOString(), document_id: documentId });
+    // The document exists: failing to note it here is not failing to register it. The
+    // claim expires and the same action finds that document again.
+    await saveReceivedXml(db, table, { status: 'registered', at: new Date().toISOString(), document_id: documentId }).catch((error: unknown) =>
+      this.logger.error(`Received XML of import run ${run.public_id} registered but not noted: ${(error as Error)?.message}`),
+    );
+    // Loaded before: its row already had a result, and now it says where the document went.
+    await recordRegisteredRows(db, table).catch((error: unknown) =>
+      this.logger.warn(`Result of the received XML of import run ${run.public_id} not updated: ${(error as Error)?.message}`),
+    );
     await this.audit
       ?.log({
         userId: run.user_id,
@@ -227,7 +239,8 @@ export class ImportReceivedXmlService {
     source: { id: number; s3_key: string | null; sha256: string; storage_status: string },
   ): Promise<Buffer> {
     if (source.storage_status !== 'stored' || !source.s3_key) {
-      return (await this.archive.download(run.public_id, String(source.id))).body;
+      // Read by the server for its own step: not a download of the person.
+      return this.archive.readForServer(run.public_id, String(source.id));
     }
     // The key comes from the row; it is only read under the tenant's prefix.
     if (!source.s3_key.startsWith(`${IMPORTS_S3_PREFIX}${run.organization_id}/${run.store_id}/`)) {
@@ -244,25 +257,39 @@ export class ImportReceivedXmlService {
 
   /**
    * Closes the run when the registered documents were all it had. Anything
-   * else to load, answer or register keeps it in review, with its files. The
+   * else to load, answer, read or register keeps it in review, with its files. The
    * document is registered whatever happens here: a failure only leaves the
    * run open, and the same action (or the expiry) closes it.
    */
   private async closeWhenDone(before: StagingRunRecord): Promise<StagingRunRecord> {
+    try {
+      return await this.close(before);
+    } catch (error) {
+      this.logger.warn(`Import run ${before.public_id} not closed after registering its document: ${(error as Error)?.message}`);
+      return this.access.reload(before).catch(() => before);
+    }
+  }
+
+  private async close(before: StagingRunRecord): Promise<StagingRunRecord> {
     const run = await this.access.reload(before);
     if (run.status !== 'ready' || stagingEditLease(run) || importPendingAnalysis(run).length > 0) return run;
     const db = this.prisma.withoutScope();
-    const tables = await db.import_tables.findMany({
-      where: tenantWhere({ store_id: run.store_id }, { run_id: run.id }),
-      select: { status: true, target_key: true, decided_by: true },
-    });
-    const open = tables.some(
-      (table) =>
-        !isStagingTableReplaced(table) &&
-        !STAGING_IGNORED_TABLE_STATUSES.includes(table.status) &&
-        !(table.target_key === 'received_documents_xml' && isReceivedXmlRegistered(table)),
-    );
-    if (open) return run;
+    const mine = { run_id: run.id };
+    const [tables, sources, cards] = await Promise.all([
+      db.import_tables.findMany({
+        where: tenantWhere({ store_id: run.store_id }, mine),
+        select: { id: true, source_id: true, table_key: true, locator: true, is_manual: true, status: true, target_key: true, decided_by: true },
+      }),
+      db.import_sources.findMany({
+        where: tenantWhere({ store_id: run.store_id }, mine),
+        select: { id: true, pages_failed_ai: true, pages_pending: true },
+      }),
+      db.import_decisions.findMany({
+        where: tenantWhere({ store_id: run.store_id }, { ...mine, status: 'open' }),
+        select: { table_id: true },
+      }),
+    ]);
+    if (!onlyReceivedXmlLeft(tables, sources, cards)) return run;
     const check = checkImportRunTransition(
       { status: 'ready' },
       { status: 'completed' },
@@ -275,13 +302,27 @@ export class ImportReceivedXmlService {
       this.logger.warn(`Import run ${run.public_id} stays open, its original could not be kept: ${(error as Error)?.message}`);
       return run;
     }
-    // The revision too: a file added meanwhile is not lost with the run.
-    const moved = await db.import_runs.updateMany({
-      where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'ready', revision: run.revision }),
-      // No `undo_until`: there is nothing to undo.
-      data: { status: 'completed', close_reason: 'handed_off', ...(check.sets_completion ? { completed_at: new Date() } : {}) },
-    });
-    if (moved.count === 0) {
+    let moved: number;
+    try {
+      // Its rows get their result with the move, like in any load: registered (§18.1).
+      await writeOutcomesOutsideTheLoad(db as unknown as Prisma.TransactionClient, run);
+      moved = await db.$transaction(async (tx: Prisma.TransactionClient) => {
+        // The revision too: a file added meanwhile is not lost with the run.
+        const { count } = await tx.import_runs.updateMany({
+          where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'ready', revision: run.revision }),
+          // No `undo_until`: there is nothing to undo.
+          // Its original was kept: its historical archive is due, like after a load (§18.2, u6-02).
+          data: { status: 'completed', close_reason: 'handed_off', archive_status: 'pending', ...(check.sets_completion ? { completed_at: new Date() } : {}) },
+        });
+        if (count > 0) await settleRowOutcomes(tx, run);
+        return count;
+        // The same time as the end of a load: a big sheet left out is counted here too.
+      }, LOAD_END_TX);
+    } catch (error) {
+      this.logger.warn(`Import run ${run.public_id} stays open, its result could not be written: ${(error as Error)?.message}`);
+      return run;
+    }
+    if (moved === 0) {
       await this.archive.discardIfEnded(run);
       return this.access.reload(run);
     }

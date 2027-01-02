@@ -313,6 +313,7 @@ export interface ColumnSemantics {
   date_order?: ImportDateOrder;
   date_ambiguous?: boolean;
   decimal_ambiguous?: boolean;
+  decimal_contradicts?: true;
   percent_scale_mixed?: boolean;
   decimal_separator?: '.' | ',';
   currency?: string;
@@ -436,11 +437,15 @@ export function inferColumnSemantics(
   if (!NUMERIC_TYPES.has(semantics.semantic)) return semantics;
   const typed = options.typed ?? written;
   const enUs = rendered && isRenderedEnUs(typed);
-  const reading = decimalReading(new Set(typed.flatMap(separatorUsesOf)));
-  if (declared?.decimal_separator) {
+  const uses = new Set(typed.flatMap(separatorUsesOf));
+  const reading = decimalReading(uses);
+  const contradicts = !!declared?.decimal_separator && !enUs && contradictsSeparator(uses, declared.decimal_separator);
+  if (contradicts) semantics.decimal_contradicts = true;
+  if (declared?.decimal_separator && !contradicts) {
     // The system's separator is known: the cell reader applies it (`,` as
     // decimal, `.` as thousands, or the strict en-US form), so the column is
-    // never ambiguous and never asked. What SheetJS rendered is en-US anyway.
+    // not ambiguous and not asked. What SheetJS rendered is en-US anyway.
+    // Figures that say the opposite are read as if nobody had declared it.
     semantics.decimal_separator = enUs ? '.' : declared.decimal_separator;
   } else if (reading === 'ask') {
     semantics.decimal_ambiguous = true;
@@ -564,6 +569,18 @@ export function decimalReading(
     if (settled) zero = mark;
   }
   return zero;
+}
+
+/**
+ * Whether the figures of a column say the opposite of the decimal separator its
+ * system declares: «$1,250,000» or «85.50» where it is `,`, or only groups of
+ * three («$25,000»), that are thousands in most files. «5.000» agrees with it.
+ */
+export function contradictsSeparator(seen: ReadonlySet<SeparatorUse>, declared: '.' | ','): boolean {
+  const other = declared === ',' ? '.' : ',';
+  if (seen.has(`${declared}groups`) || seen.has(`${declared}thousands`) || seen.has(`${other}decimal`)) return true;
+  const agrees = seen.has(`${declared}decimal`) || (['three', 'groups', 'thousands'] as const).some((use) => seen.has(`${other}${use}`));
+  return seen.has(`${declared}three`) && !agrees;
 }
 
 /** Whether a figure that comes after the sample can change how its column reads. */

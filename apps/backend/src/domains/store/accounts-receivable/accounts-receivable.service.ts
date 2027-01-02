@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
@@ -40,6 +41,13 @@ const AR_PAYMENT_CUSTOMER_SELECT = {
  * "cobrado este mes" del dashboard lo excluye por esta marca.
  */
 export const AR_INITIAL_PAYMENT_REFERENCE = 'CREDIT_SALE_INITIAL_PAYMENT';
+
+/**
+ * Candado de una CxC: abonos, castigos y el deshacer del importador lo toman
+ * antes de leerla, porque la leen sin bloquear la fila.
+ */
+export const lockArPayments = (tx: Prisma.TransactionClient, ar_id: number) =>
+  tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', `ar_payment:${ar_id}`);
 
 @Injectable()
 export class AccountsReceivableService {
@@ -365,10 +373,7 @@ export class AccountsReceivableService {
       }
     }
 
-    await tx.$executeRawUnsafe(
-      'SELECT pg_advisory_xact_lock(hashtext($1))',
-      `ar_payment:${ar_id}`,
-    );
+    await lockArPayments(tx, ar_id);
 
     const currentAr = await tx.accounts_receivable.findFirst({
       where: { id: ar_id, store_id: ar.store_id },
@@ -376,13 +381,19 @@ export class AccountsReceivableService {
     if (!currentAr) {
       throw new NotFoundException(`Cuenta por cobrar #${ar_id} no encontrada`);
     }
+    // Antes que el saldo: una cancelada queda en 0 y lo que falla es su estado.
+    if (currentAr.status === 'cancelled') {
+      throw new ConflictException(
+        'No se puede registrar un pago en una cuenta cancelada: no tiene saldo por cobrar',
+      );
+    }
     const current_balance = Number(currentAr.balance);
     if (dto.amount > current_balance) {
       throw new BadRequestException(
         `El monto del pago ($${dto.amount}) excede el saldo pendiente ($${current_balance})`,
       );
     }
-    if (['paid', 'written_off', 'cancelled'].includes(currentAr.status)) {
+    if (['paid', 'written_off'].includes(currentAr.status)) {
       throw new BadRequestException(
         `No se puede registrar un pago en una cuenta con estado "${currentAr.status}"`,
       );
@@ -642,10 +653,7 @@ export class AccountsReceivableService {
         if (ar.source_id && (ar.source_type === 'credit_sale' || ar.source_type === 'order')) {
           await lockOrderLifecycle(tx, ar.source_id, ar.store_id);
         }
-        await tx.$executeRawUnsafe(
-          'SELECT pg_advisory_xact_lock(hashtext($1))',
-          `ar_payment:${ar_id}`,
-        );
+        await lockArPayments(tx, ar_id);
         const current = await tx.accounts_receivable.findFirst({
           where: { id: ar_id, store_id: ar.store_id },
         });
@@ -662,7 +670,7 @@ export class AccountsReceivableService {
         }
         // QUI-1361 — castigada, «Reactivar» ya no le devolvería la deuda.
         if (current.status === 'cancelled') {
-          throw new BadRequestException(
+          throw new ConflictException(
             'No se puede castigar una cuenta cancelada: no tiene saldo por cobrar',
           );
         }
@@ -860,15 +868,18 @@ export class AccountsReceivableService {
     document_number?: string;
     original_amount: number;
     currency?: string;
+    /** Fecha del documento; sin ella, hoy. */
+    issue_date?: Date;
     due_date?: Date;
     notes?: string;
     organization_id: number;
     store_id: number;
-  }) {
+  }, tx?: Prisma.TransactionClient) {
     const due_date =
       data.due_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
-    return this.prisma.accounts_receivable.create({
+    // Con `tx` el alcance lo ponen los ids que trae `data`.
+    return (tx ?? this.prisma).accounts_receivable.create({
       data: {
         store_id: data.store_id,
         organization_id: data.organization_id,
@@ -880,7 +891,7 @@ export class AccountsReceivableService {
         paid_amount: 0,
         balance: data.original_amount,
         currency: data.currency || 'COP',
-        issue_date: new Date(),
+        issue_date: data.issue_date ?? new Date(),
         due_date,
         status: 'open',
         days_overdue: 0,

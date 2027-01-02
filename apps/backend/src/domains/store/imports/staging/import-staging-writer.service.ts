@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -14,12 +14,15 @@ import {
   type ImportTargetKey,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
+import { aiTableGroups, aiTablePeers, isAiTable, isUndecided } from '../analysis/ai-table-groups';
+import { documentTablePage } from '../extract/document/document-check.types';
+import { CascadeTargetCatalog, importTargetChoices } from '../classify/cascade/target-catalog';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   importLoadRowLimit,
   importSplitAsked,
-  importRowLimitOptions,
 } from '../extract/tabular/tabular-limits';
+import { hasSomethingUnread, refreshNotice, releaseNotice, rowLimitCard, rowsToLoad, waitsForUnsolvedPages } from '../split/import-split-notice';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
@@ -94,6 +97,8 @@ export interface StagingExtractedRow {
   file?: Record<string, string>;
   /** Cells that are numbers of the file (`StagingRaw.native`). */
   native?: string[];
+  /** Cells of a count merged over several rows (`StagingRaw.merged`). */
+  merged?: string[];
   page?: number;
   row_in_page?: number;
   confidence?: number | null;
@@ -131,6 +136,8 @@ export class ImportStagingWriterService {
     private readonly access: ImportRunAccessService,
     private readonly validation: ImportStagingValidationService,
     private readonly decisions: ImportStagingDecisionsService,
+    /** Modules a card offers when nobody says them. */
+    @Optional() private readonly catalog?: CascadeTargetCatalog,
   ) {}
 
   /**
@@ -197,6 +204,7 @@ export class ImportStagingWriterService {
             cells: r.cells.map((c) => (c == null ? '' : String(c))),
             ...(r.file ? { file: r.file } : {}),
             ...(r.native?.length ? { native: r.native } : {}),
+            ...(r.merged?.length ? { merged: r.merged } : {}),
             ...(r.doubt ? { doubt: { code: r.doubt.code, message: r.doubt.message } } : {}),
             ...(r.uncertain?.length ? { uncertain: r.uncertain } : {}),
             ...(r.unrecovered?.length ? { unrecovered: r.unrecovered } : {}),
@@ -228,6 +236,11 @@ export class ImportStagingWriterService {
     await this.validation.revalidateTable(run, tableId, checkpoint, { documents: false, ...(regrouped ? { regrouped } : {}) });
   }
 
+  /** {@link prepareTable} of the tables that got their module together (u4-09): what depends on them, once. */
+  async prepareTables(run: StagingRunRecord, tableIds: readonly bigint[], checkpoint?: () => Promise<void>): Promise<void> {
+    if (tableIds.length) await this.validation.revalidateTables(run, tableIds, checkpoint, { documents: false });
+  }
+
   /** The other pages of the documents of `tableIds`, while these still say which ones (u4-07). */
   async documentTables(run: StagingRunRecord, tableIds: readonly bigint[]): Promise<bigint[]> {
     if (tableIds.length === 0) return [];
@@ -249,8 +262,9 @@ export class ImportStagingWriterService {
    * «¿A qué módulo va esta tabla?»: a table without a clear module (a page
    * read again, §7.6) never loads nor is lost in silence, because its open
    * card keeps the run in `needs_input(decisions)`. `again` replaces the
-   * answer it had: answering validates the table. Without `options` (who asks
-   * cannot reach the catalog) it offers the module it has or leaving it out.
+   * answer it had: answering validates the table. Without `options` it offers
+   * every module that is on, the one it has, or leaving it out. A page whose
+   * question is already open in another one of its group (u4-09) opens none.
    */
   async askTarget(
     run: StagingRunRecord,
@@ -265,52 +279,147 @@ export class ImportStagingWriterService {
     if (!table || STAGING_IGNORED_TABLE_STATUSES.includes(table.status)) return;
     if (again) await this.decisions.obsolete(run.id, tableId, 'target');
     else if (await this.decisions.find(run.id, tableId, 'target')) return;
+    else if (!table.target_key && (await this.askedInGroup(run.id, tableId))) return;
     await this.decisions.ensure(run, {
       kind: 'target',
       table_id: tableId,
       impact: 'high',
-      options: options ?? [
-        ...(table.target_key
-          ? [{ value: table.target_key, label: IMPORT_TARGET_LABELS[table.target_key as ImportTargetKey] ?? table.target_key }]
-          : []),
-        { value: 'skip', label: 'No importar' },
-      ],
+      options: options ?? this.targetChoices(table.target_key),
       ...(table.target_key ? { suggested: table.target_key } : {}),
     });
+  }
+
+  /** The module the table has first, when the catalog does not list it (or nobody has the catalog). */
+  private targetChoices(own: string | null): { value: string; label: string }[] {
+    const choices = importTargetChoices(this.catalog ?? { list: () => [] });
+    return !own || choices.some((c) => c.value === own)
+      ? choices
+      : [{ value: own, label: IMPORT_TARGET_LABELS[own as ImportTargetKey] ?? own }, ...choices];
+  }
+
+  /**
+   * Before the run stops waiting for the AI («Seguir sin IA», the last page left
+   * out or written by hand): what was read, checked with the rows that stay
+   * (u5-43). A process that died between deleting a page half read and checking
+   * the rest (`AiPauseService`) left the totals of before, and nobody else
+   * would look at them again.
+   */
+  async recheckRead(run: StagingRunRecord): Promise<void> {
+    const tables = (await this.tablesOf(run.id)).filter((t) => isAiTable(t) && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
+    const waiting = await this.waitingForAi(run.id, tables);
+    const stale: bigint[] = [];
+    for (const table of tables) {
+      if (!waiting.has(table.id) && (await this.rowsOf(run.id, table.id)) !== table.row_count) stale.push(table.id);
+    }
+    await this.prepareTables(run, stale);
+    await this.checkDocuments(run);
+  }
+
+  private rowsOf(runId: number, tableId: bigint): Promise<number> {
+    return this.prisma.import_staging_rows.count({ where: { run_id: runId, table_id: tableId } });
+  }
+
+  /**
+   * «Nunca queda una página sin módulo y sin explicación» (u4-09): the groups
+   * the AI read with neither a module nor a live question get ONE card. A table
+   * without rows has nothing to take anywhere: it never asks (u5-43). No AI
+   * and no classification: it is what holds when nobody could decide. `skip`:
+   * tables still being read; by default, the ones of the pages waiting for the
+   * AI, whose rows leave if nobody reads the rest.
+   */
+  async askUndecided(run: StagingRunRecord, skip?: ReadonlySet<bigint>): Promise<void> {
+    const groups = await this.unasked(run.id);
+    if (!groups.length) return;
+    const reading = skip ?? (await this.waitingForAi(run.id, groups.flat()));
+    for (const group of groups) {
+      for (const table of group) {
+        if (reading.has(table.id) || (await this.rowsOf(run.id, table.id)) === 0) continue;
+        await this.askTarget(run, table.id);
+        break;
+      }
+    }
+  }
+
+  private async waitingForAi(runId: number, tables: readonly StagingTableRecord[]): Promise<Set<bigint>> {
+    const sources = (await this.prisma.import_sources.findMany({
+      where: { run_id: runId },
+      select: { id: true, pages_pending: true },
+    })) as { id: number; pages_pending: number[] | null }[];
+    const pending = new Map(sources.map((s) => [s.id, new Set(s.pages_pending ?? [])]));
+    return new Set(tables.filter((t) => pending.get(t.source_id)?.has(documentTablePage(t) ?? 0)).map((t) => t.id));
+  }
+
+  /** Tables without a module of the groups where no card asks for it. */
+  private async unasked(runId: number): Promise<StagingTableRecord[][]> {
+    const tables = await this.tablesOf(runId);
+    const undecided = tables.filter((t) => isAiTable(t) && isUndecided(t));
+    if (!undecided.length) return [];
+    const asked = await this.decisions.asked(runId, undecided.map((t) => t.id), 'target');
+    return aiTableGroups(tables)
+      .map((group) => group.filter(isUndecided))
+      .filter((group) => group.length > 0 && !group.some((t) => asked.has(t.id)));
+  }
+
+  /** Another page of its group already asks where they all go. */
+  private async askedInGroup(runId: number, tableId: bigint): Promise<boolean> {
+    const peers = aiTablePeers(await this.tablesOf(runId), { id: tableId }).filter(isUndecided);
+    return (await this.decisions.asked(runId, peers.map((t) => t.id), 'target')).size > 0;
+  }
+
+  private async tablesOf(runId: number): Promise<StagingTableRecord[]> {
+    return (await this.prisma.import_tables.findMany({
+      where: { run_id: runId },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
   }
 
   /**
    * After an AI read closes (§12.1): what it read is checked and the run's
    * rows are recounted; above `max_rows` a `row_limit` card reopens the run in
    * `needs_input(decisions)`. Returns `true` when the cap was exceeded.
+   *
+   * Pages read again under the notice «Quedaron páginas sin leer»: it closes
+   * if everything fits now and nothing is left to read (u5-59), and stays as it
+   * was if something is, also with `true`; over the cap, «Dividir» stays there
+   * and nothing is cut until the person asks for it (u5-43).
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
+    await this.askUndecided(run, new Set());
     await this.checkDocuments(run);
-    const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
-    const limit = importLoadRowLimit(rows);
+    const limit = importLoadRowLimit(await rowsToLoad(this.prisma, run.id));
+    const noticed = await this.noticed(run.id);
+    if (noticed && !limit) {
+      if (await hasSomethingUnread(this.prisma, noticed)) {
+        await this.moveToDecisions(run);
+        return true;
+      }
+      await releaseNotice(this.prisma, this.decisions, noticed);
+    }
     // «Dividir» already asked: the cut at the end of the analysis takes these rows (u2-10).
-    const cutPending = limit?.can_split === null && (await this.splitPending(run.id));
+    const cutPending = !noticed && limit?.can_split === null && (await this.splitPending(run.id));
     if (!limit || cutPending) {
       // Back under the cap (reduced file): an old card no longer holds.
       await this.decisions.obsolete(run.id, null, 'row_limit');
       return false;
     }
-    await this.decisions.ensure(run, {
-      kind: 'row_limit',
-      table_id: null,
-      impact: 'high',
-      options: importRowLimitOptions(limit),
-      details: { ...limit },
-    });
+    if (noticed) await refreshNotice(this.prisma, this.decisions, noticed, limit);
+    else await this.decisions.ensure(run, rowLimitCard(limit));
     await this.moveToDecisions(run);
     return true;
+  }
+
+  /** The run as it is now, if it waits under the notice of the unsolved pages. */
+  private async noticed(runId: number): Promise<StagingRunRecord | null> {
+    const run = (await this.prisma.import_runs.findFirst({ where: { id: runId } })) as StagingRunRecord | null;
+    return run && waitsForUnsolvedPages(run.error_detail) ? run : null;
   }
 
   /** The run was asked to be divided and has no part 2 yet. */
   private async splitPending(runId: number): Promise<boolean> {
     const run = await this.prisma.import_runs.findFirst({
       where: { id: runId },
-      select: { split_group_id: true, split_part: true },
+      select: { split_group_id: true, split_part: true, context: true },
     });
     if (!run || !importSplitAsked(run)) return false;
     return (await this.prisma.import_runs.count({ where: { split_group_id: run.split_group_id, id: { not: runId } } })) === 0;

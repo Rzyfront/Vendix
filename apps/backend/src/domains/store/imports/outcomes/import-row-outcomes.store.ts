@@ -4,8 +4,11 @@ import { IMPORT_ROW_OUTCOMES } from '../contracts/imports-contract';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
 import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
+import { saveReconciliation } from '../reports/migration-reconciliation/reconciliation.store';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY } from '../staging/staging.types';
+import { LOADED_NOTICES, NOTICED_CHOICES, NOTICED_OUTCOMES, REFERENCE_ENTITIES, TAX_NOTICE } from './import-loaded-notices';
 import {
+  IMPORT_EXCLUSION_CODES,
   IMPORT_OUTCOME_CODES,
   type ImportLoadedRow,
   type ImportOutcomeCounts,
@@ -38,6 +41,9 @@ const EXISTING_CODES: string[] = [
   IMPORT_OUTCOME_CODES.duplicateInFile,
 ];
 
+/** Why an `excluded` row stayed out, when its staging says it. */
+const LEFT_OUT_CODES: string[] = [IMPORT_OUTCOME_CODES.duplicateInFile, IMPORT_OUTCOME_CODES.stockInBatches, IMPORT_OUTCOME_CODES.batchNotChosen, IMPORT_OUTCOME_CODES.batchEmpty, ...IMPORT_EXCLUSION_CODES];
+
 /** A code of a module as it comes; anything that does not look like one is not kept. */
 const safeCode = (code: Prisma.Sql): Prisma.Sql =>
   Prisma.sql`CASE WHEN ${code} IS NULL THEN NULL WHEN ${code} ~ '^[A-Za-z][A-Za-z0-9_]{0,63}$' THEN ${code} ELSE 'other' END`;
@@ -49,7 +55,20 @@ const isTotalsOnly = Prisma.sql`(t."status" = 'skipped' AND COALESCE(t."decided_
 /** The person left it out. What does not load anyway stays out of scope. */
 const isSkipped = Prisma.sql`(t."status" = 'skipped' AND t."unsupported_kind" IS NULL AND t."deferred_kind" IS NULL)`;
 const isLoadTable = Prisma.sql`(NOT ${isIgnored} AND t."target_key" IS NOT NULL)`;
+/** A received XML with its record in Documentos recibidos (§18.10): «Cargar» never writes it. */
+const isRegistered = Prisma.sql`(t."target_key" = 'received_documents_xml' AND t."decided_by" #>> '{received_document,status}' = 'registered')`;
 const isRetry = Prisma.sql`COALESCE((t."row_ledger" ->> 'retry')::boolean, false)`;
+
+/**
+ * A row read from a PDF, a photo or a text that is not in the staging any more:
+ * the person left its page out («Excluir página»). Only until the staging is
+ * purged: after that nothing tells it from the ones nobody loaded.
+ */
+const isPageLeftOut = (run: Run): Prisma.Sql => Prisma.sql`(NOT t."is_manual" AND t."table_key" ~ '^(ai-)?p[0-9]'
+    AND COALESCE(t."decided_by" ->> 'retention', '') <> 'purged' AND NOT EXISTS (
+      SELECT 1 FROM "import_staging_rows" x
+      WHERE x."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'x')} AND x."table_id" = t."id"
+        AND x."row_number" = r.row_number))`;
 
 const COLUMNS = Prisma.sql`("run_id", "store_id", "organization_id", "source_id", "table_key", "row_number",
   "outcome", "failure_code", "matched_by", "entity", "entity_id", "created_at", "updated_at")`;
@@ -80,7 +99,12 @@ export async function saveLoadedRows(tx: Db, run: Run, tableId: bigint, rows: re
       SELECT ${TABLE_COLUMNS}, s."row_number", v.outcome, ${safeCode(Prisma.sql`v.failure_code`)}, NULL, v.entity, v.entity_id, now(), now()
       FROM jsonb_to_recordset(${JSON.stringify(values)}::jsonb)
         AS v(row_id bigint, outcome text, failure_code text, entity text, entity_id int)
-      JOIN "import_staging_rows" s ON s."id" = v.row_id AND s."run_id" = ${run.id} AND s."table_id" = ${tableId}
+      -- Each row by its key, whatever the statistics say (OFFSET 0): a page never reads the
+      -- whole run, and the 50.000 rows of an entry are never compared with each other.
+      CROSS JOIN LATERAL (
+        SELECT r."run_id", r."table_id", r."row_number" FROM "import_staging_rows" r
+        WHERE r."id" = v.row_id AND r."run_id" + 0 = ${run.id}::int AND r."table_id" + 0 = ${tableId}::bigint OFFSET 0
+      ) s
       JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
       WHERE ${tenantSql({ store_id: run.store_id }, 't')} AND t."row_ledger" IS NOT NULL
       ${onConflict()}`,
@@ -90,7 +114,8 @@ export async function saveLoadedRows(tx: Db, run: Run, tableId: bigint, rows: re
 /**
  * Results the staging already tells: excluded, with an error and repeated
  * rows. A row still to load is not one of them, and one that is already in the
- * store keeps its result whatever its staging says later.
+ * store keeps its result whatever its staging says later. One the load looked at
+ * and left as it was is not «Ya existía»: a cut page marks it to not load it again.
  */
 export async function saveStagedRows(
   tx: Db,
@@ -104,7 +129,9 @@ export async function saveStagedRows(
     tx,
     importScopedSql`INSERT INTO "import_row_outcomes" AS o ${COLUMNS}
       SELECT ${TABLE_COLUMNS}, r."row_number", r.outcome,
-        CASE WHEN r.outcome = 'error' THEN COALESCE(${safeCode(Prisma.sql`r.code`)}, 'other') ELSE ${safeCode(Prisma.sql`r.code`)} END,
+        CASE WHEN r.outcome = 'error' THEN COALESCE(${safeCode(Prisma.sql`r.code`)}, 'other')
+          WHEN r.outcome = 'excluded' AND ${isRegistered} THEN ${IMPORT_OUTCOME_CODES.registered}
+          ELSE ${safeCode(Prisma.sql`r.code`)} END,
         CASE WHEN r.outcome = 'existing' THEN r."matched_by" END,
         CASE WHEN r.outcome = 'existing' AND r."existing_id" IS NOT NULL THEN t."target_key" END,
         CASE WHEN r.outcome = 'existing' THEN r."existing_id" END, now(), now()
@@ -117,7 +144,7 @@ export async function saveStagedRows(
           WHERE CASE q.outcome
             WHEN 'error' THEN COALESCE(i.issue ->> 'severity', 'error') <> 'warning'
             WHEN 'existing' THEN i.issue ->> 'code' = ANY(${EXISTING_CODES}::text[])
-            ELSE i.issue ->> 'code' = ${IMPORT_OUTCOME_CODES.duplicateInFile} END
+            ELSE i.issue ->> 'code' = ANY(${LEFT_OUT_CODES}::text[]) END
           ORDER BY i.n DESC LIMIT 1
         ) AS code
         FROM (
@@ -136,7 +163,33 @@ export async function saveStagedRows(
       ) r ON r."table_id" = t."id"
       WHERE t."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 't')} ${table}
         AND t."row_ledger" IS NOT NULL AND ${isLoadTable} AND NOT ${isReplaced}
-      ${onConflict(Prisma.sql`o."outcome" IN ('created', 'updated')`)}`,
+      ${onConflict(Prisma.sql`o."outcome" IN ('created', 'updated') OR (o."outcome" = 'unchanged' AND EXCLUDED."outcome" = 'existing')`)}`,
+  );
+}
+
+/**
+ * A received XML registered after its import loaded: its rows, left out by
+ * «Cargar», say that the document is in Documentos recibidos. The counts of
+ * the tally do not change. The archived row says it too: if the import has its
+ * historical archive (or waits for it), its states are read again (u6-02).
+ */
+export async function recordRegisteredRows(
+  db: Pick<Db, 'import_row_outcomes' | '$executeRaw'>,
+  table: { run_id: number; store_id: number; source_id: number; table_key: string },
+): Promise<void> {
+  const { count } = await db.import_row_outcomes.updateMany({
+    where: tenantWhere(
+      { store_id: table.store_id },
+      { run_id: table.run_id, source_id: table.source_id, table_key: table.table_key, outcome: { in: ['excluded', 'pending'] } },
+    ),
+    data: { failure_code: IMPORT_OUTCOME_CODES.registered },
+  });
+  if (count === 0) return;
+  // Raw: `updated_at` is the clock of other sweeps and this is not a change of the import.
+  await importScopedExecuteRaw(
+    db,
+    importScopedSql`UPDATE "import_runs" SET "archive_status" = 'pending'
+      WHERE "id" = ${table.run_id} AND ${tenantSql({ store_id: table.store_id })} AND "archive_status" IS NOT NULL`,
   );
 }
 
@@ -230,18 +283,19 @@ async function insertReceivedRows(db: Db, run: Run, only?: { table_id: bigint; f
         CASE
           WHEN t.out_of_scope THEN 'out_of_scope'
           WHEN d.row_number IS NOT NULL THEN 'discarded'
-          WHEN t."status" = 'skipped' THEN 'excluded'
+          WHEN t."status" = 'skipped' OR ${isPageLeftOut(run)} THEN 'excluded'
           ELSE 'pending'
         END,
         CASE
           WHEN t.out_of_scope THEN COALESCE(t."unsupported_kind", t."deferred_kind")
           WHEN d.row_number IS NOT NULL THEN d.reason
+          WHEN ${isPageLeftOut(run)} THEN ${IMPORT_OUTCOME_CODES.pageExcluded}
           WHEN t."status" = 'skipped' THEN ${IMPORT_OUTCOME_CODES.tableSkipped}
         END, NULL, NULL, NULL, now(), now()
       FROM tables t
       JOIN received r ON r.table_id = t."id"
       LEFT JOIN discarded d ON d.table_id = r.table_id AND d.row_number = r.row_number
-      ${onConflict(Prisma.sql`EXCLUDED."outcome" = 'pending'`)}`,
+      ${onConflict(Prisma.sql`EXCLUDED."outcome" = 'pending' OR (EXCLUDED."failure_code" IS NOT DISTINCT FROM ${IMPORT_OUTCOME_CODES.pageExcluded} AND o."outcome" <> 'pending')`)}`,
   );
 }
 
@@ -249,9 +303,13 @@ async function insertReceivedRows(db: Db, run: Run, only?: { table_id: bigint; f
  * The end of a load: every row the file brought gets its one result, and the
  * count goes to `import_runs.tally`. Runs in the transaction of the move.
  *
- * Rows of the file are the ones between the first and the last of the ledger;
- * a row written by hand in the preview comes after them, or takes the number
- * of a discarded one, and is never counted.
+ * Rows of the file are the ones between the first and the last of the ledger.
+ * What the person writes counts when nobody else could say it later: the rows
+ * of a table written by hand, and the ones added to a table the AI read
+ * (`ai-p…`), which confirming puts in the ledger (`ImportRowsArchive.handWritten`)
+ * next to the ones that were read; those keep their own result, also when their
+ * page was left out. A row added to a sheet comes after the ones of the file,
+ * or takes the number of a discarded one, and is never counted.
  */
 export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTally> {
   const store = { store_id: run.store_id };
@@ -267,7 +325,7 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
   );
   await saveStagedRows(tx, run);
   // Rows that count in the other part of «Dividir» (u2-10): here their numbers
-  // can only be of rows written by hand.
+  // can only be of rows added to a sheet.
   await importScopedExecuteRaw(
     tx,
     importScopedSql`DELETE FROM "import_row_outcomes" o
@@ -286,6 +344,8 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
     where: tenantWhere(store, { id: run.id }),
     data: { tally: tally as unknown as Prisma.InputJsonValue },
   });
+  // Now or never: the staging is purged and what Vendix has changes with the first sale (u6-13).
+  await saveReconciliation(tx, run);
   return tally;
 }
 
@@ -293,12 +353,13 @@ export const emptyOutcomes = (): ImportOutcomeCounts =>
   Object.fromEntries(IMPORT_ROW_OUTCOMES.map((outcome) => [outcome, 0])) as ImportOutcomeCounts;
 
 /**
- * Why the stock of the rows created and of the ones updated was not loaded:
+ * Why the stock of the rows created, updated or left as they were (they only
+ * brought a count) was not loaded:
  * the reason is in the notice the load leaves in the staging (the preview may
  * leave one of its own before it, without a reason). Both sides are grouped by row instead of joined: a
  * join turns quadratic while Postgres has no statistics of the run.
  */
-function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; outcome: 'created' | 'updated'; reason: string; n: number }[]> {
+function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; outcome: 'created' | 'updated' | 'unchanged'; reason: string; n: number }[]> {
   const store = { store_id: run.store_id };
   return importScopedQueryRaw(
     tx,
@@ -309,7 +370,7 @@ function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; outcome: 'c
           SELECT o."source_id", o."table_key", o."row_number", o."outcome", NULL::bigint AS table_id, NULL::text AS reason
           FROM "import_row_outcomes" o
           WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."failure_code" = ${IMPORT_STOCK_NOT_LOADED}
-            AND o."outcome" IN ('created', 'updated')
+            AND o."outcome" IN ('created', 'updated', 'unchanged')
           UNION ALL
           SELECT t."source_id", t."table_key", s."row_number", NULL::text, t."id", COALESCE(${safeCode(Prisma.sql`i.issue ->> 'reason'`)}, 'other')
           FROM "import_staging_rows" s
@@ -329,30 +390,97 @@ function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; outcome: 'c
   );
 }
 
+/**
+ * Rows the load reached that left something to check, by table: the same ones
+ * the download brings (`ImportReportsService.loadedRows`). Of a row of the file
+ * its result says it; of one written by hand, its item, or that the load went
+ * past it ({@link handwrittenReached}). A row that failed or never loaded is
+ * not one of them, also when its page did create its category or its brand.
+ * Grouped by row for the same reason as {@link stockReasons}.
+ */
+function loadedNotices(
+  tx: Pick<Db, '$queryRaw'>,
+  run: Run,
+  notices: readonly (typeof LOADED_NOTICES)[number][] = LOADED_NOTICES,
+): Promise<{ table_id: string; n: number }[]> {
+  const store = { store_id: run.store_id };
+  const says = Prisma.join(notices.map((notice) => Prisma.sql`s."errors" @> ${JSON.stringify([notice])}::jsonb`), ' OR ');
+  return importScopedQueryRaw(
+    tx,
+    importScopedSql`WITH noticed AS MATERIALIZED (
+        SELECT s."id", t."id" AS table_id, t."source_id", t."table_key", s."row_number", s."row_ref",
+          (s."action" = 'update' AND NOT s."excluded" AND s."status" <> 'error' AND s."matched_by" IS NOT NULL
+            AND s."existing_choice" = ANY(${[...NOTICED_CHOICES]}::text[])
+            AND (t."status" = 'applied' OR s."id" <= COALESCE((t."apply_cursor" ->> 'last_row_id')::bigint, 0))) AS reached
+        FROM "import_staging_rows" s
+        JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
+        WHERE s."run_id" = ${run.id} AND ${tenantSql(store, 's')} AND NOT ${isReplaced} AND (${says})
+      ), by_result AS (
+        SELECT MAX(x.id) AS id, MAX(x.table_id) AS table_id, MAX(x.row_ref) AS row_ref,
+          COALESCE(BOOL_OR(x.reached), false) AS reached, MAX(x.outcome) AS outcome
+        FROM (
+          SELECT n."source_id", n."table_key", n."row_number", n."id", n.table_id, n."row_ref", n.reached, NULL::text AS outcome FROM noticed n
+          UNION ALL
+          SELECT o."source_id", o."table_key", o."row_number", NULL::bigint, NULL::bigint, NULL::text, NULL::boolean, o."outcome"
+          FROM "import_row_outcomes" o
+          WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND EXISTS (SELECT 1 FROM noticed)
+        ) x
+        GROUP BY x."source_id", x."table_key", x."row_number"
+        HAVING MAX(x.id) IS NOT NULL
+      ), by_item AS (
+        SELECT y.table_id, BOOL_OR(y.item) AS item, COALESCE(BOOL_OR(y.reached), false) AS reached, MAX(y.outcome) AS outcome
+        FROM (
+          SELECT r.table_id, r.row_ref, r.id, false AS item, r.reached, r.outcome FROM by_result r
+          UNION ALL
+          SELECT i."table_id", i."row_ref", NULL::bigint, true, NULL::boolean, NULL::text
+          FROM "import_run_items" i
+          WHERE i."run_id" = ${run.id} AND ${tenantSql(store, 'i')} AND i."row_ref" IS NOT NULL
+            AND i."entity" <> ALL(${[...REFERENCE_ENTITIES]}::text[]) AND EXISTS (SELECT 1 FROM noticed)
+        ) y
+        GROUP BY y.table_id, y.row_ref
+        HAVING MAX(y.id) IS NOT NULL
+      )
+      SELECT b.table_id::text AS table_id, COUNT(*)::int AS n FROM by_item b
+      WHERE CASE WHEN COALESCE(b.outcome, 'discarded') = 'discarded' THEN b.item OR b.reached
+        ELSE b.outcome = ANY(${[...NOTICED_OUTCOMES]}::text[]) END
+      GROUP BY b.table_id`,
+  );
+}
+
+/** Rows the load reached whose tax stayed as it was: only its approver may change it. */
+export async function countTaxesNotChanged(db: Pick<Db, '$queryRaw'>, run: Run): Promise<number> {
+  return (await loadedNotices(db, run, [TAX_NOTICE])).reduce((sum, { n }) => sum + n, 0);
+}
+
 async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
   const store = { store_id: run.store_id };
   const rows = await importScopedQueryRaw<
-    { table_id: string; source_id: number; counted: boolean; retry: boolean; outcome: string | null; n: number; no_stock: number; kept_stock: number }[]
+    { table_id: string; source_id: number; counted: boolean; retry: boolean; outcome: string | null; n: number; no_stock: number; kept_stock: number; same_stock: number }[]
   >(
     tx,
     // Counted before the join: one read of the results, not one per table.
     importScopedSql`WITH counts AS MATERIALIZED (
         SELECT o."source_id", o."table_key", o."outcome", COUNT(*)::int AS n,
           (COUNT(*) FILTER (WHERE o."failure_code" = ${IMPORT_STOCK_NOT_LOADED} AND o."outcome" = 'created'))::int AS no_stock,
-          (COUNT(*) FILTER (WHERE o."failure_code" = ${IMPORT_STOCK_NOT_LOADED} AND o."outcome" = 'updated'))::int AS kept_stock
+          (COUNT(*) FILTER (WHERE o."failure_code" = ${IMPORT_STOCK_NOT_LOADED} AND o."outcome" = 'updated'))::int AS kept_stock,
+          (COUNT(*) FILTER (WHERE o."failure_code" = ${IMPORT_STOCK_NOT_LOADED} AND o."outcome" = 'unchanged'))::int AS same_stock
         FROM "import_row_outcomes" o
         WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')}
         GROUP BY o."source_id", o."table_key", o."outcome"
       )
       SELECT t."id"::text AS table_id, t."source_id", (t."row_ledger" IS NOT NULL) AS counted, ${isRetry} AS retry,
-        c."outcome", COALESCE(c.n, 0) AS n, COALESCE(c.no_stock, 0) AS no_stock, COALESCE(c.kept_stock, 0) AS kept_stock
+        c."outcome", COALESCE(c.n, 0) AS n, COALESCE(c.no_stock, 0) AS no_stock, COALESCE(c.kept_stock, 0) AS kept_stock, COALESCE(c.same_stock, 0) AS same_stock
       FROM "import_tables" t
       LEFT JOIN counts c ON c."source_id" = t."source_id" AND c."table_key" = t."table_key"
       WHERE t."run_id" = ${run.id} AND ${tenantSql(store, 't')} AND NOT ${isReplaced}
         AND (t."row_ledger" IS NOT NULL OR NOT t."is_manual")
       ORDER BY t."id"`,
   );
-  const reasons = rows.some((row) => row.no_stock + row.kept_stock > 0) ? await stockReasons(tx, run) : [];
+  const storedTally = async (): Promise<ImportRunTally | null> => {
+    const stored = await tx.import_runs.findFirst({ where: tenantWhere(store, { id: run.id }), select: { tally: true } });
+    return (stored?.tally as unknown as ImportRunTally | null) ?? null;
+  };
+  const reasons = rows.some((row) => row.no_stock + row.kept_stock + row.same_stock > 0) ? await stockReasons(tx, run) : [];
   const tables = new Map<string, ImportStoredTableTally>();
   const total: ImportRunTally['total'] = { received: 0, outcomes: emptyOutcomes(), created_without_stock: 0 };
   for (const row of rows) {
@@ -378,28 +506,52 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
       table.updated_without_stock = (table.updated_without_stock ?? 0) + row.kept_stock;
       total.updated_without_stock = (total.updated_without_stock ?? 0) + row.kept_stock;
     }
+    if (row.same_stock > 0) {
+      table.unchanged_without_stock = (table.unchanged_without_stock ?? 0) + row.same_stock;
+      total.unchanged_without_stock = (total.unchanged_without_stock ?? 0) + row.same_stock;
+    }
   }
   for (const { table_id, outcome, reason, n } of reasons) {
     const table = tables.get(table_id);
     if (!table) continue;
     if (outcome === 'created') table.stock_reasons[reason] = n;
+    else if (outcome === 'unchanged') table.unchanged_stock_reasons = { ...table.unchanged_stock_reasons, [reason]: n };
     else table.updated_stock_reasons = { ...table.updated_stock_reasons, [reason]: n };
   }
   // Once the staging is purged nobody can say why again: what an earlier close kept stays.
   const unexplained = [...tables.values()].filter(
-    (t) => (t.created_without_stock > 0 && Object.keys(t.stock_reasons).length === 0) || (t.updated_without_stock && !t.updated_stock_reasons),
+    (t) =>
+      (t.created_without_stock > 0 && Object.keys(t.stock_reasons).length === 0) ||
+      (t.updated_without_stock && !t.updated_stock_reasons) ||
+      (t.unchanged_without_stock && !t.unchanged_stock_reasons),
   );
   if (unexplained.length > 0) {
-    const stored = await tx.import_runs.findFirst({ where: tenantWhere(store, { id: run.id }), select: { tally: true } });
-    const kept = new Map(((stored?.tally as unknown as ImportRunTally | null)?.tables ?? []).map((t) => [t.table_id, t]));
+    const kept = new Map(((await storedTally())?.tables ?? []).map((t) => [t.table_id, t]));
     for (const table of unexplained) {
       const earlier = kept.get(table.table_id);
       if (table.created_without_stock > 0 && Object.keys(table.stock_reasons).length === 0) table.stock_reasons = { ...earlier?.stock_reasons };
       if (table.updated_without_stock && !table.updated_stock_reasons && earlier?.updated_stock_reasons) {
         table.updated_stock_reasons = { ...earlier.updated_stock_reasons };
       }
+      if (table.unchanged_without_stock && !table.unchanged_stock_reasons && earlier?.unchanged_stock_reasons) {
+        table.unchanged_stock_reasons = { ...earlier.unchanged_stock_reasons };
+      }
     }
   }
+  // Not only when a row of the file was loaded: one written by hand has no result.
+  const noticed = new Map((await loadedNotices(tx, run)).map((row) => [row.table_id, row.n]));
+  const earlier = await storedTally();
+  const earlierOf = new Map((earlier?.tables ?? []).map((t) => [t.table_id, t.loaded_with_notice ?? 0]));
+  // A loaded row never loses its notice: fewer than before means the staging was purged.
+  for (const table of tables.values()) {
+    const count = Math.max(noticed.get(table.table_id) ?? 0, earlierOf.get(table.table_id) ?? 0);
+    if (count > 0) table.loaded_with_notice = count;
+  }
+  // The total also has the rows of a table written whole by hand, which has no count of its own.
+  const counted = [...tables.values()].reduce((sum, table) => sum + (table.loaded_with_notice ?? 0), 0);
+  const byHand = [...noticed].reduce((sum, [id, n]) => (tables.has(id) ? sum : sum + n), 0);
+  const all = Math.max(counted + byHand, earlier?.total?.loaded_with_notice ?? 0);
+  if (all > 0) total.loaded_with_notice = all;
   const list = [...tables.values()];
   return { tables: list, total, uncounted_tables: list.filter((t) => t.received === null).length };
 }

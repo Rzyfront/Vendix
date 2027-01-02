@@ -25,7 +25,8 @@ export const SIIGO_PYME_8: SourceProfileDefinition = {
         { header: 'Unidad de medida', semantic: 'unit' },
         { header: 'Precio venta 1', field: 'base_price', semantic: 'money' },
         { header: 'Costo unitario', field: 'cost_price', semantic: 'money' },
-        { header: 'Porcentaje IVA', semantic: 'percent' },
+        // «19»: the importer looks for the tax of the store with that rate.
+        { header: 'Porcentaje IVA', field: 'tax_category_names', semantic: 'percent' },
       ],
     },
     {

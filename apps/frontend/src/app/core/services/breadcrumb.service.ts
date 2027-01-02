@@ -2363,6 +2363,12 @@ export class BreadcrumbService {
       parent: 'Configuración',
       icon: 'upload',
     },
+    {
+      path: '/admin/settings/imports/:public_id/reconciliation',
+      title: 'Comparar con tu sistema anterior',
+      parent: 'Importación inteligente',
+      icon: 'upload',
+    },
   ];
 
   constructor(private router: Router) {

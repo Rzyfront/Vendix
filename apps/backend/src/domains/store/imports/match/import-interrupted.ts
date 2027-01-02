@@ -33,6 +33,8 @@ export interface ImportPageMark {
   /** Rows that change a record, and what those records said before the first attempt. */
   updates?: number[];
   originals?: ImportOriginals;
+  /** What the writer of the target said of the page while it wrote ({@link keepEvidence}). */
+  evidence?: ImportOriginals;
 }
 
 /**
@@ -62,6 +64,7 @@ export function readPageMark(value: unknown): ImportPageMark | null {
     missing: ids(mark.missing),
     keyless: ids(mark.keyless),
     ...(ids(mark.updates).length > 0 ? { updates: ids(mark.updates), originals: (mark.originals ?? {}) as ImportOriginals } : {}),
+    ...(mark.evidence ? { evidence: mark.evidence as ImportOriginals } : {}),
   };
 }
 
@@ -75,6 +78,9 @@ export function mergeOriginals(kept: ImportOriginals | undefined, now: ImportOri
 /** `true` when an earlier attempt of the page may have created the record of `rowId`. */
 export const isMarked = (mark: ImportPageMark | null, rowId: number): boolean =>
   !!mark && (mark.missing.includes(rowId) || mark.keyless.includes(rowId));
+
+/** Rows whose record the page may have created, or changed in the store. */
+export const markedIds = (mark: ImportPageMark): number[] => [...new Set([...mark.missing, ...mark.keyless, ...(mark.updates ?? [])])];
 
 /** Mark of a new attempt over `rows`; what an earlier attempt marked stays until its page commits. */
 export function nextPageMark(
@@ -97,6 +103,7 @@ export function nextPageMark(
     ...(changed.updates.length > 0 || previous?.updates
       ? { updates: union(previous?.updates, changed.updates), originals: mergeOriginals(previous?.originals, changed.originals) }
       : {}),
+    ...(previous?.evidence ? { evidence: previous.evidence } : {}),
   };
 }
 
@@ -114,7 +121,7 @@ export function remainingMark(mark: ImportPageMark | null, rows: readonly { id: 
 
 /** The stored mark without the values of the records: the ids and the times stay, they say what is left to recognise. */
 export function withoutOriginals(value: unknown): Record<string, unknown> {
-  const { originals: _originals, ...rest } = (value ?? {}) as Record<string, unknown>;
+  const { originals: _originals, evidence: _evidence, ...rest } = (value ?? {}) as Record<string, unknown>;
   return rest;
 }
 
@@ -154,6 +161,8 @@ export interface InterruptedRows {
   createdByPage(entity: InterruptedEntity, recordIds: readonly number[]): Promise<Set<number>>;
   /** When each attempt of the page started (ISO): for a record without an id of its own (`createdDuring`). */
   attempts: readonly string[];
+  /** What the writer said of the page while it wrote ({@link keepEvidence}); nothing in the mark of an older version. */
+  evidence?: ImportOriginals;
 }
 
 /**
@@ -299,6 +308,7 @@ export async function reconcileInterrupted(
       unmatched,
       createdByPage,
       attempts: mark.at,
+      evidence: mark.evidence,
     },
     ctx,
   );
@@ -396,6 +406,36 @@ export async function pageAttempts(tableId: string, ctx: ApplyCtx): Promise<stri
       WHERE t."id" = ${BigInt(tableId)} AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 't')}`,
   );
   return readPageMark(found?.page_mark)?.at ?? [];
+}
+
+/**
+ * Says in the mark of the page of `tableId` something only its writer knows:
+ * how a record was before it is changed, or that a record is its own. `db` is
+ * not `ctx.tx`: what the writer commits outlives the page, and so must this.
+ * `first`: what an earlier attempt said stays (how the record was); `last`:
+ * the newest wins (what was just written). Answers what is kept of `entity`.
+ */
+export async function keepEvidence(
+  db: ExistingRawClient,
+  tableId: string,
+  entity: string,
+  records: Readonly<Record<number, Record<string, unknown>>>,
+  wins: 'first' | 'last',
+  ctx: ApplyCtx,
+): Promise<Record<number, Record<string, unknown>>> {
+  if (!/^\d+$/.test(tableId)) return {};
+  const said = Prisma.sql`${JSON.stringify(records)}::jsonb`;
+  const kept = Prisma.sql`COALESCE(t."page_mark" #> ARRAY['evidence', ${entity}]::text[], '{}'::jsonb)`;
+  const merged = wins === 'first' ? Prisma.sql`${said} || ${kept}` : Prisma.sql`${kept} || ${said}`;
+  const [found] = await importScopedQueryRaw<{ evidence: Record<number, Record<string, unknown>> | null }[]>(
+    db,
+    importScopedSql`UPDATE "import_tables" t
+      SET "page_mark" = t."page_mark" || jsonb_build_object('evidence',
+        COALESCE(t."page_mark" -> 'evidence', '{}'::jsonb) || jsonb_build_object(${entity}::text, ${merged}))
+      WHERE t."id" = ${BigInt(tableId)} AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 't')} AND t."page_mark" IS NOT NULL
+      RETURNING t."page_mark" #> ARRAY['evidence', ${entity}]::text[] AS evidence`,
+  );
+  return found?.evidence ?? {};
 }
 
 /** Of `recordIds`, the ones created in the time of one of `attempts` and in no import. */

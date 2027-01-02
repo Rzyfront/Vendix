@@ -48,6 +48,7 @@
 **/core/services/app-config.service.spec.ts
 **/core/services/auth.service.environment-access.spec.ts
 **/core/services/breadcrumb.service.accounting-taxes.spec.ts
+**/core/services/breadcrumb.service.imports.spec.ts
 **/core/services/breadcrumb.service.orders.spec.ts
 **/core/services/breadcrumb.service.org-admin.spec.ts
 **/core/services/breadcrumb.service.super-admin.spec.ts
@@ -166,6 +167,7 @@
 **/customers/crm/tasks/tasks.component.spec.ts
 **/customers/customers.component.spec.ts
 **/customers/details/customer-details.component.spec.ts
+**/customers/details/customer-previous-purchases.component.spec.ts
 **/customers/details/profile/center/profile-campaigns.component.spec.ts
 **/customers/details/profile/center/profile-summary.component.spec.ts
 **/customers/details/profile/customer-profile.store.spec.ts
@@ -258,6 +260,7 @@
 **/employees/bulk-upload-modal/employee-bulk-upload-modal.component.spec.ts
 **/employees/employee-list/employee-list.component.spec.ts
 **/expenses-list/expenses-list.component.spec.ts
+**/expenses/components/expense-opening-confirm/expense-opening-confirm.component.spec.ts
 **/expenses/components/expense-payment-source/expense-payment-source.component.spec.ts
 **/expenses/components/expense-receipt/expense-receipt.spec.ts
 **/expenses/expense-register.spec.ts
@@ -302,6 +305,7 @@
 **/inventory/operations/components/bulk-adjustment-modal.component.spec.ts
 **/inventory/pop/components/pop-checkout-shell/steps/pop-payment-step.component.spec.ts
 **/inventory/pop/components/pop-document.component.spec.ts
+**/inventory/pop/pop.component.import-run.spec.ts
 **/inventory/suppliers/components/supplier-form-modal.component.spec.ts
 **/inventory/suppliers/supplier-details.component.spec.ts
 **/invoice-create/invoice-draft-scan-modal.component.spec.ts
@@ -583,11 +587,13 @@
 **/products/bulk-edit/bulk-selection-panel.categories.spec.ts
 **/products/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts
 **/products/components/product-assignment-modal/product-assignment-modal.component.spec.ts
+**/products/components/product-details/product-details.component.spec.ts
 **/products/components/product-list/product-list.component.spec.ts
 **/products/components/product-reservations/product-reservations.component.spec.ts
 **/products/components/sale-unit-section/*.spec.ts
 **/products/components/tax-excel-modal/tax-excel-modal.component.spec.ts
 **/products/components/tax-quick-create.component.spec.ts
+**/products/pages/product-create-page/product-create-page.import-badge.spec.ts
 **/products/pages/product-create-page/product-create-page.legacy-ica-estimate.spec.ts
 **/products/pages/product-create-page/product-create-page.loyalty-notice.spec.ts
 **/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts
@@ -842,6 +848,7 @@
 **/shared/components/update-notice/update-notice.component.spec.ts
 **/shared/components/user-dropdown/user-dropdown.component.spec.ts
 **/shared/components/vex-floating-avatar/vex-floating-avatar.component.spec.ts
+**/shared/components/vexi-dock/vexi-panel.component.spec.ts
 **/shared/components/voice-mode-selector/voice-mode-selector.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours-editor.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours.util.spec.ts
@@ -907,6 +914,8 @@
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
 **/store/accounting/components/journal-entries/journal-entries-source.spec.ts
 **/store/accounting/components/journal-entries/journal-entry-create/journal-entry-create.component.spec.ts
+**/store/accounting/components/payables/payables.cancelled.spec.ts
+**/store/accounting/components/receivables/receivable-payment-modal.component.spec.ts
 **/store/accounting/components/receivables/receivables.cancelled.spec.ts
 **/store/accounting/components/reports/shared/current-fiscal-period.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
@@ -929,6 +938,7 @@
 **/store/help/learning-routes/state/learning-player.store.spec.ts
 **/store/help/learning-routes/state/player-route.spec.ts
 **/store/help/learning-routes/state/route-cards.spec.ts
+**/store/import-lists.spec.ts
 **/store/integrations/connectors/*.spec.ts
 **/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts
@@ -1013,6 +1023,7 @@
 **/store/tools/vendix-print/vendix-print.page.spec.ts
 **/store/vex/components/vex-batch-card/vex-batch-card.component.spec.ts
 **/store/vex/components/vex-blocks/vex-block-export.util.spec.ts
+**/store/vex/components/vex-blocks/vex-block-import-handoff.component.spec.ts
 **/store/vex/components/vex-blocks/vex-block-registry.spec.ts
 **/store/vex/components/vex-composer/vex-composer.component.spec.ts
 **/store/vex/components/vex-followup-chip/vex-followup-chip.spec.ts

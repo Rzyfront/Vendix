@@ -10,6 +10,7 @@ import { validate } from 'class-validator';
 import { useImportScope } from './contracts/testing/import-scope.testing';
 import { CreateImportRunDto } from './dto/create-import-run.dto';
 import { IMPORT_ENABLED_SCOPE } from './contracts/import-decisions';
+import { IMPORT_DEFERRED_KINDS, IMPORT_TARGET_KEYS } from './contracts/imports-contract';
 import { ImportsController } from './imports.controller';
 import { ImportRunAccessService } from './staging/import-run-access.service';
 import { MemoryDb, asUser, memoryPrisma } from './staging/testing/staging-memory.double';
@@ -24,8 +25,10 @@ describe('ImportsController', () => {
   const permissionsOf = (method: keyof ImportsController) =>
     Reflect.getMetadata(PERMISSIONS_KEY, ImportsController.prototype[method]);
 
-  const READS: (keyof ImportsController)[] = ['get', 'decisions', 'rows', 'columns'];
+  const READS: (keyof ImportsController)[] = ['get', 'decisions', 'rows', 'columns', 'relationPreview'];
   const MUTATIONS: (keyof ImportsController)[] = [
+    'checkApprovals',
+    'excludeAdjustments',
     'create',
     'cancel',
     'confirm',
@@ -115,18 +118,27 @@ describe('ImportsController', () => {
     });
   });
 
-  it('crear desde un módulo o para un movimiento apagados se rechaza sin crear el run (u6-00)', async () => {
+  it('crear desde un módulo apagado se rechaza sin crear el run (u6-00); los de O3 en adelante siguen así (u6-29)', async () => {
     const runs = { create: jest.fn() };
     const controller = new ImportsController(runs as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
     for (const [context, reason] of [
-      [{ module: 'employees' }, 'target_off'],
-      [{ module: 'products', movement: 'price_update' }, 'movement_off'],
+      ...Object.keys(IMPORT_DEFERRED_KINDS)
+        .filter((kind) => (IMPORT_TARGET_KEYS as readonly string[]).includes(kind))
+        .map((module) => [{ module }, 'target_off']),
+      [{ module: 'chart_of_accounts', movement: 'chart_upsert' }, 'target_off'],
     ] as const) {
       const error = await controller.create({ context } as any).catch((e) => e);
       expect(error.getStatus()).toBe(422);
       expect(error.getResponse().details.reason).toBe(reason);
     }
     expect(runs.create).not.toHaveBeenCalled();
+  });
+
+  it('O2 · desde Ajustes de inventario, contando, sí crea el run (u6-29)', async () => {
+    const runs = { create: jest.fn(async () => ({ public_id: 'p' })) };
+    const controller = new ImportsController(runs as any, { success: jest.fn() } as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    await controller.create({ context: { module: 'inventory_adjustments', movement: 'stock_count' } } as any);
+    expect(runs.create).toHaveBeenCalledTimes(1);
   });
 
   describe('importación de la organización (SP33, u5-19)', () => {
@@ -188,6 +200,22 @@ describe('ImportsController', () => {
     const controller = new ImportsController({} as any, response as any, {} as any, {} as any, staging as any, lifecycle as any, control as any, {} as any);
     await expect(controller.retryErrors('p')).resolves.toEqual({ public_id: 'hijo', number: 2 });
     expect(staging.reviewRetried).toHaveBeenCalledWith('hijo');
+  });
+
+  it('excluir ajustes y revisar aprobaciones piden primero el permiso de lanzar la carga (u5-36)', async () => {
+    const control = { excludeAdjustments: jest.fn(async () => ({ excluded: 3 })), checkApprovals: jest.fn(async () => 'waiting') };
+    const lifecycle = { assertCanResume: jest.fn(async () => Promise.reject(new Error('403'))) };
+    const response = { success: (data: unknown, message: string) => ({ data, message }) };
+    const controller = new ImportsController({} as any, response as any, {} as any, {} as any, {} as any, lifecycle as any, control as any, {} as any);
+    await expect(controller.excludeAdjustments('p', { revision: 4 })).rejects.toThrow('403');
+    await expect(controller.checkApprovals('p')).rejects.toThrow('403');
+    expect(control.excludeAdjustments).not.toHaveBeenCalled();
+    expect(control.checkApprovals).not.toHaveBeenCalled();
+
+    lifecycle.assertCanResume.mockResolvedValue(undefined as never);
+    await expect(controller.excludeAdjustments('p', { revision: 4 })).resolves.toMatchObject({ data: { excluded: 3 } });
+    expect(control.excludeAdjustments).toHaveBeenCalledWith('p', 4);
+    await expect(controller.checkApprovals('p')).resolves.toEqual({ data: { outcome: 'waiting' }, message: 'Todavía faltan aprobaciones' });
   });
 
   it('un adjunto del chat de Vex se rechaza sin copiarlo hasta O5; con el alcance completo entra', async () => {

@@ -14,6 +14,8 @@ import {
 } from '../../../domains/store/bulk-import/services/bulk-import.service';
 import { JournalEntriesBulkImportHandler } from '../../../domains/store/bulk-import/handlers/journal-entries-bulk-import.handler';
 import { useImportScope } from '../../../domains/store/imports/contracts/testing/import-scope.testing';
+import { VendixHttpException, ErrorCodes } from '../../../common/errors';
+import { IMPORT_ROUTING_RULE } from '../../ai-agent.service';
 import { AIToolRegistry } from '../ai-tool-registry';
 import { FISCAL_WRITE_APPLIED_EVENT } from '../fiscal-write-applied.event';
 import { createFiscalImportVexTools } from './fiscal-import-vex.tools';
@@ -723,6 +725,7 @@ describe('apply_fiscal_import · solo tras vista previa y confirmación', () => 
 
 describe('u5-14 · con el Importador abierto a Vex: la contabilidad no se carga desde el chat', () => {
   useImportScope();
+  const withImporter = <T>(work: () => Promise<T>) => scope(work, [PERM, 'store:imports:use']);
   const LINK = '/admin/settings/imports/new?context=journal_entries&from=vex';
   const nothingWritten = (ctx: ReturnType<typeof build>, before: string) => {
     expect(hashTables(ctx.db.tables)).toBe(before);
@@ -731,8 +734,8 @@ describe('u5-14 · con el Importador abierto a Vex: la contabilidad no se carga 
     expect(ctx.audit).toEqual([]);
   };
 
-  it('preparar sigue revisando sin escribir y entrega el enlace con su contexto', () =>
-    scope(async () => {
+  it('preparar con un adjunto da una sola orden: import_start con ese adjunto', () =>
+    withImporter(async () => {
       const ctx = build();
       ctx.attach(GOOD_FILE);
       const before = hashTables(ctx.db.tables);
@@ -740,9 +743,10 @@ describe('u5-14 · con el Importador abierto a Vex: la contabilidad no se carga 
       expect(out).toMatchObject({
         prepared: true,
         listo_para_importar: true,
-        requires_importer: true,
-        handoff: { reason: 'accounting', message: 'Incluye contabilidad: 5 filas', url: LINK },
       });
+      // La regla del turno: con requires_importer se muestra el enlace y no se intenta otra vía.
+      expect(IMPORT_ROUTING_RULE).toMatch(/Si la respuesta trae requires_importer.*no intentes cargar por otra vía/);
+      expect(JSON.stringify(out)).not.toMatch(/requires_importer|handoff|\/admin\//);
       expect(out.revision_de_cuadre.total.cuadra).toBe('Cuadra');
       expect(out.note).toContain('import_start con attachment_ids ["att_9"] y context "journal_entries"');
       expect(out.note).not.toContain('apply_fiscal_import');
@@ -750,7 +754,7 @@ describe('u5-14 · con el Importador abierto a Vex: la contabilidad no se carga 
     }));
 
   it('filas escritas en el chat y archivos de más de 500 filas también llevan el enlace', () =>
-    scope(async () => {
+    withImporter(async () => {
       const ctx = build();
       const inline = await read(ctx.registry, 'prepare_fiscal_import', { rows: GOOD_FILE });
       expect(inline.note).toMatch(/muestra handoff\.message y handoff\.url/);
@@ -766,8 +770,68 @@ describe('u5-14 · con el Importador abierto a Vex: la contabilidad no se carga 
       });
     }));
 
-  it('aplicar: ni tarjeta ni token, solo el enlace; con una confirmación ya dada tampoco escribe', () =>
+  it('un adjunto de más de 500 filas: una sola orden, import_start con ese adjunto', () =>
+    withImporter(async () => {
+      const ctx = build();
+      ctx.attach(Array.from({ length: 501 }, () => line('C-1', '110505', 10, '')));
+      const out = await read(ctx.registry, 'prepare_fiscal_import', { attachment_id: 'att_9' });
+      expect(out).toEqual({
+        prepared: false,
+        error: chatImportCapMessage(501, 500),
+        next_step: expect.stringContaining('import_start con attachment_ids ["att_9"]'),
+      });
+    }));
+
+  it('un adjunto que no existe o no se puede leer: solo pedirlo de nuevo; una hoja que no está, preguntarla', () =>
+    withImporter(async () => {
+      const ctx = build();
+      const review = (args = {}) => read(ctx.registry, 'prepare_fiscal_import', { attachment_id: 'att_9', ...args });
+      ctx.attachments.read.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.AI_AGENT_003, 'No encuentro ese adjunto.'));
+      const missing = await review();
+      ctx.attachments.read.mockResolvedValueOnce({ buffer: Buffer.from('%PDF-1.4'), mime_type: 'application/pdf', original_name: 'x.pdf' });
+      const unreadable = await review();
+      for (const out of [missing, unreadable]) {
+        expect(out).toEqual({ prepared: false, error: expect.any(String), next_step: expect.stringContaining('adjunte de nuevo') });
+        expect(JSON.stringify(out)).not.toMatch(/import_start|requires_importer|\/admin\//);
+      }
+      ctx.attach(GOOD_FILE);
+      expect((await review({ sheet: 'Otra' })).next_step).toMatch(/qué hoja es/);
+    }));
+
+  it('con filas en error la única orden es corregir el archivo; sin fecha de corte, solo pedirla', () =>
+    withImporter(async () => {
+      const ctx = build();
+      ctx.attach([line('A-1', '110505', 10, ''), line('A-1', '999999', '', 10)]);
+      const wrong = await read(ctx.registry, 'prepare_fiscal_import', { attachment_id: 'att_9' });
+      expect(wrong.listo_para_importar).toBe(false);
+      expect(wrong.note).toContain('pide corregir el archivo');
+      expect(JSON.stringify(wrong)).not.toMatch(/import_start|handoff|requires_importer|\/admin\//);
+
+      const undated = await read(ctx.registry, 'prepare_fiscal_import', { attachment_id: 'att_9', kind: 'opening_balances' });
+      expect(undated).toEqual({
+        prepared: false,
+        error: expect.stringContaining('fecha de corte'),
+        next_step: expect.stringContaining('Pregunta la fecha'),
+      });
+    }));
+
+  it('sin acceso al Importador: lo dice, sin enlace ni orden de cargar, y no escribe', () =>
     scope(async () => {
+      const ctx = build();
+      ctx.attach(GOOD_FILE);
+      const before = hashTables(ctx.db.tables);
+      const prepared = await read(ctx.registry, 'prepare_fiscal_import', { attachment_id: 'att_9' });
+      const { preview } = await proposal(ctx.registry, { import_reference: prepared.import_reference });
+      const applied = await confirm(ctx.registry, { import_reference: prepared.import_reference });
+      for (const text of [prepared.handoff.message, preview.message, applied.error]) {
+        expect(text).toContain('No tienes acceso al Importador: pide a un administrador de tu tienda que te lo dé');
+      }
+      expect(JSON.stringify([prepared, preview, applied])).not.toMatch(/import_start|\/admin\//);
+      nothingWritten(ctx, before);
+    }));
+
+  it('aplicar: ni tarjeta ni token, solo el enlace; con una confirmación ya dada tampoco escribe', () =>
+    withImporter(async () => {
       const ctx = build();
       ctx.attach(GOOD_FILE);
       const { import_reference } = await read(ctx.registry, 'prepare_fiscal_import', { attachment_id: 'att_9' });
@@ -791,7 +855,7 @@ describe('u5-14 · con el Importador abierto a Vex: la contabilidad no se carga 
     }));
 
   it('una revisión vencida o de otra persona: el enlace general, sin contar nada de ella', () =>
-    scope(async () => {
+    withImporter(async () => {
       const ctx = build();
       const before = hashTables(ctx.db.tables);
       const out = await confirm(ctx.registry, { import_reference: 'bi_otro' });
@@ -800,7 +864,7 @@ describe('u5-14 · con el Importador abierto a Vex: la contabilidad no se carga 
     }));
 
   it('las tres siguen registradas, y ni la plantilla ni las descripciones prometen cargar desde Vex', () =>
-    scope(async () => {
+    withImporter(async () => {
       const ctx = build();
       expect(ctx.registry.get('apply_fiscal_import')?.description).toMatch(/Ya no carga desde el chat.*import_start/);
       expect(ctx.registry.get('prepare_fiscal_import')?.description).not.toContain('apply_fiscal_import');

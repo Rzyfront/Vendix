@@ -6,6 +6,7 @@ src/ai-engine/ai-agent.long-tasks.spec.ts
 src/ai-engine/ai-agent.no-progress.spec.ts
 src/ai-engine/ai-agent.parallel-reads.spec.ts
 src/ai-engine/ai-agent.routing-budget.spec.ts
+src/ai-engine/ai-agent.service.import-handoff.spec.ts
 src/ai-engine/ai-agent.service.spec.ts
 src/ai-engine/ai-config-security.spec.ts
 src/ai-engine/ai-engine.fallback.spec.ts
@@ -86,6 +87,7 @@ src/ai-engine/tools/domains/stock-control.helper.spec.ts
 src/ai-engine/tools/domains/store-list.factory.spec.ts
 src/ai-engine/tools/domains/store-lists.tools.spec.ts
 src/ai-engine/tools/domains/support-document.tool.spec.ts
+src/ai-engine/tools/domains/vex-blocks.tools.spec.ts
 src/ai-engine/tools/domains/workflow-definition-diff.spec.ts
 src/ai-engine/tools/domains/workflows.tools.spec.ts
 src/ai-engine/tools/domains/write-readback.spec.ts
@@ -130,6 +132,7 @@ src/common/services/fiscal-scope-schedule.service.spec.ts
 src/common/services/fiscal-scope-transfer.spec.ts
 src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts
+src/common/utils/country-code.util.spec.ts
 src/common/utils/start-read.util.spec.ts
 src/common/workflows/contract/workflow-capability-catalog.spec.ts
 src/common/workflows/contract/workflow-contract.parity.spec.ts
@@ -248,6 +251,7 @@ src/domains/store/analytics/utils/reversal-reason.util.spec.ts
 src/domains/store/brands/brands.service.spec.ts
 src/domains/store/bulk-import/bulk-import.module.spec.ts
 src/domains/store/bulk-import/handlers/products-bulk-import.handler.kitchen.spec.ts
+src/domains/store/bulk-import/handlers/suppliers-bulk-import.handler.spec.ts
 src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
 src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
 src/domains/store/cash-registers/cash-registers.service.spec.ts
@@ -265,6 +269,7 @@ src/domains/store/customers/crm/agent/crm-agent-state.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
 src/domains/store/customers/customers-bulk-edit.controller.spec.ts
 src/domains/store/customers/customers-bulk-edit.service.spec.ts
+src/domains/store/customers/customers.filters.spec.ts
 src/domains/store/customers/customers.service.guest-checkout-name.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts
 src/domains/store/customers/dto/bulk-edit-customers.coverage.spec.ts
@@ -320,7 +325,9 @@ src/domains/store/documents/templates/template-pdf.spec.ts
 src/domains/store/documents/templates/template-tokens.spec.ts
 src/domains/store/expenses/analytics/expenses-analytics.service.spec.ts
 src/domains/store/expenses/expense-flow/expense-flow.closed-month.spec.ts
+src/domains/store/expenses/expense-flow/expense-flow.opening.spec.ts
 src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
+src/domains/store/expenses/expense-flow/expense-opening.service.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts
@@ -416,6 +423,7 @@ src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts
 src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
+src/domains/store/layaway/layaway-opening.spec.ts
 src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts
@@ -504,7 +512,9 @@ src/domains/store/orders/purchase-orders/purchase-invoice-ingest.profile.spec.ts
 src/domains/store/orders/purchase-orders/purchase-order-bulk-context.spec.ts
 src/domains/store/orders/purchase-orders/purchase-order-draft-edit.util.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.attachments.spec.ts
+src/domains/store/orders/purchase-orders/purchase-orders.http-contract.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.multi-tax.spec.ts
+src/domains/store/orders/purchase-orders/purchase-orders.service.cancel-tx.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
 src/domains/store/orders/services/order-sse.service.spec.ts
@@ -631,6 +641,7 @@ src/domains/store/print-formats/services/print-gateway.early-data.spec.ts
 src/domains/store/product-options/option-pricing.service.spec.ts
 src/domains/store/product-options/product-options.service.spec.ts
 src/domains/store/products/dto/bulk-edit-coverage.spec.ts
+src/domains/store/products/dto/index.spec.ts
 src/domains/store/products/products-bulk-edit.controller.spec.ts
 src/domains/store/products/products-bulk-edit.price-tiers.spec.ts
 src/domains/store/products/products-bulk-edit.relations-adjustments.spec.ts

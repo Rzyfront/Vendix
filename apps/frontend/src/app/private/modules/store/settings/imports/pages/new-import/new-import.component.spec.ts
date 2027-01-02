@@ -43,6 +43,14 @@ const LOAD_LIMIT = {
   can_split: false,
   reason: 'Hay 23.000 filas por cargar y el máximo por importación es 10.000. Divide el archivo y súbelo por partes',
 };
+/** Part 1 of an import already divided. */
+const SPLIT: ImportRunView['split'] = {
+  group_id: 'g',
+  part: 1,
+  total: 2,
+  requested: true,
+  siblings: [{ public_id: 'imp_2', number: 124, part: 2, status: 'analyzing' }],
+};
 const photo = (name: string) => new File([new Uint8Array([255, 216, 255, 1])], name, { type: 'image/jpeg' });
 
 describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
@@ -233,6 +241,46 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(step().textContent).toContain(READ_LIMIT.reason);
     expect(step().textContent).not.toContain('Dividir en 2');
     expect(buttonByText('Quitar archivo', step())).toBeDefined();
+  });
+
+  it('73.412 filas que se pueden dividir → «Dividir en 2 importaciones» divide y pasa a Analizando (u5-03)', async () => {
+    const view = importRunViewFixture({
+      sources: [importSourceFixture({ row_limit: { ...READ_LIMIT, rows: 73_412, can_split: null } })],
+    });
+    await openRun(view);
+    buttonByText('Dividir en 2 importaciones', step())!.click();
+    const split = await next({ method: 'POST', url: `${BASE}/${view.public_id}/split` });
+    expect(split.request.body).toEqual({});
+    split.flush(ok({ public_id: view.public_id }));
+    (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(
+      ok({
+        ...view,
+        status: 'analyzing',
+        revision: 2,
+        split: SPLIT,
+      }),
+    );
+    await render();
+    expect(root().querySelector('app-import-analyze-step')).not.toBeNull();
+    http.expectNone((req) => req.url.endsWith('/analyze'));
+  });
+
+  it('partes ya separadas (`can_split: true`) → no vuelve a ofrecer dividir (u5-03)', async () => {
+    await openRun(
+      importRunViewFixture({ sources: [importSourceFixture({ row_limit: { ...READ_LIMIT, rows: 73_412, can_split: true } })] }),
+    );
+    expect(buttonByText('Dividir en 2 importaciones', step())).toBeUndefined();
+  });
+
+  it('una importación ya dividida no muestra el aviso de filas ni vuelve a ofrecer dividir (u5-03)', async () => {
+    await openRun(
+      importRunViewFixture({
+        split: SPLIT,
+        sources: [importSourceFixture({ row_limit: { ...READ_LIMIT, rows: 73_412, can_split: null } })],
+      }),
+    );
+    expect(step().textContent).not.toContain(READ_LIMIT.reason);
+    expect(buttonByText('Dividir en 2 importaciones', step())).toBeUndefined();
   });
 
   it('23.000 por cargar → dice cuántas hay, el máximo y qué hacer', async () => {
@@ -526,14 +574,10 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(step().querySelector('button[aria-label="Quitar la pista Desde: Productos"]')).toBeNull();
   });
 
-  it('con la importación creada, quitar la pista hace PATCH context_hint: null', async () => {
+  it('con la importación creada, la pista se ve sin «x»: ya es parte de ella', async () => {
     const view = importRunViewFixture({ context_hint: 'products', sources: [importSourceFixture()] });
     await openRun(view);
-    (step().querySelector('button[aria-label="Quitar la pista Desde: Productos"]') as HTMLButtonElement).click();
-    const patch = await next({ method: 'PATCH', url: `${BASE}/${view.public_id}` });
-    expect(patch.request.body).toEqual({ context_hint: null });
-    patch.flush(ok({ ...view, context_hint: null }));
-    await render();
+    expect(step().textContent).toContain('Desde: Productos');
     expect(step().querySelector('button[aria-label^="Quitar la pista"]')).toBeNull();
   });
 
@@ -563,7 +607,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     await render();
     const menu = step().querySelector('[role="menu"]')!;
     const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-    expect(items.map((b) => b.textContent?.trim())).toEqual(['Productos', 'Clientes']);
+    expect(items.map((b) => b.textContent?.trim())).toEqual(['Productos', 'Clientes', 'Empleados', 'Ajustes de inventario']);
     // Keyboard: the focus opens on the first item and the arrows walk the list.
     expect(document.activeElement).toBe(items[0]);
     items[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));

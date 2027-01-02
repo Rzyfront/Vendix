@@ -40,6 +40,7 @@ import {
   BulkUploadTemplateDto,
 } from './dto';
 import { ApiOperation } from '@nestjs/swagger';
+import { AgentImportGuard } from '../imports/vex/agent-import.guard';
 
 @Controller('store/products/bulk')
 @UseGuards(PermissionsGuard)
@@ -63,6 +64,7 @@ export class ProductsBulkController {
       'Cargar productos en lote desde una lista ya validada',
   })
   @Post('upload')
+  @AgentImportGuard('file', { context: 'products' })
   @Permissions('store:products:create')
   async uploadProducts(
     @Body() bulkUploadDto: BulkProductUploadDto,
@@ -166,6 +168,7 @@ export class ProductsBulkController {
       'Cargar productos en lote subiendo el archivo de la plantilla',
   })
   @Post('upload/file')
+  @AgentImportGuard('file', { context: 'products' })
   @Permissions('store:products:create')
   @UseInterceptors(FileInterceptor('file'))
   async uploadProductsFromFile(
@@ -229,6 +232,7 @@ export class ProductsBulkController {
       'Revisar el archivo de carga masiva y devolver fila por fila qué está bien y qué falla, sin crear nada todavía',
   })
   @Post('analyze')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions('store:products:create')
   @UseInterceptors(FileInterceptor('file'))
   async analyzeProducts(
@@ -272,6 +276,7 @@ export class ProductsBulkController {
       'Aplicar la carga masiva que ya fue revisada en una sesión de análisis',
   })
   @Post('upload-session')
+  @AgentImportGuard('file', { context: 'products' })
   @Permissions('store:products:create')
   async uploadFromSession(
     @Body() body: BulkUploadSessionDto,
@@ -345,6 +350,7 @@ export class ProductsBulkController {
       'Descartar una sesión de carga masiva sin aplicarla',
   })
   @Delete('session/:id')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions('store:products:create')
   async cancelSession(@Param('id') sessionId: string) {
     const context = RequestContextService.getContext();
@@ -365,6 +371,7 @@ export class ProductsBulkController {
    */
   @ApiOperation({ summary: 'Encolar la carga masiva de productos (durable)' })
   @Post('jobs')
+  @AgentImportGuard('file', { context: 'products' })
   @HttpCode(202)
   @Permissions('store:products:create')
   async enqueueUploadJob(

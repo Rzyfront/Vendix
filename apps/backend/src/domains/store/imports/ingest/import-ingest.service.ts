@@ -1,16 +1,17 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { S3Service } from '../../../../common/services/s3.service';
+import { S3Service, isS3NotFoundError } from '../../../../common/services/s3.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { VexiAttachmentsService } from '../../vexi/vexi-attachments.service';
 import { sha256Hex } from '../../bulk-uploads/bulk-file-fingerprint.util';
+import { importStoreArchivePrefix } from '../cleanup/import-archive-key';
 import { assertDeclaredFormat, assertFileFormat } from '../common/import-scope';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import type {
   ImportUploadUrlRequest,
   ImportUploadUrlResponse,
 } from '../contracts/imports-contract';
-import { importMaxBytesFor } from '../extract/tabular/tabular-limits';
+import { importLargeOn, importMaxBytesFor, importWholeMaxBytes } from '../extract/tabular/tabular-limits';
 
 /** §11.2 · Validity of a presigned PUT: 10 minutes. */
 export const IMPORT_UPLOAD_URL_TTL_SECONDS = 600;
@@ -56,6 +57,18 @@ export interface ImportPresignedUpload
 export interface ImportVerifiedSource extends ImportStoredObject {
   content_type: string | null;
 }
+
+/** An original kept by a previous import (`import_sources`, §18.2). */
+export interface ImportArchivedOriginal {
+  source_id: number;
+  archive_key: string;
+  sha256: string;
+  file_name: string;
+  mime: string;
+}
+
+const ARCHIVED_LOST_MESSAGE = 'No encontramos el archivo original guardado. Súbelo de nuevo para importarlo.';
+const ARCHIVED_UNREADABLE_MESSAGE = 'No pudimos leer el archivo original guardado. Intenta de nuevo en un momento.';
 
 export interface ImportCopiedAttachment extends ImportStoredObject {
   mime: string;
@@ -106,6 +119,8 @@ function declaredMaxBytes(fileName: string | undefined, mime: string): number {
     return importMaxBytesFor('zip');
   }
   if (type === 'application/json' || ext === 'json') return importMaxBytesFor('json');
+  // Over the analysis cap it can only be kept to be looked up, or shared out by periods (u6-12).
+  if (importLargeOn()) return Math.max(importMaxBytesFor('sheet'), importWholeMaxBytes(fileName ?? ''));
   return importMaxBytesFor('sheet');
 }
 
@@ -313,7 +328,55 @@ export class ImportIngestService {
     };
   }
 
+  /**
+   * §18.2 · Copies a kept original (`imports-archive/`) into the prefix of a new
+   * run («Importar ahora», u6-16): nobody uploads it again. Only a copy of the
+   * same store, and only while its bytes are the ones that were kept. The kept
+   * original is not touched.
+   */
+  async copyArchivedOriginal(
+    target: ImportIngestTarget,
+    original: ImportArchivedOriginal,
+    accept?: (sha256: string) => Promise<void> | undefined,
+  ): Promise<ImportCopiedAttachment> {
+    this.assertTargetInContext(target);
+    if (!original.archive_key.startsWith(importStoreArchivePrefix(target.organization_id, target.store_id))) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
+    }
+    assertDeclaredFormat(original.file_name, original.mime);
+    const { sha256, size } = await this.archived(original, () => this.s3.hashObject(original.archive_key));
+    if (sha256 !== original.sha256.toLowerCase()) {
+      this.logger.error(`Kept original ${original.archive_key} does not match its sha256`);
+      throw new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, ARCHIVED_UNREADABLE_MESSAGE);
+    }
+    await accept?.(sha256);
+    const key = this.sourceKey(target, sha256);
+    const { versionId } = await this.archived(original, () => this.s3.copyObjectEncrypted(original.archive_key, key));
+    return {
+      s3_key: key,
+      sha256,
+      size_bytes: size,
+      s3_version_id: versionId,
+      server_side_encryption: IMPORT_SOURCE_ENCRYPTION,
+      mime: original.mime,
+      original_name: original.file_name,
+      origin_ref: `archive_source:${original.source_id}`,
+    };
+  }
+
   // ── Internals ─────────────────────────────────────────────────────────────
+
+  /** A kept original that is gone is not the same as one that cannot be read now. */
+  private async archived<T>(original: ImportArchivedOriginal, read: () => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (error) {
+      this.logger.error(`Kept original ${original.archive_key} not copied: ${(error as Error)?.message}`);
+      throw isS3NotFoundError(error)
+        ? new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, ARCHIVED_LOST_MESSAGE)
+        : new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, ARCHIVED_UNREADABLE_MESSAGE);
+    }
+  }
 
   /**
    * The request (or job) context must be of the run's store and organization.

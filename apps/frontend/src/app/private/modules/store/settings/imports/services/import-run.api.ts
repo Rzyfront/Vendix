@@ -5,12 +5,14 @@ import { Observable, filter, from, map, switchMap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { IMPORT_LIMITS } from '../../../../../../shared/constants/import-decisions';
 import type {
+  ImportLargeMode,
   ImportRunStatus,
   ImportRunView,
   ImportTargetKey,
   MovementKind,
 } from '../../../../../../shared/constants/imports-contract';
 import type { ImportTemplateEntry } from '../constants/import-templates';
+import { sha256ByPieces } from './import-sha256';
 
 /** `{ success, message, data }` of `ResponseService`. */
 interface ApiEnvelope<T> {
@@ -24,6 +26,12 @@ export interface ImportCreateContext {
   movement?: MovementKind;
   /** Only the adjustments of the organization (SP33): they write in warehouses of every store. */
   scope?: 'organization';
+}
+
+/** Pages of one file. */
+export interface ImportPagesOfSource {
+  source_id: number;
+  pages: readonly number[];
 }
 
 /** Progress of one file upload: `percent` 0..100, then `done` with its source. */
@@ -69,8 +77,12 @@ export const importFileExtension = (name: string): string => {
 export const importFileMime = (file: File): string =>
   file.type || MIME_BY_EXTENSION[importFileExtension(file.name)] || 'application/octet-stream';
 
+/** Over this, a file is read by pieces to work out its sha256: 500 MB at once closes the tab of a small computer. */
+const WHOLE_SHA256_MAX_BYTES = 25 * 1024 * 1024;
+
 /** Lowercase hex sha256 of the file (the server checks it, §11.2). */
 export async function importFileSha256(file: Blob): Promise<string> {
+  if (file.size > WHOLE_SHA256_MAX_BYTES) return sha256ByPieces(file);
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -97,17 +109,6 @@ export class ImportRunApi {
       .pipe(map((res) => res.data));
   }
 
-  /**
-   * Removes the «Desde: <módulo>» hint (`context_hint: null`, §14.4). Pending
-   * backend endpoint: no unit of the ODD owns `PATCH store/imports/:public_id`
-   * yet (u5-01 BLOQUEO).
-   */
-  patch(publicId: string, body: { context_hint: null }): Observable<ImportRunView> {
-    return this.http
-      .patch<ApiEnvelope<ImportRunView>>(`${this.base}/${encodeURIComponent(publicId)}`, body)
-      .pipe(map((res) => res.data));
-  }
-
   analyze(publicId: string, revision: number): Observable<{ revision: number; status: ImportRunStatus }> {
     return this.http
       .post<ApiEnvelope<{ revision: number; status: ImportRunStatus }>>(
@@ -123,6 +124,27 @@ export class ImportRunApi {
       .pipe(map((res) => res.data));
   }
 
+  /** «Dividir en 2 importaciones»: this import keeps part 1 and its analysis starts (u2-10). */
+  split(publicId: string): Observable<{ public_id: string }> {
+    return this.http
+      .post<ApiEnvelope<{ public_id: string }>>(`${this.base}/${encodeURIComponent(publicId)}/split`, {})
+      .pipe(map((res) => res.data));
+  }
+
+  /** What to do with a file over the reading cap: its analysis goes on with the answer (u6-12). */
+  chooseLarge(publicId: string, mode: ImportLargeMode, revision: number): Observable<{ public_id: string; status: ImportRunStatus }> {
+    return this.http
+      .post<ApiEnvelope<{ public_id: string; status: ImportRunStatus }>>(`${this.base}/${encodeURIComponent(publicId)}/large`, { mode, revision })
+      .pipe(map((res) => res.data));
+  }
+
+  /** «Continuar» with the parts of a file shared out by periods; the loaded ones are never read again (u6-12). */
+  resumePeriods(publicId: string): Observable<{ public_id: string; part: number }> {
+    return this.http
+      .post<ApiEnvelope<{ public_id: string; part: number }>>(`${this.base}/${encodeURIComponent(publicId)}/periods/continue`, {})
+      .pipe(map((res) => res.data));
+  }
+
   /**
    * «Quitar archivo» of a file already stored in the import (2+ files; with one
    * the store discards the draft with `cancel`). A change since `revision`
@@ -134,16 +156,30 @@ export class ImportRunApi {
   }
 
   /**
+   * Corrections of the person that would go with those pages of a file or,
+   * without them, with every page still waiting for the AI. Nothing changes.
+   */
+  editsLost(publicId: string, asked?: ImportPagesOfSource): Observable<number> {
+    const params = new HttpParams({
+      fromObject: asked ? { source_id: asked.source_id, pages: asked.pages.join(',') } : {},
+    });
+    return this.http
+      .get<ApiEnvelope<{ edits_lost: number }>>(`${this.base}/${encodeURIComponent(publicId)}/edits-lost`, { params })
+      .pipe(map((res) => res.data.edits_lost));
+  }
+
+  /**
    * Uploads one file: multipart up to `presignedUploadAboveBytes` (5 MB), a
    * presigned PUT straight to storage above it. Emits the percentage and
-   * finishes with the new `source_id`.
+   * finishes with the new `source_id`. `replaces` is the file this one corrects
+   * («Subir versión corregida»): only its rows are replaced.
    */
-  upload(publicId: string, file: File): Observable<ImportUploadProgress> {
+  upload(publicId: string, file: File, replaces?: number): Observable<ImportUploadProgress> {
     return from(importFileSha256(file)).pipe(
       switchMap((sha256) =>
         file.size > IMPORT_LIMITS.presignedUploadAboveBytes
-          ? this.uploadPresigned(publicId, file, sha256)
-          : this.uploadSmall(publicId, file, sha256),
+          ? this.uploadPresigned(publicId, file, sha256, replaces)
+          : this.uploadSmall(publicId, file, sha256, replaces),
       ),
     );
   }
@@ -153,10 +189,11 @@ export class ImportRunApi {
     return this.http.get(`${environment.apiUrl}/${entry.path}`, { params, responseType: 'blob' });
   }
 
-  private uploadSmall(publicId: string, file: File, sha256: string): Observable<ImportUploadProgress> {
+  private uploadSmall(publicId: string, file: File, sha256: string, replaces?: number): Observable<ImportUploadProgress> {
     const body = new FormData();
     body.append('file', file, file.name);
     body.append('sha256', sha256);
+    if (replaces !== undefined) body.append('replaces_source_id', String(replaces));
     return this.http
       .post<ApiEnvelope<{ source_id: number }>>(`${this.base}/${encodeURIComponent(publicId)}/sources`, body, {
         reportProgress: true,
@@ -168,13 +205,14 @@ export class ImportRunApi {
       );
   }
 
-  private uploadPresigned(publicId: string, file: File, sha256: string): Observable<ImportUploadProgress> {
+  private uploadPresigned(publicId: string, file: File, sha256: string, replaces?: number): Observable<ImportUploadProgress> {
     return this.http
       .post<ApiEnvelope<ImportUploadUrlResponse>>(`${this.base}/${encodeURIComponent(publicId)}/upload-url`, {
         file_name: file.name,
         size_bytes: file.size,
         mime: importFileMime(file),
         sha256,
+        ...(replaces !== undefined ? { replaces_source_id: replaces } : {}),
       })
       .pipe(
         switchMap((res) => {

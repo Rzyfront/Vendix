@@ -48,17 +48,21 @@ export abstract class ImportStagingWriterPort {
     /** {@link documentTables} read before the change: they are validated too. */
     regrouped?: readonly bigint[],
   ): Promise<void>;
+  /** Several tables that got their module together (u4-09): what depends on them, once. */
+  abstract prepareTables(run: StagingRunRecord, tableIds: readonly bigint[], checkpoint?: () => Promise<void>): Promise<void>;
   /** Tables that share a document with any of `tableIds` (u4-07): read before these leave the run. */
   abstract documentTables(run: StagingRunRecord, tableIds: readonly bigint[]): Promise<bigint[]>;
   /** Once per file with tables of a document, after the last one was prepared. */
   abstract checkDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void>;
-  /** «¿A qué módulo va esta tabla?»; without `options`, the module it has or leaving it out. */
+  /** «¿A qué módulo va esta tabla?»; without `options`, every module that is on, the one it has, or leaving it out. */
   abstract askTarget(
     run: StagingRunRecord,
     tableId: bigint,
     options?: { value: string; label: string }[],
     again?: boolean,
   ): Promise<void>;
+  /** One «¿A qué módulo va?» per group of pages with neither a module nor a question; `skip`: tables still being read (by default, the ones of the pages waiting for the AI). */
+  abstract askUndecided(run: StagingRunRecord, skip?: ReadonlySet<bigint>): Promise<void>;
   /** Checks and recounts what the AI read; `true` when a `row_limit` card took the run to review. */
   abstract closeAiRead(run: StagingRunRecord): Promise<boolean>;
   abstract reconcileCorrectedTable(
@@ -103,4 +107,6 @@ export abstract class ImportDecisionCardsPort {
   abstract blockingOpen(runId: number): Promise<number>;
   abstract ensure(run: StagingRunRecord, draft: StagingDecisionDraft): Promise<StagingDecisionRecord>;
   abstract obsoleteTable(runId: number, tableId: bigint): Promise<void>;
+  /** The ones of `tableIds` with a live card of a kind. */
+  abstract asked(runId: number, tableIds: readonly bigint[], kind: StagingDecisionDraft['kind']): Promise<Set<bigint>>;
 }

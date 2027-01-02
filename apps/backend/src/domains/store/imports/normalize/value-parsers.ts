@@ -29,6 +29,18 @@ export function cellText(raw: unknown): string {
   return String(raw).replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * What Excel, Google Sheets and LibreOffice write in a cell whose formula
+ * failed, in English and in Spanish («#N/A», «#¡DIV/0!», «Err:502»).
+ */
+const SHEET_ERROR =
+  /(?:^|\s)(#(?:N\/[AD]|[¡¿]?(?:DIV\/0|REF|VALUE|VALOR|NUM|NULL|NULO|ERROR|SPILL|DESBORDAMIENTO|CALC|CALCULO|FIELD|CAMPO|BLOCKED|CONNECT|UNKNOWN|BUSY)!|[¡¿]?(?:NAME|NOMBRE)\?|GETTING_DATA)|Err:\d{3})(?=\s|$)/i;
+
+/** The error a formula left in a cell, or `null`: it is no value of the field. */
+export function sheetErrorIn(text: string): string | null {
+  return SHEET_ERROR.exec(text)?.[1] ?? null;
+}
+
 // ─── Numbers, money, percent ────────────────────────────────────────────────
 
 const CURRENCY_TOKEN = /(us\$|cop|usd|eur|€|\$)/i;
@@ -39,6 +51,7 @@ const CURRENCY_TOKEN = /(us\$|cop|usd|eur|€|\$)/i;
  */
 export function zeroLedSeparator(text: string): '.' | ',' | null {
   const core = text
+    .replace(/\u2212/g, '-')
     .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
     .replace(/[\s%()+-]/g, '');
   return (/^0*([.,])\d+$/.exec(core)?.[1] as '.' | ',' | undefined) ?? null;
@@ -56,20 +69,20 @@ function parseFigure(text: string): number | null {
  */
 export function isNumericText(text: string): boolean {
   const core = text
+    .replace(/\u2212/g, '-')
     .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
     .replace(/[\s%]/g, '');
-  return /^[-+]?\(?[-+]?\d[\d.,]*\)?$/.test(core);
+  return /^[-+]?\(?[-+]?\d[\d.,]*-?\)?$/.test(core) && !(core.startsWith('-') && core.endsWith('-'));
 }
 
+/** «$-», «$ -», «-»: how the accounting formats of a spreadsheet show a zero. */
+export const isDashZero = (text: string): boolean => /^(us\$|cop|usd|eur|€|\$)?\s*[-\u2212\u2013\u2014]\s*(us\$|cop|usd|eur|€|\$)?$/i.test(text.trim());
+
 /**
- * `parseMoneyCell` on a numeric cell; `null` for anything else. A sign
- * written after the currency symbol («$ -5.000») would be dropped by
- * `parseMoneyCell` (→ 5000), so the cell is not read (`invalid_number`)
- * instead of flipping its sign in silence.
+ * `parseMoneyCell` on a numeric cell; `null` for anything else.
  */
 export function parseNumberCell(text: string): number | null {
   if (!isNumericText(text)) return null;
-  if (/^\(?\s*(us\$|cop|usd|eur|€|\$)\s*-/i.test(text)) return null;
   return parseFigure(text.replace(/%/g, ''));
 }
 
@@ -142,6 +155,13 @@ export function currencyOf(text: string, locale: string): string | null {
   if (token === 'eur' || token === '€') return 'EUR';
   if (token === 'cop') return 'COP';
   return locale.toLowerCase().endsWith('-co') ? 'COP' : null;
+}
+
+/** Currency of a figure that is not in the one of the store («US$ 25.50» where it sells in pesos), or `null`. A bare `$` is the one of the store. */
+export function foreignCurrencyOf(text: string, store: string): string | null {
+  if (!/\d/.test(text)) return null;
+  const written = /us\$|usd|d[oó]lar/i.test(text) ? 'USD' : /€|eur/i.test(text) ? 'EUR' : null;
+  return written === store ? null : written;
 }
 
 export function hasCurrencySymbol(text: string): boolean {

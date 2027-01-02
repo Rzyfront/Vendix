@@ -74,6 +74,7 @@ describe('FiscalCloseService · r5 (reabrir sin chocar, cierre anual)', () => {
     };
     const tx: any = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       fiscal_close_sessions: {
         findFirst: jest.fn(async ({ where }: any) => {
           if (where?.close_type === 'annual') return null;

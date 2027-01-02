@@ -184,7 +184,7 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     expect(table.querySelector('app-import-status-badge')?.textContent?.trim()).toBe('Requiere tu decisión');
   });
 
-  it('en B1 muestra «Este mes» y «Registros este mes»; IA y deshacer esperan su entrega', async () => {
+  it('muestra «Este mes» y «Registros este mes»; la IA espera su entrega y deshacer, a que el servidor lo ofrezca', async () => {
     await open([importRow()]);
     expect(stats().length).toBe(2);
     expect(stats()[0]).toContain('Este mes12');
@@ -473,10 +473,10 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     await answer(request, [importRow()]);
   });
 
-  it('los filtros son Estado, Módulo y Vía; sin «Deshecha» mientras no se pueda deshacer', async () => {
+  it('los filtros son Estado, Módulo y Vía; «Deshecha» sale porque ya se puede deshacer (O2)', async () => {
     await open([importRow()]);
     expect(page().filters.map((f) => f.label)).toEqual(['Estado', 'Módulo', 'Vía']);
-    expect(page().filters[0].options!.map((o) => o.label)).not.toContain('Deshecha');
+    expect(page().filters[0].options!.map((o) => o.label)).toContain('Deshecha');
     expect(page().filters[2].options!.map((o) => o.label)).toEqual(['Importación inteligente', 'Carga con plantilla', 'Vex']);
   });
 

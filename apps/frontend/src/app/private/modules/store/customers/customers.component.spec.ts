@@ -2,7 +2,7 @@ import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { VexiUiHostRegistry } from '../../../../core/services/vexi-ui-host.registry';
 import { DialogService } from '../../../../shared/components/dialog/dialog.service';
@@ -271,5 +271,80 @@ describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
 
     expect(customersService.createCustomer).toHaveBeenCalledTimes(2);
     expect(customersService.createCustomerAddress).not.toHaveBeenCalled();
+  });
+});
+
+/** Como dueño, desde «Listo», quiero ver en Clientes solo los que trajo esa importación. */
+describe('CustomersComponent · «Ver lo importado» (e2-11)', () => {
+  const RUN = '0b9f3c1e-6f0a-4d5e-9a3b-2c1d4e5f6a7b';
+
+  async function open(queryParams: Record<string, string>) {
+    const getCustomers = jasmine
+      .createSpy('getCustomers')
+      .and.returnValue(of({ data: [], meta: { total: 40, page: 1, limit: 10, totalPages: 4 } }));
+    const navigate = jasmine.createSpy('navigate');
+    TestBed.configureTestingModule({
+      imports: [CustomersComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CustomersService,
+          useValue: {
+            getCustomers,
+            getStats: () => of(null),
+            getFilterOptions: () => of({ tags: [], segments: [] }),
+            invalidateCache: () => undefined,
+          },
+        },
+        { provide: ToastService, useValue: {} },
+        { provide: DialogService, useValue: {} },
+        { provide: AuthFacade, useValue: { userStore$: of({ id: 1 }) } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: String } },
+        { provide: Router, useValue: { navigate, routerState: { snapshot: { root: { queryParams } } } } },
+        { provide: VexiUiHostRegistry, useValue: { register: () => undefined, unregister: () => undefined } },
+      ],
+    }).overrideComponent(CustomersComponent, { set: { imports: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] } });
+    const fixture = TestBed.createComponent(CustomersComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const list = () => fixture.debugElement.query(By.css('app-customer-list')).nativeElement;
+    const asked = () => getCustomers.calls.mostRecent().args[2];
+    return { fixture, navigate, list, asked, getCustomers };
+  }
+
+  it('la URL filtra desde la primera carga; quitar el chip vuelve a todos y limpia la URL', async () => {
+    const { fixture, navigate, list, asked } = await open({ import_run: RUN, page: '3' });
+    expect(asked().import_run).toBe(RUN);
+    expect(list().importRun).toBe(RUN);
+
+    list().dispatchEvent(new CustomEvent('importRunRemoved'));
+    fixture.detectChanges();
+    expect(asked().import_run).toBeUndefined();
+    expect(list().importRun).toBe('');
+    expect(navigate.calls.mostRecent().args[1].queryParams).toEqual(
+      jasmine.objectContaining({ import_run: null, page: null }),
+    );
+  });
+
+  it('la respuesta tardía de una consulta anterior no pisa la lista sin el filtro', async () => {
+    const { fixture, list, getCustomers } = await open({ import_run: RUN });
+    const answers: Subject<unknown>[] = [];
+    getCustomers.and.callFake(() => {
+      answers.push(new Subject());
+      return answers[answers.length - 1];
+    });
+    const page = (id: number) => ({ data: [{ id }], meta: { total: 1, page: 1, limit: 10, totalPages: 1 } });
+
+    list().dispatchEvent(new CustomEvent('crmFilter', { detail: {} }));
+    list().dispatchEvent(new CustomEvent('importRunRemoved'));
+    answers[1].next(page(2));
+    answers[0].next(page(1));
+
+    expect(fixture.componentInstance.customers().map((c) => c.id)).toEqual([2]);
+  });
+
+  it('un valor inventado en la URL se ignora', async () => {
+    const { asked } = await open({ import_run: '12' });
+    expect(asked().import_run).toBeUndefined();
   });
 });

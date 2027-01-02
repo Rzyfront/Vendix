@@ -12,7 +12,7 @@ import {
 import { importRowFixText, importRowIssueText } from './import-row-outcomes.labels';
 
 /**
- * Why ONE row did not load, for the person who has to fix it (QUI-1469): its
+ * Why ONE row did not load, for the person who has to fix it (u5-54): its
  * column, what the file says there and what to do. Built from the staging each
  * time it is asked for: no value of the file is stored with the result (D15).
  */
@@ -63,18 +63,38 @@ const GENERAL_CODES: ReadonlySet<string> = new Set(['writer_rejected', 'writer_f
 const MESSAGE_MAX_CHARS = 400;
 /** Of a program, not for a person: «Failed to create row», «Invalid `prisma.products.create()` invocation», «base_price». */
 const INTERNAL_TEXT =
-  /[\n`{}<>=]|\b\d{1,3}(\.\d{1,3}){3}\b|\w_\w|\b\w+\(\)|\b(prisma|constraint|exception|stack|timeout|undefined|null|the|is|are|was|of|for|to|in|with|not|and|failed|cannot|must|found|missing|invalid|unknown|required)\b/i;
+  /[\n`{}<>=]|\b(?!https?:)\w+:\/\/|\b\d{1,3}(\.\d{1,3}){3}\b|\w_\w|\b\w+\(\)|\berror interno\b|\bclave duplicada\b|\bparametros?\b|\b(json|uuid|payload|tenant|token|enum)\b|\bhas no\b|\b(prisma|constraint|exception|stack|timeout|undefined|null|the|is|are|was|of|for|to|in|with|not|and|or|failed|cannot|must|found|missing|invalid|unknown|required)\b/i;
+/** The same, as a program writes them: with a capital inside the message («La marca Default») they are a name of the file. */
+const INTERNAL_WORD = /\b(valid|empty|file|data|record|default|provider|provided|returned|available|configured|servidor|store|schema|request|query|string|boolean|array|object)\b|\b[Ee]l Servidor\b|^(Valid|Empty|File|Data|Record|Default|Provider|Servidor|Store|Schema|Request|Query|String|Boolean|Array|Object)\b/;
+/** «productType», «quantity»: the name of a field, as a program writes it. In small letters only: «Price» may be a brand. */
+const FIELD_NAME = /\b[a-z]{2,}[A-Z]\w*|\b(action|kind|type|state|status|key|filter|cursor|token|value|name|field|price|description|quantity|amount|date|code|phone|address)\b/;
 /** «ECONNREFUSED», «ETIMEDOUT»: in capitals only, or it would be «empleado» and «existencias». */
 const ERROR_NAME = /\bE(CONN|TIMEDOUT|HOST|NET|PIPE|ADDR|AI_|NOTFOUND|NOENT|ACCES|PROTO|SOCKET|CANCELED)[A-Z_]*\b/;
-const SPANISH = /(^|[\s(])(el|la|los|las|un|una|de|del|que|ya|es|en|se|con|para|por|no|su|esta?|ese|esa|deben?|mayor|menor|insuficiente|obligatori[oa]|v[aá]lid[oa])(?=[\s,.:;)]|$)/i;
+const SPANISH = /(^|[\s(])(el|la|los|las|un|una|de|del|que|ya|es|en|se|con|para|por|sin|no|su|esta?|ese|esa|deben?|mayor|menor|insuficiente|obligatori[oa]|(in)?v[aá]lid[oa]s?|incorrect[oa]s?|duplicad[oa]s?|repetid[oa]s?)(?=[\s,.:;)]|$)/i;
+
+/** Data of the file a message names without quotes, by its shape: a mail, the code after «SKU», the number after «documento». */
+const UNQUOTED_DATA: readonly RegExp[] = [
+  /(?<![\w./:@+-])[\w.+-]+@[a-z\d-]+(\.[a-z\d-]+)*\.[a-z]{2,}(?![\w:/])/gi,
+  // «CAF_01», not «TAX_ID», «productType», «fk_products_1» nor «products_sku_1»: those are names of a program.
+  /(?<=\b(?:SKU|sku|[Rr]eferencia|[Cc][oó]digo de barras)(?: de la variante| del producto)?(?: (?:repetid|duplicad)[oa])?:? )(?:(?!(?:fk|uq|uk|pk|idx|ix|FK|UQ|UK|PK|IDX|IX)_|[a-z]+_[a-z]+_)(?=[\w-]*\d)\w[\w-]*|[A-Z][A-Za-z-]*(?!\w))/g,
+  /(?<=\b(?:documento|c[eé]dula|nit|identificaci[oó]n|c\.?c\.?)(?: n[uú]mero| no\.?)?:? )\d{1,3}(\.\d{3}){3}(?![\d.:])/gi,
+  // «La marca adiDas», not «La marca brandId»; «El producto Servidor HP», not «El Servidor no responde».
+  /(?<=\b[Mm]arca )(?!\w*(?:Ids?|Type|Name|Key|Code|Slug|Status)\b)[a-z]+[A-Z][A-Za-z]*(?!\w)/g,
+  /(?<=\b(?:[Pp]roducto|[Aa]rt[ií]culo|[Ss]ervicio|[Mm]arca|[Cc]ategor[ií]a) )Servidor\b/g,
+];
+/** «1.090.000.900» is a document or an amount: no address has a part over 255 or that starts with zero. */
+const withoutBigNumbers = (text: string): string =>
+  text.replace(/\b\d{1,3}(\.\d{3}){3}\b(?!:\d)/g, (number) => (number.split('.').some((part) => Number(part) > 255 || /^0\d/.test(part)) ? ' ' : number));
 
 /** The message of a failed load when it is written for the person; what it quotes from the file does not count to tell. */
 function personText(message: unknown): string | null {
   if (typeof message !== 'string') return null;
-  const own = message.replace(/«[^»]*»|"[^"\n]*"|“[^”\n]*”/g, ' ').trim();
+  const unquoted = message.replace(/«[^»]*»|"[^"\n]*"|“[^”\n]*”/g, ' ');
+  const own = withoutBigNumbers(UNQUOTED_DATA.reduce((text, data) => text.replace(data, ' '), unquoted)).trim();
   // Without its accents: «país» does not end in «s» nor «encontró» in «encontr».
   const bare = own.normalize('NFD').replace(/\p{M}/gu, '');
-  return message.length <= MESSAGE_MAX_CHARS && SPANISH.test(own) && !INTERNAL_TEXT.test(bare) && !ERROR_NAME.test(bare) ? sentence(message) : null;
+  const internal = INTERNAL_TEXT.test(bare) || INTERNAL_WORD.test(bare) || FIELD_NAME.test(bare) || ERROR_NAME.test(bare);
+  return message.length <= MESSAGE_MAX_CHARS && SPANISH.test(own) && !internal ? sentence(message) : null;
 }
 /** The text already says what to do: an order that opens a clause («…: corrígelo»), not «lo usa otro producto». */
 export const SAYS_WHAT_TO_DO =
@@ -84,9 +104,10 @@ const issuesOf = (errors: unknown): StagedIssue[] =>
   (Array.isArray(errors) ? errors : []).filter((issue): issue is StagedIssue => !!issue && typeof issue === 'object');
 
 /** The issue the result of the row is about; the one that names its column, when the load only pointed to it. */
-function issueOf(errors: unknown, code: string | null): StagedIssue | undefined {
+function issueOf(errors: unknown, code: string | null, outcome: 'error' | 'excluded'): StagedIssue | undefined {
   const all = issuesOf(errors);
   const same = all.filter((issue) => issue.code === code).at(-1);
+  if (outcome === 'excluded') return same;
   const failed = all.filter((issue) => issue.severity !== 'warning');
   if (same && code !== POINTS_TO_REVIEW) return same;
   return failed.filter((issue) => issue.field && issue.code !== POINTS_TO_REVIEW).at(-1) ?? same ?? failed.at(-1);
@@ -139,9 +160,9 @@ export function importRowReason(
   row: StagedRowOfReason,
   table: TableOfReason,
   fields: readonly FieldSpec[],
-  failureCode: string | null,
+  result: { outcome: 'error' | 'excluded'; code: string | null },
 ): string | null {
-  const issue = issueOf(row.errors, failureCode);
+  const issue = issueOf(row.errors, result.code, result.outcome);
   if (!issue) return null;
   const guessed = COLUMN_OF_CODE[issue.code ?? ''];
   const field = issue.field ?? (fields.some((f) => f.key === guessed) ? guessed : undefined);
@@ -152,7 +173,7 @@ export function importRowReason(
   const { value } = cellOf(row, table, field);
   const column = nameOf(field);
   if (!column) return text;
-  const more = othersToFix(row.errors, field).flatMap((key) => nameOf(key) ?? []);
+  const more = result.outcome === 'error' ? othersToFix(row.errors, field).flatMap((key) => nameOf(key) ?? []) : [];
   const rest = more.length ? ` También hay que corregir ${more.map((name) => `«${name}»`).join(', ')}.` : '';
   if (!value) return issue.code === 'required' ? `«${column}»: ${text}${rest}` : `«${column}» está vacío. ${text}${rest}`;
   return `«${column}» dice «${shortened(value)}». ${text}${rest}`;

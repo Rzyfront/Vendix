@@ -7,9 +7,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StoresService as SuperadminStoresService } from '../../../superadmin/stores/stores.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { StoresService } from '../../stores/stores.service';
+import { ImportArchiveRepository } from '../archive/import-archive.repository';
+import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
 import { sha, uuid, versionedS3 } from '../archive/import-archive.world-spec';
 import { importRunS3Prefix } from '../contracts/imports-contract';
-import { importSourceArchiveKey } from './import-archive-key';
+import { importRunArchivePrefix, importSourceArchiveKey } from './import-archive-key';
 import { ImportCleanupService } from './import-cleanup.service';
 import { ImportSourceArchiveReleaseService } from './import-source-archive-release.service';
 import { ImportSourceDisposalService } from './import-source-disposal.service';
@@ -69,6 +71,9 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
   let seq = 0;
 
   const TABLES = [
+    'import_archive_attachments',
+    'import_archive_entries',
+    'import_archives',
     'import_run_effects',
     'import_run_items',
     'import_reverts',
@@ -78,6 +83,7 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     'import_tables',
     'import_sources',
     'import_runs',
+    'import_migrations',
     'import_mapping_cache',
   ] as const;
 
@@ -127,9 +133,12 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
   /** A finished run with one row in every table of a run, and its files in S3. */
   async function newRun(s: TestStore, bucket: any, parent?: { id: number; archive_key: string }) {
     const own = { store_id: s.store_id, organization_id: s.organization_id };
+    // The migration it belongs to, with a total written by hand (u6-13).
+    const migration = await db.import_migrations.create({ data: { ...own, source_totals: { receivables: { amount: '1' } } } });
     const run = await db.import_runs.create({
       data: {
         ...own,
+        migration_id: migration.id,
         public_id: uuid(),
         user_id: s.user_id,
         number: ++seq,
@@ -164,6 +173,18 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
       data: { ...of, table_id: table.id, entity: 'product', action: 'created', revert_id: revert.id },
     });
     await db.import_run_effects.create({ data: { ...of, item_id: item.id, kind: 'stock', ref_table: 'stock_levels' } });
+    // Its historical archive (u6-02).
+    const archive = await db.import_archives.create({
+      data: { ...of, source_id: source.id, table_key: 's1', kind: 'products', name: 'Hoja1', status: 'complete', row_count: 1 },
+    });
+    await db.import_archive_entries.create({ data: { ...own, archive_id: archive.id, row_number: 2, chunk: 0, state: 'loaded' } });
+    // A PDF of one of its sales (u6-14), also with an old version.
+    const s3_key = `${importRunArchivePrefix(run)}attachments/${archive.id}/${uuid()}`;
+    bucket.seed(s3_key, body);
+    bucket.seed(s3_key, body);
+    await db.import_archive_attachments.create({
+      data: { ...own, archive_id: archive.id, file_name: 'FV-1.pdf', document_number: 'FV-1', mime: 'application/pdf', size_bytes: body.length, sha256: sha(body), s3_key, stored_at: new Date() },
+    });
     return { id: run.id, archive_key };
   }
 
@@ -287,6 +308,74 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     ]);
   });
 
+  /** A finished import whose archive is due, and its writer. */
+  async function archiving(env: ReturnType<typeof services>, file: { body?: string; received?: number } = {}) {
+    const s = await newStore();
+    const { id, archive_key } = await newRun(s, env.bucket);
+    if (file.body) env.bucket.seed(archive_key, Buffer.from(file.body));
+    const received = file.received ?? 1;
+    const mine = { run_id: id, store_id: s.store_id };
+    await db.import_archive_attachments.deleteMany({ where: { store_id: s.store_id } });
+    await db.import_archive_entries.deleteMany({ where: { store_id: s.store_id } });
+    await db.import_archives.deleteMany({ where: mine });
+    await db.import_runs.updateMany({ where: { id, store_id: s.store_id }, data: { archive_status: 'pending' } });
+    await db.import_tables.updateMany({ where: mine, data: { row_ledger: { received, first_row: received ? 2 : null, last_row: received ? 1 + received : null, discarded: [] } } });
+    const repo = new ImportArchiveRepository(env.prisma);
+    const writer = new ImportArchiveWriterService(repo, env.s3, env.alerts as any);
+    return { s, repo, write: () => writer.execute({ id, store_id: s.store_id }) };
+  }
+  const isChunk = (input: any) => String(input.Key).endsWith('.ndjson.gz');
+
+  it.each([
+    ['con sus filas', {}],
+    ['de una hoja con una sola fila', { body: 'referencia,nombre\n', received: 0 }],
+  ])('si se elimina mientras se archiva, el trozo %s que llega después no queda suelto en S3 (u6-36)', async (_name, file) => {
+    const env = services();
+    const { s, write } = await archiving(env, file);
+    let removed = false;
+    env.hooks.before = async (name, input) => {
+      if (name !== 'PutObjectCommand' || !isChunk(input) || removed) return;
+      removed = true;
+      // Deleted, and its files with it, before the chunk gets to S3.
+      await env.remove.tienda(s);
+      expect(await filesOf(env.s3, s)).toBe(0);
+    };
+    expect(await write()).toBe('skipped');
+    expect(removed).toBe(true);
+    expect(await filesOf(env.s3, s)).toBe(0);
+    expect(env.alerts.capture).not.toHaveBeenCalled();
+  });
+
+  it('y si S3 no lo deja borrar, la alerta dice cuál quedó (u6-36)', async () => {
+    const env = services();
+    const { s, write } = await archiving(env);
+    let removed = false;
+    env.hooks.before = async (name, input) => {
+      if (removed && name === 'ListObjectVersionsCommand') throw new Error('S3 down');
+      if (name !== 'PutObjectCommand' || !isChunk(input)) return;
+      await env.remove.tienda(s);
+      removed = true;
+    };
+    expect(await write()).toBe('skipped');
+    expect(env.alerts.capture.mock.calls.map(([x]) => [x.errorType, x.details.prefix.endsWith('/s1/0.ndjson.gz')])).toEqual([['IMPORT_STORE_FILES_DELETE_FAILED', true]]);
+  });
+
+  it.each([
+    ['al anotar que su original no se puede leer', 'syncStates', { received: 2 }, null],
+    ['al abrir una tabla', 'siblingTables', {}, []],
+  ] as const)('si se elimina justo %s, no se alerta de una tienda que ya no existe (u6-36)', async (_name, before, file, answer) => {
+    const env = services();
+    const { s, repo, write } = await archiving(env, file);
+    const step = jest.spyOn(repo as any, before).mockImplementationOnce(async () => {
+      await env.remove.tienda(s);
+      return answer as any;
+    });
+    expect(await write()).toBe('skipped');
+    expect(step).toHaveBeenCalledTimes(1);
+    expect(await filesOf(env.s3, s)).toBe(0);
+    expect(env.alerts.capture).not.toHaveBeenCalled();
+  });
+
   it('desactivar la tienda no borra nada: el barrido conserva los originales', async () => {
     const env = services();
     const a = await importedStore(env.bucket);
@@ -299,7 +388,8 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     await new ImportCleanupService(env.prisma, env.s3, disposal, release).sweep();
 
     expect(await rowsOf(a)).toEqual(FULL);
-    expect(await archived()).toBe(2);
+    // The originals, and both versions of the attachment of each of its 3 imports (u6-14).
+    expect(await archived()).toBe(2 + 3 * 2);
     expect(
       await db.import_sources.count({ where: { store_id: a.store_id, archive_key: { not: null }, archive_deleted_at: null } }),
     ).toBe(3);

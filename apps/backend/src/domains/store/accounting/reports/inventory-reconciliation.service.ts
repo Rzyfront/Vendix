@@ -11,11 +11,13 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
+import { REPORT_ENTRY_STATUSES } from './accounting-reports.service';
 import { InventoryReconciliationQueryDto } from './dto/inventory-reconciliation-query.dto';
 
 /**
  * Papel de trabajo de auditoría READ-ONLY: concilia el auxiliar de inventario
- * (cuentas de inventario resueltas + descendientes, asientos `posted`) contra el mayor operativo
+ * (cuentas de inventario resueltas + descendientes, asientos de
+ * `REPORT_ENTRY_STATUSES`: publicados y anulados, como el balance) contra el mayor operativo
  * (`inventory_valuation_snapshots`), agrupando SIEMPRE por
  * `accounting_entity_id` — nunca por `store_id` a secas, porque
  * `fiscal_scope` puede ser STORE u ORGANIZATION y agrupar por store rompe la
@@ -286,8 +288,10 @@ export class InventoryReconciliationService {
 
   /**
    * Lado contable: saldo de las cuentas de inventario resueltas por el motor (y sus
-   * descendientes), solo asientos `posted`, `entry_date <= period_end`, agrupado
-   * por accounting_entity_id. Mismo patrón de signo por naturaleza que
+   * descendientes), asientos publicados y anulados, `entry_date <= period_end`, agrupado
+   * por accounting_entity_id. El anulado cuenta con su reversión, que lo netea a 0:
+   * leer solo `posted` dejaba la reversión sola y restaba dos veces (C-02).
+   * Mismo patrón de signo por naturaleza que
    * getTrialBalance (débito - crédito, cuenta de activo = debit-nature).
    */
   private async getAccountingSideTotal(
@@ -330,7 +334,7 @@ export class InventoryReconciliationService {
 
     const entry_where: Prisma.accounting_entriesWhereInput = {
       accounting_entity_id,
-      status: 'posted',
+      status: { in: REPORT_ENTRY_STATUSES },
       entry_date: { lte: period_end },
     };
 

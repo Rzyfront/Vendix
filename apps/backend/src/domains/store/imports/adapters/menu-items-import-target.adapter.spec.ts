@@ -521,7 +521,7 @@ describe('MenuItemsImportTargetAdapter.applyPage — efectos del deshacer', () =
     });
   });
 
-  it('a failed row gets no effects', async () => {
+  it('a failed row without a created one keeps the menu and the section it created, for another call of the page (u5-30)', async () => {
     const w = realWriter();
     w.menuSectionsService.addItem.mockRejectedValueOnce(new Error('dup'));
     const adapter = new MenuItemsImportTargetAdapter(w.writer, {
@@ -535,7 +535,8 @@ describe('MenuItemsImportTargetAdapter.applyPage — efectos del deshacer', () =
       ),
     );
     expect(result.status).toBe('failed');
-    expect(result).not.toHaveProperty('effects');
+    expect(result.effects).toEqual([link('menu_sections', 30), link('menus', 20)]);
+    expect(result).not.toHaveProperty('collateral');
   });
   it('hands what a failed row created and nobody reused to the first created row of the page', async () => {
     const w = realWriter({
@@ -584,7 +585,7 @@ describe('MenuItemsImportTargetAdapter.applyPage — efectos del deshacer', () =
     expect(legacy[1]).not.toHaveProperty('collateral');
   });
 
-  it('a page without created rows has no item to carry what its failed rows created', async () => {
+  it('without created rows, what the failed ones created stays on them for the first dish of another call (u5-30)', async () => {
     const w = realWriter();
     w.menuSectionsService.addItem.mockRejectedValue(new Error('boom'));
     const adapter = new MenuItemsImportTargetAdapter(w.writer, {
@@ -598,7 +599,7 @@ describe('MenuItemsImportTargetAdapter.applyPage — efectos del deshacer', () =
       ),
     );
     expect(result.status).toBe('failed');
-    expect(result).not.toHaveProperty('effects');
+    expect(result.effects).toEqual([link('products', 500), link('menu_sections', 30), link('menus', 20)]);
     expect(result).not.toHaveProperty('collateral');
   });
 });

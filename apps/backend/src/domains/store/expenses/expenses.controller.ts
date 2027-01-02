@@ -44,6 +44,7 @@ import { CreateExpenseCategoryDto } from './dto/create-category.dto';
 import { UpdateExpenseCategoryDto } from './dto/update-category.dto';
 import { RefundExpenseDto } from './dto/refund-expense.dto';
 import { PayExpenseDto } from './dto/pay-expense.dto';
+import { ApproveExpenseDto } from './expense-flow/approve-expense.dto';
 
 @Controller('store/expenses')
 @UseGuards(PermissionsGuard)
@@ -281,8 +282,11 @@ export class ExpensesController {
   @Post(':id/approve')
   @Permissions('store:expenses:approve')
   @HttpCode(HttpStatus.OK)
-  async approve(@Param('id') id: string) {
-    const result = await this.expense_flow_service.approve(+id);
+  async approve(
+    @Param('id') id: string,
+    @Body() approve_dto: ApproveExpenseDto,
+  ) {
+    const result = await this.expense_flow_service.approve(+id, approve_dto);
     return this.response_service.success(
       result,
       'Expense approved successfully',

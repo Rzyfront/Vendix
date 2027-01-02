@@ -68,6 +68,14 @@
       (actionClick)="onActionClick($event)"
     />
 
+    @if (importEntry.visible()) {
+      <app-import-module-notice
+        target="menu_items"
+        [canImport]="true"
+        (launch)="importEntry.open()"
+      />
+    }
+
     @if (isLoading()) {
       <div class="p-4 md:p-6 text-center">
         <div

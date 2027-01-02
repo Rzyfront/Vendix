@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, Res, UseGuards } from '@nestjs/common';
+import { pipeline } from 'node:stream/promises';
+import { Body, Controller, Delete, Get, Logger, Param, Res, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiProperty } from '@nestjs/swagger';
 import { IsString, MaxLength } from 'class-validator';
 import type { Response } from 'express';
@@ -7,6 +8,7 @@ import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { IMPORT_PERMISSIONS } from '../contracts/imports-contract';
 import { ImportSourceArchiveService } from './import-source-archive.service';
+import { AgentImportGuard } from '../vex/agent-import.guard';
 
 export class DeleteImportOriginalDto {
   @ApiProperty({ description: 'ELIMINAR' })
@@ -37,6 +39,8 @@ export function originalDisposition(fileName: string): string {
 @Controller('store/imports')
 @UseGuards(PermissionsGuard)
 export class ImportSourceArchiveController {
+  private readonly logger = new Logger(ImportSourceArchiveController.name);
+
   constructor(
     private readonly archive: ImportSourceArchiveService,
     private readonly responseService: ResponseService,
@@ -54,15 +58,21 @@ export class ImportSourceArchiveController {
     res.set({
       'Content-Type': 'application/octet-stream',
       'Content-Disposition': originalDisposition(file.file_name),
-      'Content-Length': String(file.body.length),
+      'Content-Length': String(file.size),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     });
-    res.end(file.body);
+    try {
+      await pipeline(file.body, res);
+    } catch (error) {
+      // Its headers are already gone: the browser sees the download cut.
+      this.logger.warn(`Original ${sourceId} of ${publicId} cut while it was sent: ${(error as Error)?.message}`);
+    }
   }
 
   @ApiOperation({ summary: 'Eliminar el archivo original (escribir ELIMINAR); lo cargado no cambia' })
   @Delete(':public_id/sources/:source_id/original')
+  @AgentImportGuard('importer_only')
   @Permissions(IMPORT_PERMISSIONS.archive_delete)
   async remove(
     @Param('public_id') publicId: string,

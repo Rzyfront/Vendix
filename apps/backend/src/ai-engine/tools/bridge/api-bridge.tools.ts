@@ -7,9 +7,12 @@ import { Logger } from '@nestjs/common';
 import { RegisteredTool } from '../interfaces/tool.interface';
 import {
   ApiCatalogService,
+  type CatalogEntry,
   type CatalogMethod,
   type CatalogField,
   holdsRoutePermission,
+  IMPORTER_ROUTE,
+  leavesItsRoute,
 } from './api-catalog.service';
 import {
   changeRiskWarning,
@@ -32,6 +35,25 @@ import {
   failedChargeTickets,
   paymentWasApplied,
 } from './bridge-charge-tickets';
+import { ErrorCodes } from '../../../common/errors';
+import { agentClosedReason } from '../../../domains/store/imports/vex/agent-import.guard';
+import {
+  importHandoffMessage,
+  importVexEnabled,
+  type ImportVexHandoffReason,
+} from '../../../domains/store/imports/vex/import-vex-rules';
+import {
+  APPROVED_STATE_ARG,
+  type ToolExecutionContext,
+} from '../interfaces/tool.interface';
+import {
+  failToImporter,
+  newImportHandoff,
+  runHandoff,
+  toImporter,
+  withImporterUrl,
+  type ImportVexHandoff,
+} from '../domains/import.tools';
 import {
   buildMultipartBody,
   callerDomainScope,
@@ -97,6 +119,15 @@ const DEPOSIT_PAYMENT = 'POST store/reservations/:id/deposit-payment';
 /** Campos con el número interno de un medio de pago de la tienda. */
 const METHOD_ID_FIELDS = ['store_payment_method_id', 'down_payment_method_id'];
 
+/** Said before looking the route up: nothing is matched nor requested with it. */
+const PATH_REFUSAL = {
+  error:
+    'Esa ruta no es válida: lleva «..» u otros caracteres que la desvían a otro lugar.',
+  error_code: 'API_BRIDGE_PATH_INVALID',
+  next_step:
+    'Usa la ruta tal como la devuelve list_endpoints y cambia cada :id por su valor; no reintentes esta.',
+};
+
 const ARCHIVE_CONSEQUENCE =
   'Dejará de aparecer en listados. Esta acción no se puede deshacer. La información histórica se conserva.';
 
@@ -145,6 +176,75 @@ function domainScopeRefusal(
       ? 'Usa las rutas store/… equivalentes (búscalas con list_endpoints o list_capabilities) o una herramienta propia con search_tools; no reintentes rutas organization/….'
       : 'Usa solo rutas que aparezcan en list_endpoints o list_capabilities para esta sesión; no reintentes esta ruta.',
   };
+}
+
+/**
+ * Why this route is done in the Importer, with its link, or `null`. Asked before
+ * the card: what the route would refuse is not worth an approval (§10.3).
+ */
+function importerHandoff(
+  entry: CatalogEntry,
+  args: Record<string, any>,
+  context: ToolExecutionContext,
+): ImportVexHandoff | null {
+  const reason = agentClosedReason(entry.agentImport);
+  if (!reason) return null;
+  const target = entry.agentImport?.context;
+  const message = importHandoffMessage(reason, target);
+  const at = entry.path.split('/').indexOf(':public_id');
+  const publicId =
+    at < 0
+      ? undefined
+      : requestPath(args.path).split('?')[0].split('/').filter(Boolean)[at];
+  return withAttachment(
+    publicId
+      ? runHandoff(reason, message, publicId, context)
+      : newImportHandoff(reason, message, target, context),
+    args,
+  );
+}
+
+/** The route cannot read the file of the call, so its id is added here. */
+const withAttachment = (
+  handoff: ImportVexHandoff,
+  args: Record<string, any>,
+): ImportVexHandoff =>
+  args.attachment_id
+    ? { ...handoff, attachment_id: String(args.attachment_id).slice(0, 40) }
+    : handoff;
+
+/** The 409 of a route that sends to the Importer, as the tools say it. */
+function handoffOfResponse(
+  status: number,
+  body: string,
+  args: Record<string, any>,
+): ImportVexHandoff | null {
+  if (status !== 409) return null;
+  try {
+    const { error_code, message, details } = JSON.parse(body) as {
+      error_code?: string;
+      message?: unknown;
+      details?: {
+        reason?: ImportVexHandoffReason;
+        handoff?: { url?: string; public_id?: string };
+      };
+    };
+    if (
+      error_code !== ErrorCodes.IMPORT_VEX_HANDOFF_REQUIRED.code ||
+      !details?.reason
+    )
+      return null;
+    return withAttachment(
+      withImporterUrl(
+        details.reason,
+        String(message ?? importHandoffMessage(details.reason)),
+        () => details.handoff?.url,
+      ),
+      args,
+    );
+  } catch {
+    return null;
+  }
 }
 
 /** The irreversibility sentence for a path, when its domain carries one. */
@@ -804,7 +904,21 @@ export function createApiBridgeTools({
           });
         }
 
+        if (leavesItsRoute(String(args.path ?? '')))
+          return JSON.stringify(PATH_REFUSAL);
+
         const entry = catalog.find(String(args.path), 'GET');
+        if (
+          !entry &&
+          importVexEnabled() &&
+          IMPORTER_ROUTE.test(requestPath(args.path))
+        ) {
+          return JSON.stringify({
+            error:
+              'Las filas, columnas y decisiones de una importación no se leen desde el chat.',
+            note: 'Consulta import_status para el estado, los conteos y las decisiones; los datos se revisan en el Importador.',
+          });
+        }
         if (!entry) {
           const others = catalog.methodsFor(String(args.path));
           return JSON.stringify({
@@ -936,7 +1050,7 @@ export function createApiBridgeTools({
        * declines to mint a token at all rather than letting the user approve
        * something that cannot work.
        */
-      preview: async (args) => {
+      preview: async (args, context) => {
         const method = String(args.method ?? '').toUpperCase();
         const path = String(args.path ?? '');
 
@@ -944,6 +1058,13 @@ export function createApiBridgeTools({
           return {
             status: 'error' as const,
             message: `"${args.method}" no es una operación de escritura válida. Usa POST, PATCH, PUT o DELETE.`,
+          };
+        }
+
+        if (leavesItsRoute(path)) {
+          return {
+            status: 'error' as const,
+            message: `${PATH_REFUSAL.error} ${PATH_REFUSAL.next_step}`,
           };
         }
 
@@ -980,6 +1101,9 @@ export function createApiBridgeTools({
           };
         }
 
+        const handoff = importerHandoff(entry, args, context ?? {});
+        if (handoff) return toImporter(entry.summary ?? 'Importar', handoff);
+
         const body = args.body as Record<string, unknown> | undefined;
 
         const invalid = validateBody(entry.bodySchema, body, method);
@@ -1010,6 +1134,15 @@ export function createApiBridgeTools({
               'Esta operación necesita el documento adjunto y no me pasaste ninguno. Pídeselo a la persona.',
           };
         }
+
+        const check = importVexEnabled()
+          ? catalog.agentImportCheck?.(entry)
+          : undefined;
+        const checked = await check?.(
+          { path: requestPath(args.path), body: body ?? {} },
+          context ?? {},
+        );
+        if (checked) return checked;
 
         // How the document will actually reach the record, decided here so the
         // refusal happens before a token exists. A route that has neither a file
@@ -1125,7 +1258,7 @@ export function createApiBridgeTools({
           changes,
         } as any;
       },
-      handler: async (args) => {
+      handler: async (args, toolContext) => {
         const context = internalRequestContext();
         const token = context?.access_token;
 
@@ -1148,6 +1281,9 @@ export function createApiBridgeTools({
             next_step: 'Usa POST, PATCH, PUT o DELETE.',
           });
         }
+
+        if (leavesItsRoute(String(args.path ?? '')))
+          return JSON.stringify({ applied: false, ...PATH_REFUSAL });
 
         const entry = catalog.find(String(args.path), method);
         if (!entry) {
@@ -1200,7 +1336,30 @@ export function createApiBridgeTools({
           });
         }
 
+        const importCall = {
+          path: requestPath(args.path),
+          body: (args.body as Record<string, unknown> | undefined) ?? {},
+        };
+        const importApproval = importVexEnabled()
+          ? catalog.agentImportApproval?.(entry)
+          : undefined;
+
         try {
+          // The person approved a card that did not say it: they see it first.
+          const stale = await importApproval?.stale(
+            importCall,
+            args[APPROVED_STATE_ARG],
+            toolContext ?? {},
+          );
+          if (stale) {
+            return JSON.stringify({
+              applied: false,
+              error: stale,
+              next_step:
+                'Díselo a la persona y vuelve a proponer la carga; no la des por hecha.',
+            });
+          }
+
           // Multipart ONLY when the handler actually declares a file interceptor.
           // Choosing it because an attachment exists sends `multipart/form-data` to
           // a route with no multer in front of it, and then nothing parses the body:
@@ -1242,6 +1401,13 @@ export function createApiBridgeTools({
               body: request.body,
             },
           );
+
+          const handoff = handoffOfResponse(
+            response.status,
+            responseBody,
+            args,
+          );
+          if (handoff) return failToImporter(handoff, { applied: false });
 
           if (!response.ok) {
             // El cobro quedó aunque falló algo después: cuenta como aplicado,
@@ -1315,12 +1481,16 @@ export function createApiBridgeTools({
             args.body,
           );
 
+          const receipt = importApproval?.receipt(importCall);
+
           return JSON.stringify({
             applied: true,
             ...(tickets_cobro.length > 0 && { tickets_cobro }),
-            summary: appliedName
-              ? `Listo, ${appliedVerb} «${appliedName}».`
-              : `Listo, lo ${appliedVerb}.`,
+            summary:
+              receipt?.summary ??
+              (appliedName
+                ? `Listo, ${appliedVerb} «${appliedName}».`
+                : `Listo, lo ${appliedVerb}.`),
             data:
               responseBody.length > MAX_RESPONSE_CHARS
                 ? responseBody.slice(0, MAX_RESPONSE_CHARS)
@@ -1332,7 +1502,9 @@ export function createApiBridgeTools({
                     'El documento quedó guardado junto al registro, así que la persona puede consultarlo desde ahí.',
                 }
               : {}),
-            note: 'El cambio quedó aplicado. Confírmaselo en una frase y, si el módulo está en pantalla, refresca la vista con ui_refresh.',
+            note:
+              receipt?.note ??
+              'El cambio quedó aplicado. Confírmaselo en una frase y, si el módulo está en pantalla, refresca la vista con ui_refresh.',
           });
         } catch (error: any) {
           // An aborted write can already have committed: the registry must

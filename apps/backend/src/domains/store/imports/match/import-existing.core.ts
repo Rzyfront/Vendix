@@ -51,7 +51,7 @@ export function phoneKey(value: unknown): string | null {
 export const documentKey = (value: unknown): string | null => (textKey(value) ?? '').replace(/[^0-9a-z]/g, '') || null;
 
 /** A company NIT: nine digits that start with 8 or 9. */
-const COMPANY_NIT = /^[89]\d{8}$/;
+export const COMPANY_NIT = /^[89]\d{8}$/;
 /** `79.123.456-1`: the hyphen sets off the verification digit. */
 const HYPHENATED_NIT = /^([\d.\s]+)-\s*(\d)$/;
 
@@ -129,6 +129,8 @@ export interface ExistingCandidate {
   active: boolean;
   /** Archived by the undo of an import: choosing to update it brings it back. */
   undone?: boolean;
+  /** Seen by the store, but the module of its data does not let it edit it: a supplier shared by the organization. */
+  shared?: true;
 }
 
 /** One key of the row and the records that carry it. */
@@ -167,23 +169,28 @@ const archivedOf = (record: Pick<ExistingCandidate, 'active' | 'undone'>): { arc
   record.active ? {} : { archived: record.undone ? 'import' : 'person' };
 
 /** What a customer of another store can do here depends on what the scope lets choose. */
-const otherStoreMessage = (): string =>
-  `Ya existe en otra tienda de tu organización. ${
+const otherStoreMessage = (active: boolean): string =>
+  `Ya existe${active ? '' : ' y está archivado'} en otra tienda de tu organización. ${
     IMPORT_ENABLED_SCOPE.existing_choices.includes('update')
-      ? 'Elige «Actualizar» para agregarlo a esta tienda, sin cambiar sus datos.'
+      ? active
+        ? 'Elige «Actualizar» para agregarlo a esta tienda, sin cambiar sus datos.'
+        : 'Elige «Actualizar» para reactivarlo y agregarlo a esta tienda, sin cambiar sus datos. También volverá a verse activo en la otra.'
       : 'Podrás agregarlo a esta tienda en la próxima versión.'
   }`;
+
+/** Why a record the store sees is not changed from it. */
+export const SHARED_RECORD = 'Desde esta tienda no se puede cambiar.';
 
 /** The store's own record first, then the active one, then the oldest. */
 export function bestCandidate(candidates: readonly ExistingCandidate[]): ExistingCandidate | undefined {
   return [...candidates].sort(
-    (a, b) => Number(b.here) - Number(a.here) || Number(b.active) - Number(a.active) || a.id - b.id,
+    (a, b) => Number(b.here) - Number(a.here) || Number(!!a.shared) - Number(!!b.shared) || Number(b.active) - Number(a.active) || a.id - b.id,
   )[0];
 }
 
 export function existingVerdict(
   key: Pick<ExistingKey, 'by' | 'field' | 'value'>,
-  record: Pick<ExistingCandidate, 'id' | 'here' | 'active' | 'undone'>,
+  record: Pick<ExistingCandidate, 'id' | 'here' | 'active' | 'undone' | 'shared'>,
   /** The row itself matches nothing: it goes with the row of its product that does. */
   through?: 'product_row' | 'variant_row' | 'parent',
 ): ImportExistingVerdict {
@@ -193,10 +200,11 @@ export function existingVerdict(
       kind: 'skip',
       matched_by: IMPORT_MATCHED_OTHER_STORE,
       existing_id: null,
+      ...archivedOf(record),
       issue: {
         field: key.field,
         code: IMPORT_EXISTING_CODES.otherStore,
-        message: otherStoreMessage(),
+        message: otherStoreMessage(record.active),
         severity: 'warning',
         match: { by: key.by, other_store: true },
       },
@@ -218,9 +226,9 @@ export function existingVerdict(
     issue: {
       field: key.field,
       code: IMPORT_EXISTING_CODES.existing,
-      message: `${what}. No se carga y el registro queda igual.`,
+      message: `${what}. No se carga y el registro queda igual.${record.shared ? ` ${SHARED_RECORD}` : ''}`,
       severity: 'warning',
-      match: { by: key.by, value: key.value },
+      match: { by: key.by, value: key.value, ...(record.shared ? { shared: true as const } : {}) },
     },
   };
 }
@@ -233,7 +241,7 @@ export function possibleVerdict(
   noun: ExistingNoun,
   field: string,
   name: string,
-  record: Pick<ExistingCandidate, 'id'> & Partial<Pick<ExistingCandidate, 'active' | 'undone'>>,
+  record: Pick<ExistingCandidate, 'id'> & Partial<Pick<ExistingCandidate, 'active' | 'undone' | 'shared'>>,
 ): ImportExistingVerdict {
   return {
     kind: 'skip',
@@ -244,9 +252,9 @@ export function possibleVerdict(
     issue: {
       field,
       code: IMPORT_EXISTING_CODES.possible,
-      message: `Posible repetido: ya hay un ${noun} con el mismo nombre. No se carga; escribe ${KEYS_TO_WRITE[noun]} para volver a revisarlo.`,
+      message: `Posible repetido: ya hay un ${noun} con el mismo nombre. No se carga; escribe ${KEYS_TO_WRITE[noun]} para volver a revisarlo.${record.shared ? ` ${SHARED_RECORD}` : ''}`,
       severity: 'warning',
-      match: { by: 'name', value: name },
+      match: { by: 'name', value: name, ...(record.shared ? { shared: true as const } : {}) },
     },
   };
 }
@@ -375,13 +383,20 @@ export interface HomonymRow extends ImportHomonym {
   table_id: bigint;
   /** Name of its sheet, to point at a row of another one. */
   sheet: string | null;
+  /** Name of its file, to point at a row of another file. */
+  file?: string | null;
 }
 
-/** «fila 5», and the sheet when it is another one. */
-const rowOf = (other: HomonymRow, row: HomonymRow): string =>
-  other.table_id === row.table_id
-    ? `fila ${other.row_number}`
-    : `fila ${other.row_number} de ${other.sheet ? `«${other.sheet}»` : 'otra hoja'}`;
+/** «fila 5», its sheet when it is another one, and its file when it is another file. */
+const rowOf = (other: HomonymRow, row: HomonymRow): string => {
+  const at = `fila ${other.row_number}`;
+  if (other.table_id === row.table_id) return at;
+  if (other.file && other.file !== row.file) {
+    const sheet = other.sheet && !/\.(csv|tsv|txt)$/i.test(other.file) && !other.sheet.includes(other.file) ? `, hoja «${other.sheet}»` : '';
+    return `${at} del archivo «${other.file}»${sheet}`;
+  }
+  return `${at} de ${other.sheet ? `«${other.sheet}»` : 'otra hoja'}`;
+};
 
 /**
  * Rows of one file with the same name, in the order of its sheets and rows,
@@ -422,7 +437,11 @@ export function decideHomonyms(rows: readonly HomonymRow[]): ImportExistingVerdi
         },
       });
     }
-    for (const name of row.names) created.set(name, [...(created.get(name) ?? []), row]);
+    for (const name of row.names) {
+      const list = created.get(name);
+      if (list) list.push(row);
+      else created.set(name, [row]);
+    }
   }
   return out;
 }

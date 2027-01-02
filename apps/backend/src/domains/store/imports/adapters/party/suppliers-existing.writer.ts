@@ -1,16 +1,18 @@
 import { Prisma } from '@prisma/client';
+import { countryCodeOf } from '@common/utils/country-code.util';
 import { changedSincePreview, type ChosenRowsWriter, type ChosenUnitPlan } from '../../apply/import-chosen-rows';
 import type { ImportApplyRowEffect, ImportApplyRowResult } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type { ApplyCtx } from '../../contracts/import-target-handler.types';
 import type { ImportRowIssue } from '../../contracts/imports-contract';
 import { chosenValue, type ImportChosenRow, type ImportChosenScope } from '../../match/import-existing-choice';
-import { partiesWithDocument, readExistingSuppliers, type ExistingRawClient } from '../../match/import-existing.reader';
+import { editableSupplierSql, partiesWithDocument, readExistingSuppliers, type ExistingRawClient } from '../../match/import-existing.reader';
 import { changeOf, documentForms, nameKey, sameDocument, textKey, type ChangeKind, type TypedDocument } from '../../match/import-existing.core';
 import type { ImportExistingChange } from '../../match/import-existing.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { collateralEffect } from '../import-adapter.helpers';
 import { canonicalPartyDocument, isEmptyValue, type PartyDocumentFields } from './import-party-document';
+import { parseSupplierState } from '../../../bulk-import/handlers/suppliers-bulk-import.handler';
 import { ADDRESS_TABLE, incompleteAddressIssue, SUPPLIER_ADDRESS } from './party-existing-address';
 
 /**
@@ -104,8 +106,11 @@ export class SuppliersExistingWriter {
     return {
       entity: 'suppliers',
       plan: async ([row]) => {
-        await ctx.tx.$queryRaw(Prisma.sql`SELECT s."id" FROM "suppliers" s
-          WHERE s."id" = ${row.existing_id}::int AND s."organization_id" = ${ctx.snapshot.organization_id} FOR UPDATE`);
+        const locked = await ctx.tx.$queryRaw<{ id: number }[]>(Prisma.sql`SELECT s."id" FROM "suppliers" s
+          WHERE s."id" = ${row.existing_id}::int AND s."organization_id" = ${ctx.snapshot.organization_id}
+            AND ${editableSupplierSql(ctx.snapshot)} FOR UPDATE`);
+        // Not one this store may edit in Suppliers.
+        if (locked.length === 0) return null;
         const record = (await this.read([row.existing_id as number], ctx)).get(row.existing_id as number);
         if (!record) return null;
         const patch = this.patchOf(row, record, values.get(row.id) ?? {}, scope);
@@ -212,6 +217,15 @@ export class SuppliersExistingWriter {
       let next = isEmptyValue(row.data[field]) ? undefined : values[field];
       // A code taken from the NIT identifies the row: it does not rename the supplier.
       if (field === 'code' && next !== undefined && documentForms(document).includes(textKey(next) ?? '')) next = undefined;
+      if (field === 'state' && !isEmptyValue(row.data.state) && parseSupplierState(row.data.state) === null) {
+        next = undefined;
+        patch.issues.push({
+          field: 'state',
+          code: 'unknown_supplier_state',
+          message: `Estado «${String(row.data.state).trim()}» no reconocido: se dejó el estado actual del proveedor. Usa «Activo» o «Inactivo».`,
+          severity: 'warning',
+        });
+      }
       if (field === 'state' && next === undefined && patch.reactivates) next = 'active';
       if (next !== undefined) put(changeOf(field, label(record[field]), label(next)), { [field]: next });
     }
@@ -302,7 +316,7 @@ export class SuppliersExistingWriter {
       return;
     }
     next.city ??= now('city');
-    next.country_code = (next.country_code ?? now('country_code') ?? 'CO').toUpperCase();
+    next.country_code = countryCodeOf(next.country_code) ?? (next.country_code ?? now('country_code') ?? 'CO').toUpperCase();
     if (!next.city) {
       patch.issues.push(incompleteAddressIssue(written, SUPPLIER_ADDRESS, !!stored));
       return;

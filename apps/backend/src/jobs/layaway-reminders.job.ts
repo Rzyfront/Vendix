@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { layawaysLoadedToday } from '../domains/store/layaway/layaway-opening.util';
 
 @Injectable()
 export class LayawayRemindersJob {
@@ -50,8 +51,34 @@ export class LayawayRemindersJob {
         return;
       }
 
-      for (const installment of upcoming_installments) {
+      // Los que el importador cargó hoy esperan al siguiente recorrido: subir el
+      // archivo no le escribe a nadie.
+      const loaded_today = await layawaysLoadedToday(
+        this.prisma,
+        upcoming_installments.map((i) => i.layaway_plan),
+        now,
+      );
+      const to_remind = upcoming_installments.filter(
+        (i) => !loaded_today.has(i.layaway_plan_id),
+      );
+
+      let sent = 0;
+      for (const installment of to_remind) {
         const plan = installment.layaway_plan;
+
+        // Solo si sigue pendiente y su plan activo: pudo pagarse, cancelarse o
+        // deshacerse después de la lectura.
+        const { count } = await this.prisma.layaway_installments.updateMany({
+          where: {
+            id: installment.id,
+            state: 'pending',
+            reminder_sent_at: null,
+            layaway_plan: { state: 'active' },
+          },
+          data: { reminder_sent_at: now, updated_at: now },
+        });
+        if (count === 0) continue;
+        sent += 1;
 
         this.eventEmitter.emit('layaway.payment_reminder', {
           store_id: plan.store_id,
@@ -61,15 +88,9 @@ export class LayawayRemindersJob {
           due_date: installment.due_date.toISOString().split('T')[0],
           amount: Number(installment.amount),
         });
-
-        // Mark as reminded
-        await this.prisma.layaway_installments.update({
-          where: { id: installment.id },
-          data: { reminder_sent_at: now, updated_at: now },
-        });
       }
 
-      this.logger.log(`Sent ${upcoming_installments.length} payment reminders`);
+      this.logger.log(`Sent ${sent} payment reminders`);
     } catch (error) {
       this.logger.error(
         `Layaway payment reminders failed: ${error.message}`,

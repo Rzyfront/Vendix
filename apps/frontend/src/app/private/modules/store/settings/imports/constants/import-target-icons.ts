@@ -12,6 +12,8 @@ export const IMPORT_TARGET_ICONS: Readonly<Record<ImportTargetKey, string>> = {
   memberships: 'users',
   crm_segment_members: 'users',
   suppliers: 'truck',
+  locations: 'warehouse',
+  inventory_batches: 'boxes',
   inventory_adjustments: 'warehouse',
   org_inventory_adjustments: 'warehouse',
   chart_of_accounts: 'book-open',
@@ -31,4 +33,7 @@ export const IMPORT_TARGET_ICONS: Readonly<Record<ImportTargetKey, string>> = {
   service_stations: 'concierge-bell',
   serial_numbers: 'barcode',
   rooms: 'bed-double',
+  wallets_opening: 'wallet',
+  layaway_opening: 'package-check',
+  bookings_opening: 'calendar',
 };

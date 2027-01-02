@@ -105,6 +105,18 @@ describe('u4-03 · validateDocumentExtraction', () => {
     expect(check(t).total()).toMatchObject({ balanced: true, expected: 130_900, difference: 0 });
   });
 
+  it('el cuadro que el módulo aparta no suma líneas, pero sus cifras cuentan; una copia no cuenta en nada (u5-26)', () => {
+    const lines = () => table(LINES, [['Camisa', '1', '100', '100']], { header: header({ Total: '90' }) });
+    const box = (over: Partial<DocumentCheckTable>) => table(['Tarifa', 'Costo', 'Total'], [['Gravado', '100', '19'], ['Descuento', '', '10']], over);
+    expect(check(lines(), box({})).total()).toMatchObject({ balanced: false });
+    expect(check(lines(), box({ included: false })).total()).toMatchObject({ balanced: true, lines: 100, printed: 90 });
+    const copy = table(LINES, [['Camisa', '1', '100', '100']], { header: header({ 'Factura No': 'FC-1', Total: '900' }), included: false, copy: true });
+    const plain = table(LINES, [['Camisa', '1', '100', '100']], { header: header({ 'Factura No': 'FC-1', Total: '100' }) });
+    const result = check(plain, copy);
+    expect(result.totals.map((t) => t.table_ids)).toEqual([[plain.id]]);
+    expect([result.total()?.balanced, result.total(copy)]).toEqual([true, undefined]);
+  });
+
   describe('números y fechas locales', () => {
     it('lee las cifras como las imprime un documento colombiano', () => {
       expect(documentAmount('$ 1.250.000')).toBe(1_250_000);
@@ -166,6 +178,13 @@ describe('u4-03 · validateDocumentExtraction', () => {
       expect(total.message).toBe('El total impreso (1.250.000) no coincide con la suma de las líneas (1.205.000). Diferencia: 45.000.');
     });
 
+    it('con descuento por línea, el IVA de cada línea es sobre su valor ya descontado (u5-26)', () => {
+      const titles = ['Producto', 'Cantidad', 'Valor unitario', 'Descuento %', 'IVA %'];
+      const rows = [['Arroz Diana', '10', '1.000', '10', '19']];
+      expect(check(table(titles, rows, { header: header({ Total: '10.710' }) })).total()).toMatchObject({ balanced: true });
+      expect(check(table(titles, rows, { header: header({ Total: '12.500' }) })).total()).toMatchObject({ balanced: false });
+    });
+
     it('cuadra directo, y con IVA, descuento, flete y retención impresos aparte', () => {
       const total = (pairs: Record<string, string>) => check(table(LINES, TWO_LINES, { header: header(pairs) })).total();
       expect(total({ Total: '1.205.000' })).toMatchObject({ balanced: true, adjustments: [], message: null, difference: 0 });
@@ -178,6 +197,9 @@ describe('u4-03 · validateDocumentExtraction', () => {
         { kind: 'freight', amount: 20_000 },
         { kind: 'withholding', amount: -30_000 },
       ]);
+      for (const label of ['Descuento comercial', 'Descuento global', 'Descuento general', 'Total descuentos globales']) {
+        expect(total({ [label]: '5.000', Total: '1.200.000' })).toMatchObject({ balanced: true, adjustments: [{ kind: 'discount', amount: -5000 }] });
+      }
       // The total itself was misread, although the subtotal matches the lines.
       expect(total({ Subtotal: '1.205.000', IVA: '228.950', Total: '1.488.950' })).toMatchObject({ balanced: false, difference: 55_000 });
     });
@@ -1011,7 +1033,7 @@ describe('u4-03 · factura leída con IA en Revisar', () => {
       expect(w.db.rows('import_tables', { id: tables[0] })[0].document_header).toBe(stored);
     }));
 
-  it('«Reintentar errores» trae solo algunas filas: no se comparan con el total de la factura', () =>
+  it('«Corregir ahora» trae solo algunas filas: no se comparan con el total de la factura', () =>
     asAuthor(async () => {
       const w = build();
       const { run, tables, source } = await read(w, [{ rows: [TWO_LINES[1], ['TOTAL', '', '', '1.205.000']] }]);
@@ -1060,7 +1082,8 @@ describe('u4-03 · factura leída con IA en Revisar', () => {
       const { run, tables } = await read(w, [{ ...wrong[0], target: null }]);
       const before = await seen(w, run);
       expect(before.tables[0].document_check!.total).toMatchObject({ balanced: false });
-      expect(before.decisions).toEqual([]);
+      // Nobody knows where it goes: only that is asked (u4-09).
+      expect(before.decisions).toEqual([expect.objectContaining({ kind: 'target', status: 'open', table_id: String(tables[0]) })]);
       await w.staging.moveTable(run.public_id, tables[0], { revision: await revision(w, run), target_key: 'products' });
       expect(await seen(w, run)).toMatchObject({ status: 'needs_input', can_confirm: false });
     }));

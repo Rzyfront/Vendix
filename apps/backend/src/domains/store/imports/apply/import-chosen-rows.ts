@@ -4,12 +4,13 @@ import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import {
   IMPORT_CHOICE_CODES,
+  isChangingChoice,
   sameChanges,
   shownChanges,
   type ImportChosenRow,
   type ImportShownStock,
 } from '../match/import-existing-choice';
-import type { ImportExistingChange, ImportMatchedBy } from '../match/import-existing.types';
+import type { ImportExistingChange, ImportMatchedBy, ImportMatchRow } from '../match/import-existing.types';
 import type { ImportApplyPageCtx, ImportApplyRowResult } from './import-apply.types';
 
 /**
@@ -24,7 +25,7 @@ import type { ImportApplyPageCtx, ImportApplyRowResult } from './import-apply.ty
 const logger = new Logger('ImportChosenRows');
 
 /** Longest wait for a record another operation holds; above the 1 s Postgres takes to see a deadlock. */
-const LOCK_WAIT_MS = 2_000;
+export const CHOSEN_LOCK_WAIT_MS = 2_000;
 
 /** Budget when the runner gives none (`ctx.options.deadline`). */
 const DEFAULT_BUDGET_MS = 8_000;
@@ -36,8 +37,13 @@ const REPEATED_MESSAGE = 'Otra fila de esta importación ya cambió este registr
 const BUSY_MESSAGE = 'Otra operación estaba usando este registro. Reintenta la fila.';
 const NO_TIME_MESSAGE = 'Esta fila no se alcanzó a cargar. Reintenta las filas con error.';
 
-/** Failures of a row that has nothing to correct: loading it again is enough. */
-export const IMPORT_MISSED_TURN_CODES = ['record_busy', 'page_time_exhausted'] as const;
+/**
+ * Failures of a row that has nothing to correct: reading it again is enough.
+ * `opening_changed` (u5-41): the opening balances were others when it loaded;
+ * reading it again asks about the ones of today. `opening_unanswered` (u5-61):
+ * the same, of the initial stock.
+ */
+export const IMPORT_MISSED_TURN_CODES = ['record_busy', 'page_time_exhausted', 'opening_changed', 'opening_unanswered'] as const;
 
 /** What the file changes in a record, worked out with the record locked. */
 export interface ChosenUnitPlan {
@@ -72,6 +78,9 @@ export const leftAlone = (row: ImportChosenRow, code: string, message: string): 
   },
 });
 
+/** Another operation kept the record all the time the page could wait. */
+export const busyRow = (row: ImportChosenRow): ImportApplyRowResult => chosenRowError(row, 'record_busy', BUSY_MESSAGE);
+
 export const changedSincePreview = (row: ImportChosenRow): ImportApplyRowResult => leftAlone(row, IMPORT_CHOICE_CODES.changed, CHANGED_MESSAGE);
 
 const unchanged = (row: ImportChosenRow): ImportApplyRowResult => ({ row_id: BigInt(row.id), status: 'skipped' });
@@ -83,7 +92,7 @@ const messageOf = (error: HttpException): string => {
 };
 
 /** `lock_timeout` or a deadlock: the savepoint recovers them. */
-const isBusy = (error: unknown): boolean => {
+export const isBusy = (error: unknown): boolean => {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
   return code === '55P03' || code === '40P01' || code === 'P2034' || /lock timeout|deadlock detected|\b55P03\b/i.test(String(message ?? ''));
 };
@@ -114,7 +123,7 @@ export async function writeSavedUnit(
   deadline = ctx.options?.deadline ?? Date.now() + DEFAULT_BUDGET_MS,
 ): Promise<ImportApplyRowResult[]> {
   const { tx } = ctx;
-  const wait = Math.min(LOCK_WAIT_MS, deadline - Date.now());
+  const wait = Math.min(CHOSEN_LOCK_WAIT_MS, deadline - Date.now());
   if (wait <= 0) return unit.map((row) => chosenRowError(row, 'page_time_exhausted', NO_TIME_MESSAGE));
   await tx.$executeRawUnsafe(`SAVEPOINT ${SAVEPOINT}`);
   try {
@@ -199,7 +208,7 @@ async function updatedByRun(ctx: ApplyCtx, entity: string, ids: readonly number[
  * Units of a count whose stock is no longer the one the preview showed: the
  * person approved going from that number, not from another one. The levels
  * stay locked until the page ends, so a sale waits and takes its units from
- * the counted ones; always by id, and before their product, like a sale does.
+ * the counted ones. The products writer already holds them (`claim`).
  */
 export async function movedStock(ctx: ApplyCtx, counts: readonly { row_id: number; stock: ImportShownStock }[]): Promise<Set<number>> {
   if (counts.length === 0) return new Set();
@@ -222,4 +231,40 @@ export async function movedStock(ctx: ApplyCtx, counts: readonly { row_id: numbe
       .filter(({ stock }) => (onHand.get(key(stock.product_id, stock.variant_id, stock.location_id)) ?? 0) !== stock.before)
       .map(({ row_id }) => row_id),
   );
+}
+
+/** Locks what the counts of rows already committed need, without ever waiting with a row in its hand; answers the rows another operation keeps. */
+export interface LateCountsClaimer {
+  claimCounts(counts: readonly { row: ImportChosenRow; stock: ImportShownStock }[], ctx: ChosenCtx): Promise<Set<number>>;
+}
+
+const claimsCounts = (handler: object): handler is LateCountsClaimer => 'claimCounts' in handler && typeof handler.claimCounts === 'function';
+
+/** Counts tried after their page, by what can be done with each one now. */
+export interface LateCounts {
+  /** Locked, and with the stock the person approved starting from. */
+  ready: Set<number>;
+  /** Another operation holds them: another round may count them. */
+  busy: Set<number>;
+  /** Their stock is another one: they are not counted. */
+  moved: Set<number>;
+}
+
+/**
+ * The commit of a page lets go of its stock, so a count left for later is
+ * compared again before it is written (u5-40): a sale in between would be
+ * erased and its entry would say another quantity. A count that does not say
+ * from which stock it starts is in none of the three: nobody can tell whether
+ * it still holds, so it is not written.
+ */
+export async function recheckLateCounts(handler: object, rows: readonly ImportMatchRow[], ctx: ChosenCtx): Promise<LateCounts> {
+  const counts = rows.flatMap((row) => {
+    const stock = shownChanges(row.raw)?.stock;
+    return stock && Number.isFinite(stock.before) && isChangingChoice(row.existing_choice) ? [{ row: { ...row, choice: row.existing_choice }, stock }] : [];
+  });
+  if (counts.length === 0 || !claimsCounts(handler)) return { ready: new Set(), busy: new Set(), moved: new Set() };
+  const busy = await handler.claimCounts(counts, ctx);
+  const own = counts.filter(({ row }) => !busy.has(row.id)).map(({ row, stock }) => ({ row_id: row.id, stock }));
+  const moved = await movedStock(ctx, own);
+  return { ready: new Set(own.flatMap(({ row_id }) => (moved.has(row_id) ? [] : [row_id]))), busy, moved };
 }

@@ -1,4 +1,5 @@
 import { Injectable, inject } from '@angular/core';
+import { Router } from '@angular/router';
 import {
   Actions,
   createEffect,
@@ -64,6 +65,7 @@ export class NotificationsEffects {
   private autoValidated = inject(AutoValidatedChargeService);
   private staffScanApproval = inject(StaffScanApprovalService);
   private toast = inject(ToastService);
+  private router = inject(Router);
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private sseGeneration = 0;
@@ -473,6 +475,26 @@ export class NotificationsEffects {
               : (notification.body ?? 'Mesa solicita atención');
           this.toast.warning(note ? `${base}: ${note}` : base);
         }),
+      ),
+    { dispatch: false },
+  );
+
+  /**
+   * Importación inteligente (ODD §14.4 «Listo»): the load ended while the
+   * person was on another screen of the panel. On the import itself the
+   * screen already says it, and one that ended halfway only rings the bell.
+   */
+  showImportCompletedToast$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(NotificationsActions.receivedNotification),
+        filter(
+          ({ notification: { type, data } }) =>
+            type === 'import_completed' &&
+            data?.status === 'completed' &&
+            !this.router.url.startsWith(`/admin/settings/imports/${data.public_id}`),
+        ),
+        tap(({ notification }) => this.toast.success(notification.body, notification.title, 5_000)),
       ),
     { dispatch: false },
   );

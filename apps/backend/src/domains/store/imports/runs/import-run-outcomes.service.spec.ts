@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { importCancelKey } from '../contracts/imports-contract';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { FakeRedis } from '../apply/import-apply.fakes-spec';
-import { IMPORT_RUN_FINISHED_EVENT } from './import-run-events';
+import { IMPORT_PERIOD_MOVED_EVENT, IMPORT_RUN_FINISHED_EVENT } from './import-run-events';
 import { importRunMoveFinishes, type ImportRunMove } from './import-run-hooks';
 import {
   IMPORT_STAGING_DELETE_CHUNK,
@@ -137,6 +138,38 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     expect(finished).toHaveLength(1);
   });
 
+  describe('un libro de asientos por periodos (u6-12)', () => {
+    const part = (split_part: number, periods: object, over: Record<string, any> = {}) => {
+      const built = build({ split_group_id: 'g', split_part, context: { periods }, ...over });
+      const moved: any[] = [];
+      (built.service as any).events.on(IMPORT_PERIOD_MOVED_EVENT, (e: any) => moved.push(e));
+      return { ...built, moved, next: (n: number) => Object.assign(built.db.import_runs, { count: jest.fn(async () => n) }) };
+    };
+
+    it('la parte que sigue sola no pide revisión; la que se detuvo, sí', async () => {
+      const alone = part(2, { auto_revision: 3 });
+      await alone.service.afterMove(move({}));
+      expect(alone.dispatcher.notify).not.toHaveBeenCalled();
+      expect(alone.moved).toEqual([{ store_id: STORE, split_group_id: 'g' }]);
+
+      const stopped = part(2, { auto_revision: 3, stopped: true });
+      await stopped.service.afterMove(move({}));
+      expect(stopped.dispatcher.notify).toHaveBeenCalledTimes(1);
+    });
+
+    it('un solo aviso de «terminada»: al cargar la última parte', async () => {
+      const loaded = move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true });
+      const middle = part(2, { auto_revision: 3 }, { completed_at: new Date() });
+      middle.next(1);
+      await middle.service.afterMove(loaded);
+      expect(middle.dispatcher.notify).not.toHaveBeenCalled();
+      const last = part(3, { auto_revision: 3 }, { completed_at: new Date() });
+      last.next(0);
+      await last.service.afterMove(loaded);
+      expect(last.dispatcher.notify).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('salir de applying: una llamada a notify import_completed con user_ids = [created_by], ninguna a otro usuario', async () => {
     const done = new Date('2026-12-14T10:00:00Z');
     const { service, dispatcher } = build({ completed_at: done });
@@ -265,12 +298,23 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     expect(db.import_runs.updateMany).not.toHaveBeenCalled();
   });
 
-  it('campana de una parcial: hasta cuándo se puede continuar, en la hora de la tienda y sin prometer deshacer', async () => {
-    // 1 January in UTC is still 31 December in Bogotá.
-    const { service, dispatcher } = build({ completed_at: new Date('2026-12-25T02:00:00Z'), undo_until: new Date('2027-01-01T02:00:00Z') });
+  it('O2 · campana de una parcial: se puede continuar o deshacer', async () => {
+    const { service, dispatcher } = build();
     await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' }, sets_completion: true }));
     const [sent] = dispatcher.notify.mock.calls[0] as any[];
-    expect(sent.body).toBe('Se cargó una parte. Puedes continuar hasta el 31/12/2026.');
+    expect(sent.body).toContain('Puedes continuar o deshacer lo cargado.');
+  });
+
+  describe('si la entrega no deshace', () => {
+    useImportScope({ undo: false }, []);
+
+    it('campana de una parcial: hasta cuándo se puede continuar, en la hora de la tienda y sin prometer deshacer', async () => {
+      // 1 January in UTC is still 31 December in Bogotá.
+      const { service, dispatcher } = build({ completed_at: new Date('2026-12-25T02:00:00Z'), undo_until: new Date('2027-01-01T02:00:00Z') });
+      await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' }, sets_completion: true }));
+      const [sent] = dispatcher.notify.mock.calls[0] as any[];
+      expect(sent.body).toBe('Se cargó una parte. Puedes continuar hasta el 31/12/2026.');
+    });
   });
 
   it('campana de «Guardar archivo»: dice que quedó guardado, no «0 registros»', async () => {
@@ -286,6 +330,41 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
     const [sent] = dispatcher.notify.mock.calls[0] as any[];
     expect(sent.body).toBe('No había nada nuevo: todo ya estaba en tu tienda.');
+  });
+
+  it.each([
+    [1, { unchanged: 40, existing: 0 }, 'en 1 fila'],
+    [12, { unchanged: 12, existing: 28 }, 'en 12 filas'],
+    // Written by hand in «Revisar»: it has no result of its own.
+    [2, { unchanged: 0, existing: 0 }, 'en 2 filas'],
+  ])('solo cambiaba el impuesto y no se aprobó (%i con aviso): la campana lo dice y no que todo ya estaba (u2-14)', async (loaded_with_notice, outcomes, rows) => {
+    const { service, dispatcher } = build({ counters: { created: 0, updated: 0, skipped: 40, errors: 0 }, tally: { total: { received: 40, outcomes, loaded_with_notice } } });
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
+    const [sent] = dispatcher.notify.mock.calls[0] as any[];
+    expect(sent.body).toBe(`No se guardó ningún cambio: ${rows} el impuesto no cambió, porque lo aprueba el dueño o el contador.`);
+  });
+
+  it('se guardó una fila y en 40 el impuesto no cambió: la campana dice las dos cosas, y otro aviso no se lee como impuesto (u5-38)', async () => {
+    const saved = (loaded_with_notice: number, taxes: number) => {
+      const run = build({ counters: { created: 1, updated: 0, skipped: 40, errors: 0 }, tally: { total: { received: 41, outcomes: { created: 1, unchanged: 40 }, loaded_with_notice } } });
+      // Rows with the notice of the tax, by table; the rest of the 41 are of a NIT.
+      run.db.$queryRaw.mockImplementation((async (query: any) => {
+        const asked = JSON.stringify(query.values);
+        if (!asked.includes('tax_not_approved')) return [];
+        expect(asked).not.toContain('tax_id_other_supplier');
+        return taxes > 0 ? [{ table_id: '1', n: taxes }] : [];
+      }) as any);
+      return run;
+    };
+    const done = move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true });
+    const both = saved(41, 40);
+    await both.service.afterMove(done);
+    expect((both.dispatcher.notify.mock.calls[0] as any[])[0].body).toBe(
+      'Se cargaron 1 registros. En 40 filas el impuesto no cambió, porque lo aprueba el dueño o el contador.',
+    );
+    const other = saved(1, 0);
+    await other.service.afterMove(done);
+    expect((other.dispatcher.notify.mock.calls[0] as any[])[0].body).toBe('Se cargaron 1 registros.');
   });
 
   it.each(['possible_duplicate', 'exists_other_store'])('con filas %s no dice que todo ya estaba en la tienda (u5-04a)', async (code) => {

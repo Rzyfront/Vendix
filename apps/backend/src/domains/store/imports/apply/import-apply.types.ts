@@ -9,11 +9,13 @@ import type {
 } from '../contracts/import-target-handler.types';
 import type {
   EffectRefStatus,
+  ImportRowIssue,
   ImportRunItemAction,
   ImportStagingRow,
   ImportTargetKey,
   MovementKind,
 } from '../contracts/imports-contract';
+import type { ImportApplyDb } from './import-apply.repository';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { isChosenRow, shownChanges } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
@@ -137,6 +139,8 @@ export interface ImportApplyRowResult extends ApplyRowResult {
   entity?: string;
   /** Item action; default from `status` (see `importItemActionOf`). */
   item_action?: ImportRunItemAction;
+  /** Something the load found that the row did not say in «Revisar»: it stays in the row. */
+  notices?: ImportRowIssue[];
   /** Movement really applied. */
   movement?: MovementKind;
   warnings?: string[];
@@ -178,6 +182,12 @@ export interface ImportApplyRowItem {
  */
 export interface ImportApplyHandlerHooks {
   /**
+   * Permissions loading this target in this store asks for besides
+   * `requiredPermission` (§5.5: accounting of the whole organization). The
+   * preview, «Confirmar», «Continuar» and the job ask it; read-only.
+   */
+  loadPermissions?(tenant: { organization_id: number; store_id: number }): Promise<readonly string[]>;
+  /**
    * Committed step before the first page of a table (§6.1: the seed of the
    * PUC), for a writer that takes no transaction. Idempotent: a load that
    * resumes runs it again. The undo does not reach it.
@@ -187,11 +197,20 @@ export interface ImportApplyHandlerHooks {
     decisions: Partial<Record<string, string>>,
     /** Permissions of the person who loads, read again when the job starts. */
     granted?: readonly string[] | 'all',
-  ): Promise<void>;
+    /** The load it belongs to, for a step long enough to go by committed pages. */
+    control?: ImportPrepareControl,
+  ): Promise<void | 'stopped'>;
   requestApprovals?(
     rows: ImportStagingRow[],
     scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
   ): Promise<unknown>;
+  /**
+   * Closes what {@link requestApprovals} asked for a table that will not load
+   * it and nobody answered (idempotent), from the request after `after`;
+   * `next` continues, `null` = the end. `limited`: whoever insists later (the
+   * reconciler) counts each try and stops at `IMPORT_WITHDRAW_RETRIES`.
+   */
+  withdrawApprovals?(tableId: string, after: number, options?: { limited?: boolean }): Promise<{ closed: number; failed: number; next: number | null }>;
   /**
    * The records `rows` change, as they are before the writer runs, by entity
    * and id. Only for a writer that commits on its own; by default,
@@ -208,6 +227,24 @@ export interface ImportApplyHandlerHooks {
    * little as possible).
    */
   finishTable?(ctx: ApplyCtx): Promise<void>;
+  /**
+   * The load or the undo of a run ended: what {@link prepareTable} committed
+   * for a table that did not load, or what the undo leaves for the end, is put
+   * in its place (§6.5.1). Idempotent; the reconciler calls it again after a cut.
+   * `goOn` is asked between its pages: `false` leaves the rest to the reconciler.
+   */
+  settle?(run: { id: number; store_id: number }, goOn?: () => Promise<boolean>): Promise<{ restored: number; waiting: number }>;
+}
+
+/** What a long {@link ImportApplyHandlerHooks.prepareTable} needs of the load. */
+export interface ImportPrepareControl {
+  table_id: bigint;
+  /** Throws inside `tx` when the job no longer owns the run. */
+  assertOwner(tx: ImportApplyDb): Promise<void>;
+  /** Between pages: heartbeat, locks, «Descartar» and the time of the job. `true` = return `'stopped'`. */
+  shouldStop(): Promise<boolean>;
+  /** What the bar of the run says meanwhile. */
+  report(message: string): Promise<void>;
 }
 
 /**
@@ -265,10 +302,11 @@ export interface ImportApplyPageCtx extends ApplyCtx {
   };
 }
 
-/** Targets whose items record stock: the entity is the adjustment (§4.2 rule 4). */
+/** Targets whose items record stock: the entity is the adjustment, or the batch it fills (§4.2 rule 4). */
 const STOCK_TARGETS: ReadonlySet<string> = new Set([
   'inventory_adjustments',
   'org_inventory_adjustments',
+  'inventory_batches',
 ]);
 
 /**
@@ -332,6 +370,8 @@ export interface ImportApprovalRequired {
   required: number;
   approved: number;
   gate_id: number | null;
+  /** Of `required`, already answered with a «no»: nobody waits for them. */
+  rejected?: number;
 }
 
 export function isImportApprovalRequiredError(
@@ -389,6 +429,12 @@ export function stockColumnMovement(columnMap: unknown): MovementKind | null {
 
 /** Code of the notice of a row whose record was saved without its stock (§18.1). */
 export const IMPORT_STOCK_NOT_LOADED = 'stock_not_loaded';
+
+/** The count of a product the store already had, left out by the person: `reason` of its notice. */
+export const IMPORT_COUNT_EXCLUDED = {
+  reason: 'count_excluded',
+  message: 'Elegiste no cargar los conteos: su inventario no cambia.',
+} as const;
 
 /** Why the stock of a saved row was not loaded. */
 export interface ImportStockNotLoaded {
@@ -472,6 +518,13 @@ export interface ImportApplyCursor {
   pages_done: number;
   /** Every page committed (progress and resume). */
   pages_seen: number;
+  /**
+   * Records created or updated and rows with an error, committed with their
+   * page: what «Cargando» says of the table. Absent in one that was started
+   * before they were counted.
+   */
+  written?: number;
+  errors?: number;
 }
 
 /** Outcome of one execution of a load job. */
@@ -502,10 +555,13 @@ export const IMPORT_APPLY_TABLE_ROLLED_BACK: ImportApplyRowError = {
   message: 'No se cargó: esta tabla se carga completa o nada, y otra fila tuvo error.',
 };
 
-/** Rows of an interrupted page whose record is not whole, changed or cannot be told apart (§13.4). */
+/**
+ * Rows of an interrupted page whose record is not whole, changed or cannot be
+ * told apart (§13.4): it may be a new one or one the store already had.
+ */
 export const IMPORT_APPLY_INTERRUPTED: ImportApplyRowError = {
   code: 'IMPORT_ROW_INTERRUPTED',
-  message: 'Revisa este registro: la carga se interrumpió mientras se creaba',
+  message: 'Revisa este registro: la carga se interrumpió mientras se guardaba',
 };
 
 /** Rows of an all-or-nothing table whose writer rejected the whole table. */
@@ -535,3 +591,32 @@ export const IMPORT_APPLY_FORBIDDEN: ImportApplyRowError = {
   message: 'No tienes permiso para cargar esta tabla.',
   http_status: 403,
 };
+
+/**
+ * A row the handler left out (`skipped`) but whose content is in a record of
+ * this load: a line of an invoice is in its order. It is of that record, and
+ * undoing the record undoes it. Without an id nothing took it.
+ */
+export function importFoldedRecord(
+  result: Pick<ImportApplyRowResult, 'entity' | 'entity_id'>,
+  target: string | null,
+): { entity: string | null; entity_id: number } | null {
+  return typeof result.entity_id === 'number' ? { entity: result.entity ?? target, entity_id: result.entity_id } : null;
+}
+
+/**
+ * The record a written row is, for its result (`import_row_outcomes`): the one
+ * its item names. A size of a product is a `product_variants`: its id under
+ * `products` would be another product.
+ */
+export function importResultRecord(
+  result: Pick<ImportApplyRowResult, 'entity' | 'entity_id' | 'items'>,
+  target: string | null,
+): { entity: string | null; entity_id: number | null } {
+  const items = result.items ?? [];
+  const id = typeof result.entity_id === 'number' ? result.entity_id : null;
+  if (result.entity) return { entity: result.entity, entity_id: id ?? items[0]?.entity_id ?? null };
+  const same = id === null ? items.slice(0, 1) : items.filter((item) => item.entity_id === id);
+  const item = same.find((i) => i.entity === target) ?? same[0];
+  return { entity: item?.entity ?? target, entity_id: id ?? item?.entity_id ?? null };
+}

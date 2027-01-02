@@ -41,6 +41,9 @@ import {
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { openDocumentFromQuery } from '../../../../../../shared/utils/open-document-from-query.util';
 import { reloadOnPageSizeChange } from '../../../../../../shared/utils/panel-reading.util';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 interface EntryStats {
   total: number;
@@ -62,6 +65,8 @@ interface EntryStats {
     JournalEntryDetailComponent,
     EntrySourceLinkComponent,
     JournalEntryAdvancedFiltersComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
   ],
   template: `
     <div class="w-full">
@@ -133,6 +138,9 @@ interface EntryStats {
           (filterChange)="onFilterChange($event)"
           (actionClick)="onActionClick($event)"
         >
+          @if (importEntry.visible()) {
+            <app-import-button (launch)="importEntry.open()" />
+          }
           <ng-container ngProjectAs="[barBelow]">
             <!-- FT2 · RT2.1: tercero, cuenta, número de documento, fechas y montos -->
             <div class="mt-2">
@@ -144,6 +152,14 @@ interface EntryStats {
             </div>
           </ng-container>
         </app-list-search-bar>
+
+        @if (importEntry.visible()) {
+          <app-import-module-notice
+            target="journal_entries"
+            [canImport]="true"
+            (launch)="importEntry.open()"
+          />
+        }
 
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">
@@ -193,6 +209,9 @@ interface EntryStats {
   `,
 })
 export class JournalEntriesComponent {
+  /** «Importar» (importador), a la izquierda de «Nuevo Asiento». */
+  protected readonly importEntry = injectImportEntry('journal_entries');
+
   private store = inject(Store);
   private http = inject(HttpClient);
   private currencyService = inject(CurrencyFormatService);

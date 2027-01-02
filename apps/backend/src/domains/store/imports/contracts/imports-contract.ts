@@ -399,6 +399,8 @@ export const canTransitionImportRunStatus = (
  */
 export const IMPORT_TARGET_KEYS = [
   'chart_of_accounts',
+  /** Warehouses: before anything that writes stock (O6, u6-07). */
+  'locations',
   'suppliers',
   'customers',
   'memberships',
@@ -413,6 +415,8 @@ export const IMPORT_TARGET_KEYS = [
   'serial_numbers',
   'product_images_zip',
   'rooms',
+  /** Batches and expiry dates, right before the stock that carries them (O6, u6-08). */
+  'inventory_batches',
   'inventory_adjustments',
   'org_inventory_adjustments',
   'purchase_orders',
@@ -421,6 +425,10 @@ export const IMPORT_TARGET_KEYS = [
   'receivables_opening',
   'payables_opening',
   'opening_balances',
+  /** Customer balances, layaway plans and future bookings, in this order (O6, u6-09 to u6-11). */
+  'wallets_opening',
+  'layaway_opening',
+  'bookings_opening',
   'journal_entries',
   /** Writes nothing: lines handed to POP / dispatch notes (u3-16). */
   'document_lines',
@@ -437,6 +445,7 @@ export const isImportTargetKey = (value: unknown): value is ImportTargetKey =>
 /**
  * Entities a relation can point to without being an importable target
  * themselves (resolved against the store, or created after a decision card).
+ * `locations` is also a target: off until O6, only looked up meanwhile.
  */
 export const IMPORT_LOOKUP_ENTITIES = [
   'categories',
@@ -529,6 +538,7 @@ export const IMPORT_TARGET_MOVEMENTS: Readonly<
   Record<ImportTargetKey, readonly MovementKind[]>
 > = {
   chart_of_accounts: ['chart_upsert'],
+  locations: ['create'],
   suppliers: ['create', 'update', 'upsert'],
   customers: ['create', 'update', 'upsert'],
   memberships: ['create', 'update'],
@@ -543,6 +553,7 @@ export const IMPORT_TARGET_MOVEMENTS: Readonly<
   serial_numbers: ['create'],
   product_images_zip: ['create'],
   rooms: ['create'],
+  inventory_batches: ['initial_stock'],
   inventory_adjustments: ['initial_stock', 'stock_count', 'stock_adjustment'],
   org_inventory_adjustments: ['initial_stock', 'stock_count', 'stock_adjustment'],
   purchase_orders: ['purchase'],
@@ -551,6 +562,9 @@ export const IMPORT_TARGET_MOVEMENTS: Readonly<
   receivables_opening: ['opening_balance'],
   payables_opening: ['opening_balance'],
   opening_balances: ['opening_balance'],
+  wallets_opening: ['opening_balance'],
+  layaway_opening: ['opening_balance'],
+  bookings_opening: ['create'],
   journal_entries: ['journal_entry'],
   document_lines: ['document_lines'],
   received_documents_xml: ['create'],
@@ -569,6 +583,8 @@ export const IMPORT_PERMISSIONS = {
   archive_read: 'store:imports:archive:read',
   /** Delete the kept original file (D21, §18.2): owner only. */
   archive_delete: 'store:imports:archive:delete',
+  /** Download the rows of the historical archive in Excel (§18.2, u6-04): owner and admin. */
+  archive_export: 'store:imports:archive:export',
 } as const;
 
 export type ImportPermission =
@@ -597,7 +613,13 @@ const P = {
   menusUpdate: 'store:menus:update',
   recipesCreate: 'store:recipes:create',
   recipesUpdate: 'store:recipes:update',
+  reservationsCreate: 'store:reservations:create',
   reservationsUpdate: 'store:reservations:update',
+  locationsCreate: 'store:inventory:locations:create',
+  locationsUpdate: 'store:inventory:locations:update',
+  walletsAdjust: 'store:wallets:adjust',
+  layawayCreate: 'store:layaway:create',
+  layawayUpdate: 'store:layaway:update',
   adjustmentsCreate: 'store:inventory:adjustments:create',
   poCreate: 'store:orders:purchase_orders:create',
   poCancel: 'store:orders:purchase_orders:cancel',
@@ -754,6 +776,27 @@ export const IMPORT_TARGET_PERMISSIONS: Readonly<
     load: { create: [P.segmentsManage] },
     revert: [P.segmentsManage],
   },
+  locations: {
+    load: { create: [P.locationsCreate] },
+    revert: [P.locationsUpdate],
+  },
+  /** Same declared exception as the stock: its undo is a new adjustment. */
+  inventory_batches: {
+    load: { initial_stock: [P.adjustmentsCreate] },
+    revert: [P.adjustmentsCreate],
+  },
+  wallets_opening: {
+    load: { opening_balance: [P.walletsAdjust, P.entriesCreate, P.entriesPost] },
+    revert: [P.walletsAdjust, P.entriesVoid],
+  },
+  layaway_opening: {
+    load: { opening_balance: [P.layawayCreate, P.entriesCreate, P.entriesPost] },
+    revert: [P.layawayUpdate, P.entriesVoid],
+  },
+  bookings_opening: {
+    load: { create: [P.reservationsCreate] },
+    revert: [P.reservationsUpdate],
+  },
   document_lines: {
     load: {},
     load_any_of: [[P.poCreate], [P.dispatchNotesCreate]],
@@ -881,14 +924,14 @@ export function importHandlerPermissionProblems(
   return problems;
 }
 
-// ─── Deferred and unsupported kinds (§5.6) ──────────────────────────────────
+// ─── Deferred and archive kinds (§5.6, §18.3) ──────────────────────────────────
 
 /**
  * The ONE list of targets that are off (§5.6): a target is on when it is NOT
  * here. A table recognised as one of them is shown as «<Tipo>: aún no se
  * importa aquí» and stays in the saved file: 0 rows, no AI, never moved to
  * another module by similarity. The phase that switches a target on removes
- * its key with one line (§16.1); the list is EMPTY when E1 closes (u5-16).
+ * its key with one line (§16.1); after O5 only the five of O6 stay (u6-31).
  */
 export type ImportDeferredKind = ImportTargetKey;
 
@@ -917,11 +960,6 @@ export const IMPORT_DEFERRED_KINDS: Readonly<
     label_key: 'imports.deferred.crm_segment_members',
     phase: 'O5',
     route: '/admin/customers/segments',
-  },
-  employees: {
-    label_key: 'imports.deferred.employees',
-    phase: 'O5',
-    route: '/admin/payroll/employees',
   },
   service_stations: {
     label_key: 'imports.deferred.service_stations',
@@ -996,6 +1034,26 @@ export const IMPORT_DEFERRED_KINDS: Readonly<
     label_key: 'imports.deferred.journal_entries',
     phase: 'O5',
   },
+  locations: {
+    label_key: 'imports.deferred.locations',
+    phase: 'O6',
+  },
+  inventory_batches: {
+    label_key: 'imports.deferred.inventory_batches',
+    phase: 'O6',
+  },
+  wallets_opening: {
+    label_key: 'imports.deferred.wallets_opening',
+    phase: 'O6',
+  },
+  layaway_opening: {
+    label_key: 'imports.deferred.layaway_opening',
+    phase: 'O6',
+  },
+  bookings_opening: {
+    label_key: 'imports.deferred.bookings_opening',
+    phase: 'O6',
+  },
   document_lines: {
     label_key: 'imports.deferred.document_lines',
     phase: 'O5',
@@ -1018,14 +1076,16 @@ export const importTargetEnabled = (target: string): boolean =>
   !isImportDeferredKind(target);
 
 /**
- * Data Vendix does NOT import (the ONE list, §3.3, §5.6): table `status =
- * 'unsupported'`, 0 confirmable rows, no extra AI, never assigned to another
- * module by similarity. Shown as «<Tipo> · Vendix aún no los importa».
+ * Data kept only to be consulted (the ONE list, §3.3, §5.6, §18.3): table
+ * `status = 'unsupported'`, 0 confirmable rows, no extra AI, never assigned to
+ * another module by similarity. The status and `unsupported_kind` keep their
+ * names: tables already saved use them (u6-03 reads them as archive).
  */
-export const IMPORT_UNSUPPORTED_KINDS = [
+export const IMPORT_ARCHIVE_KINDS = [
   'historical_sales',
   'quotes',
   'fixed_assets',
+  /** Also a target since O6: while it is off, a list of warehouses is still this kind. */
   'locations',
   'bank_accounts',
   'cost_centers',
@@ -1042,18 +1102,31 @@ export const IMPORT_UNSUPPORTED_KINDS = [
   'lodging_reservations',
   'commissions',
   'settled_receivables',
+  'coupons',
+  'promotions',
+  /** Opportunities, tasks and notes of customers. */
+  'crm_records',
+  'vehicles',
+  'shipping_rates',
+  'employee_advances',
+  /** Layaway plans finished or cancelled: the current ones are `layaway_opening`. */
+  'layaway_history',
+  /** Bookings already past: the future ones are `bookings_opening`. */
+  'bookings_history',
+  /** Documents of a ZIP, joined to their record (u6-14). */
+  'attachments',
   /** A hidden sheet with data: set by the reader (u6-21a), never by a rule. */
   'hidden_sheet',
   'other',
 ] as const;
 
-export type ImportUnsupportedKind = (typeof IMPORT_UNSUPPORTED_KINDS)[number];
+export type ImportUnsupportedKind = (typeof IMPORT_ARCHIVE_KINDS)[number];
 
 export const isImportUnsupportedKind = (
   value: unknown,
 ): value is ImportUnsupportedKind =>
   typeof value === 'string' &&
-  (IMPORT_UNSUPPORTED_KINDS as readonly string[]).includes(value);
+  (IMPORT_ARCHIVE_KINDS as readonly string[]).includes(value);
 
 /** Copy key of «<Tipo> · Vendix aún no los importa» (texts in §14.9, u5-03). */
 export const importUnsupportedKindLabelKey = (kind: ImportUnsupportedKind): string =>
@@ -1066,6 +1139,8 @@ export const IMPORT_ACCOUNTING_SOURCE_TYPES = [
   'import_opening',
   'import_opening_receivable',
   'import_opening_payable',
+  'import_opening_wallet',
+  'import_opening_layaway',
   'import_journal',
 ] as const;
 
@@ -1085,6 +1160,9 @@ export const IMPORT_LEGACY_LOCK_TYPES: Readonly<
   product_images_zip: ['products'],
   inventory_adjustments: ['inventory_adjustments', 'products'],
   org_inventory_adjustments: ['inventory_adjustments', 'products'],
+  inventory_batches: ['inventory_adjustments', 'products'],
+  /** It reserves stock, like any layaway plan. */
+  layaway_opening: ['inventory_adjustments', 'products'],
   customers: ['customers'],
   memberships: ['customers'],
   employees: ['employees'],
@@ -1125,8 +1203,24 @@ export const IMPORT_REVERT_DEPENDENCIES: Readonly<
     'journal_entries',
     'receivables_opening',
     'payables_opening',
+    'wallets_opening',
+    'layaway_opening',
   ],
-  customers: ['receivables_opening', 'memberships', 'crm_segment_members'],
+  locations: [
+    'serial_numbers',
+    'inventory_batches',
+    'inventory_adjustments',
+    'org_inventory_adjustments',
+    'purchase_orders',
+  ],
+  customers: [
+    'receivables_opening',
+    'memberships',
+    'crm_segment_members',
+    'wallets_opening',
+    'layaway_opening',
+    'bookings_opening',
+  ],
   suppliers: ['payables_opening', 'purchase_orders'],
   categories: ['products'],
   brands: ['products'],
@@ -1139,13 +1233,17 @@ export const IMPORT_REVERT_DEPENDENCIES: Readonly<
     'purchase_orders',
     'serial_numbers',
     'product_images_zip',
+    'inventory_batches',
+    'layaway_opening',
   ],
+  /** The adjustment of the initial stock carries its batch. */
+  inventory_batches: ['inventory_adjustments'],
   membership_plans: ['memberships'],
   service_stations: ['services'],
   memberships: [],
   crm_segment_members: [],
   employees: [],
-  services: [],
+  services: ['bookings_opening'],
   menu_items: [],
   recipes: [],
   price_tier_overrides: [],
@@ -1160,6 +1258,9 @@ export const IMPORT_REVERT_DEPENDENCIES: Readonly<
   receivables_opening: [],
   payables_opening: [],
   opening_balances: [],
+  wallets_opening: [],
+  layaway_opening: [],
+  bookings_opening: [],
   journal_entries: [],
   document_lines: [],
   received_documents_xml: [],
@@ -1167,13 +1268,22 @@ export const IMPORT_REVERT_DEPENDENCIES: Readonly<
 
 /**
  * Soft dependents: shown with a warning and the «Deshacer también» box
- * (checked by default). Stock and receivables/payables loaded WITHOUT entry
- * because the balance included them (D17).
+ * (checked by default). Stock, receivables/payables, customer balances and
+ * layaway plans loaded WITHOUT entry because the balance included them (D17,
+ * §18.6.1).
  */
 export const IMPORT_REVERT_SOFT_DEPENDENCIES: Readonly<
   Partial<Record<ImportRevertNode, readonly ImportRevertNode[]>>
 > = {
-  opening_balances: ['inventory_adjustments', 'receivables_opening', 'payables_opening'],
+  opening_balances: [
+    'inventory_adjustments',
+    'org_inventory_adjustments',
+    'inventory_batches',
+    'receivables_opening',
+    'payables_opening',
+    'wallets_opening',
+    'layaway_opening',
+  ],
 };
 
 // ─── Deciders and formats ───────────────────────────────────────────────────
@@ -1470,10 +1580,24 @@ export const IMPORT_DECISION_KINDS = [
   'result_accounts',
   'opening_plug',
   'opening_includes_subledgers',
+  /** Customer balances and layaway plans against the balance: one card per account (§18.6.1). */
+  'opening_includes_advances',
+  /** Expenses dated up to the cut-off of the opening balances: one card for the whole import (§5.3.3, u5-41). */
+  'opening_includes_expenses',
   'opening_double_count',
   'opening_exists',
   'opening_overlap',
   'auto_entries_overlap',
+  /** Historical entries another import already loaded (§6.5, u5-33). */
+  'journal_repeated',
+  /** The entries of an import do not bring the initial stock it took out whole (§6.5.1, u5-33). */
+  'stock_difference',
+  /** Opening portfolio and historical entries that move the same account (§6.4, u5-33). */
+  'portfolio_overlap',
+  /** Historical entries without a voucher number: how their rows are grouped (§6.5, u3-11). */
+  'journal_grouping',
+  /** Current layaway plans without enough stock to set aside what they have (§18.3, u6-10). */
+  'layaway_stock',
   'puc_seed',
   'puc_intermediate',
   'puc_existing_conflict',
@@ -1539,6 +1663,56 @@ export interface ImportFiscalNotReadyDetails {
 /** `details` of `opening_double_count` (subtree selector). */
 export interface ImportOpeningDoubleCountDetails {
   subtree_options: { key: string; label: string }[];
+}
+
+/**
+ * Answers of `opening_includes_advances` (§18.6.1): what the balance of that
+ * account already includes. What is included loads without entry; the rest,
+ * with its own. One answer for both is not enough: the balance may bring one.
+ */
+export const IMPORT_OPENING_ADVANCES_ANSWERS = ['both', 'wallets', 'layaway', 'none'] as const;
+
+export type ImportOpeningAdvancesAnswer = (typeof IMPORT_OPENING_ADVANCES_ANSWERS)[number];
+
+/**
+ * `details` of `opening_includes_advances`. One card per account the mapping
+ * keys resolve to: two cards on the same account would each match alone.
+ */
+export interface ImportOpeningAdvancesDetails {
+  account_code: string;
+  account_name: string;
+  /** What the balance brings in the account. */
+  balance: number;
+  wallets: number;
+  layaway: number;
+  /** `wallets + layaway`. */
+  total: number;
+  /** `balance - total`. */
+  difference: number;
+  /**
+   * How much the balance is short of, only for the answers that declare more
+   * than it brings: choosing one of them asks for the typed confirmation.
+   */
+  missing: Partial<Record<ImportOpeningAdvancesAnswer, number>>;
+}
+
+/**
+ * Answers of `opening_includes_expenses` (§5.3.3, u5-41). The value carries the
+ * cut-off it was given for: `included:2026-12-31`.
+ */
+export const IMPORT_OPENING_EXPENSES_ANSWERS = ['included', 'not_included'] as const;
+
+export type ImportOpeningExpensesAnswer = (typeof IMPORT_OPENING_EXPENSES_ANSWERS)[number];
+
+/** `details` of `opening_includes_expenses`. */
+export interface ImportOpeningExpensesDetails {
+  /** The whole question, with its figures. */
+  message: string;
+  /** Expenses of the import dated up to the cut-off, and what they add up to. */
+  count: number;
+  amount: number;
+  /** AAAA-MM-DD. */
+  cutoff_date: string;
 }
 
 /** `GET store/imports/:public_id/decisions` */
@@ -1656,6 +1830,8 @@ export type ImportAiBatchStatus = (typeof IMPORT_AI_BATCH_STATUSES)[number];
 export const IMPORT_AI_BATCH_REASONS = [
   'provider_error',
   'invalid_output',
+  /** The page did not fit in one answer: it was cut and charged, and nothing of it could be kept. */
+  'truncated',
   'rate_limited',
   'deferred',
   'skipped',
@@ -1688,9 +1864,16 @@ export interface ImportAiBatch {
   /**
    * u4-02: while `in_flight`, where each staged table of the batch was before
    * writing it, so an orphan's half-written rows are dropped on resume.
-   * Removed once the batch is `saved`.
+   * Removed once the batch is `saved`. `opened`: the table did not exist
+   * before it (u6-23), so without the batch it goes whole.
+   *
+   * A reread batch (`mode: 'reread'`) also carries `asked` next to it while it
+   * is read, internal of the reader and its rescue (`ImportRereadBatch`,
+   * `analysis/import-reread-rescue.service.ts`): the call in the air, to count
+   * its estimate if its answer is lost, or `null` when the last one failed
+   * without charge. Never in a closed batch, never in a view.
    */
-  staged_from?: { table_key: string; after: number }[];
+  staged_from?: { table_key: string; after: number; opened?: boolean }[];
 }
 
 /** A batch replaced by its halves (see {@link ImportAiBatch.split}): not an exclusion. */
@@ -1852,6 +2035,10 @@ export interface ImportTableTally {
   created_without_stock: number;
   /** The same for the rows that changed or brought back a product the store had; missing = 0. */
   updated_without_stock?: number;
+  /** The same for the rows that only brought a count: their product stayed as it was. */
+  unchanged_without_stock?: number;
+  /** Loaded, or left as it was, and with something left to check (a tax not approved, a NIT of another supplier); missing = 0. */
+  loaded_with_notice?: number;
   /** Only the rows a retry took from its parent. */
   retry?: true;
 }
@@ -1865,6 +2052,10 @@ export interface ImportTableTallyView extends ImportTableTally {
   label: string;
   /** Why some products were created without their stock. */
   stock_reasons: { code: string; count: number; text: string }[];
+  /** The same for the ones that were already in the store; missing = none. */
+  updated_stock_reasons?: { code: string; count: number; text: string }[];
+  /** The same of `unchanged_without_stock`; missing = none. */
+  unchanged_stock_reasons?: { code: string; count: number; text: string }[];
   /** Present when the table has no count. */
   notice?: string;
 }
@@ -1873,7 +2064,7 @@ export interface ImportTableTallyView extends ImportTableTally {
 export interface ImportRunTallyView {
   tables: ImportTableTallyView[];
   /** Sum of the tables that were counted. */
-  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number };
+  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number; unchanged_without_stock?: number; loaded_with_notice?: number };
   /** Tables that say nothing until they are analysed again. */
   uncounted_tables: number;
 }
@@ -1957,6 +2148,13 @@ export interface ImportStockEntryView {
    * active warehouse (`path` null and no keys: `message` says what to do).
    */
   block: { message: string; mapping_keys: string[]; path: string | null } | null;
+  /**
+   * Before loading: products or variants whose initial stock is written, by
+   * `table_id`, whatever their entries. A table that is not here writes none.
+   */
+  initial_lines?: Record<string, number>;
+  /** Before loading: name of the warehouse, when all the initial stock goes to one. */
+  location?: string;
   created?: number;
   /** Still to be answered by the accounting engine. */
   in_process?: number;
@@ -1974,6 +2172,48 @@ export interface ImportStockEntryView {
    * initial stock above. Absent when the import counts nothing.
    */
   counts?: { surplus: ImportStockCountEntries; shrinkage: ImportStockCountEntries; without_cost: number };
+  /**
+   * Stock of an organization (u5-25): the same figures of each store, in its
+   * own accounts; the ones above are their sum, with an account only when all
+   * use the same. Absent when the stock is of one store, the one of the run.
+   */
+  by_store?: ImportStockEntryStoreView[];
+}
+
+/** Entries of the stock one store holds; `store_id: null` = the central warehouse. */
+export interface ImportStockEntryStoreView
+  extends Pick<
+    ImportStockEntryView,
+    | 'applies'
+    | 'entries_count'
+    | 'total'
+    | 'debit_account'
+    | 'credit_account'
+    | 'without_cost'
+    | 'counts'
+    | 'created'
+    | 'in_process'
+    | 'missing'
+    | 'unclassified'
+  > {
+  store_id: number | null;
+  store_name: string;
+  /** Before loading: rows of initial stock without an entry, because the balance of the store already includes them (D17). */
+  in_balance?: number;
+}
+
+/**
+ * Inventory against its account once the opening balances are loaded (§6.4):
+ * what the stock is worth and what accounting says. Decimal strings.
+ */
+export interface ImportInventoryReconciliationView {
+  inventory: string;
+  /** Group of the inventory account of the store, as «1435». */
+  account_code: string;
+  balance: string;
+  matches: boolean;
+  /** They differ because the opening balances of this import did not load: its stock came in without an entry, counting on them (D17 = «Sí»). */
+  opening_missing?: true;
 }
 
 /** A non-blocking notice of a table: copy key and its parameters (§14.9). */
@@ -2060,20 +2300,69 @@ export interface ImportRelationView {
   derived_preview: string[];
 }
 
+/**
+ * What the person does with a file over the reading cap (§18.2, u6-12):
+ * - `archive`: «Guardar todo para consulta», nothing is loaded;
+ * - `periods`: the entries of several years, shared out by year and month in
+ *   imports that load one after the other.
+ */
+export const IMPORT_LARGE_MODES = ['archive', 'periods'] as const;
+export type ImportLargeMode = (typeof IMPORT_LARGE_MODES)[number];
+
+/** Lines and sums of a file of entries, as the file brings them (amounts as text, two decimals). */
+export interface ImportPeriodTotals {
+  rows: number;
+  debit: string;
+  credit: string;
+}
+
+/** What one part of a file shared out by periods has. Months: `YYYY-MM`. */
+export interface ImportPeriodPart extends ImportPeriodTotals {
+  part: number;
+  /** `null`: lines without a date. */
+  from: string | null;
+  to: string | null;
+  /** Of a part that loaded: lines that did not load and are not a total nor a line in zero. Missing: none. */
+  left_out_rows?: number;
+}
+
+/** A file of entries shared out by year and month: one confirmation and one progress for all of it. */
+export interface ImportPeriodsView {
+  parts: ImportPeriodPart[];
+  years: (ImportPeriodTotals & { year: string | null })[];
+  total: ImportPeriodTotals;
+  /** The person confirmed the first part: the others go on by themselves. */
+  started: boolean;
+  /** The part that waits for the person; the ones after it wait too. */
+  stopped_at?: number;
+  /** Only while it waits: until when the files of the parts left are kept (ISO). */
+  files_until?: string;
+}
+
+/** The parts of a divided import: 2 of «Dividir», N of a file shared out by periods (u6-12). */
 export interface ImportSplitView {
   group_id: string;
-  part: 1 | 2;
-  total: 2;
+  /** From 1 to `total`. */
+  part: number;
+  total: number;
   requested: boolean;
   /** Empty until stage 5 closes. */
   siblings: {
     public_id: string;
     number: number;
-    part: 1 | 2;
+    part: number;
     status: ImportRunStatus;
+    /** It is being loaded and waits for approvals: it is not a part left to start. */
+    waits_approval?: true;
+    /** The person went on without it: nobody waits for it any more (u6-12). */
+    left_out?: true;
   }[];
-  /** «Carga primero la parte 1». */
-  blocked_by_part?: 1;
+  /** The same, of this part. */
+  left_out?: true;
+  /** «Carga primero la parte 1»: the earlier part that has to end first. */
+  blocked_by_part?: number;
+  /** Only a file shared out by year and month. */
+  periods?: ImportPeriodsView;
 }
 
 /** The count (`tally`, `retry_of`, `retries`) comes in `GET store/imports/:public_id`. */
@@ -2126,6 +2415,29 @@ export interface ImportRunView extends Partial<ImportRunCountView> {
   relations: ImportRelationView[];
   /** `null` when the run loads no initial stock. */
   stock_entry?: ImportStockEntryView | null;
+  /** Only for its author, in the result of a run with opening balances, also when they failed. */
+  inventory_reconciliation?: ImportInventoryReconciliationView | null;
+  /** Only in `needs_input(approval)`: adjustments that need an approval, and the ones that have it. */
+  approval?: {
+    required: number;
+    approved: number;
+    /** Some page was already applied (the server's own rule): from then on it is stopped, never discarded. */
+    applied?: true;
+    /** Adjustments still to load, approved or not: what «Excluir ajustes y seguir» leaves out. Absent when there are none. */
+    adjustments?: number;
+  };
+  /** Modules it loads, in load order, until the load ends; while loading, how far each one is. */
+  load_modules?: ImportLoadModule[];
+  /** The last load stopped before writing anything and the import is `ready` again, with nothing changed since (§13.4). */
+  load_interrupted?: true;
+  /**
+   * Categories and brands that come out of the columns of Productos: before
+   * loading, the ones it will create; from «Cargar» on, the ones it created.
+   * They are not rows of the file. Absent when there are none.
+   */
+  new_references?: { categories: number; brands: number };
+  /** Undone, but an entry of it counts again (its reversal was voided in Contabilidad): it can be undone once more. */
+  counts_again?: true;
 }
 
 export interface ImportSourceView {
@@ -2140,6 +2452,8 @@ export interface ImportSourceView {
   pages_failed_ai: { page: number; code: ImportAiBatchReason }[];
   /** u4-06 (§7.6): pages whose last reread did not work; they keep the rows they had and do not block. */
   pages_reread_failed?: { page: number; code: ImportAiBatchReason }[];
+  /** Pages left out or written by hand: `POST …/pages/reread` refuses them (§7.6). */
+  pages_not_rereadable?: number[];
   status: string;
   /** The kept original (§18.2). `none`: there is no copy; a file only gets one when the load is confirmed. */
   original?: 'kept' | 'deleted' | 'none';
@@ -2160,6 +2474,8 @@ export interface ImportSourceView {
     can_split: boolean | null;
     /** Only with `false`: the text to show (§14.9). */
     reason?: string;
+    /** What can still be done with a file over the cap, besides taking it out (§18.2, u6-12). */
+    large_options?: ImportLargeMode[];
   };
 }
 
@@ -2191,6 +2507,16 @@ export interface ImportRowCounts {
   skipped: number;
 }
 
+/** How far the load of one module is, all its tables together (§14.4 «Cargando»). */
+export interface ImportLoadModule {
+  target: ImportTargetKey;
+  /** `waiting`: not finished, and it is not the one being written. */
+  state: 'waiting' | 'loading' | 'done';
+  /** Records created or updated, and rows with an error. Absent when a table was started without counting them. */
+  written?: number;
+  errors?: number;
+}
+
 export interface StageProgress {
   stage: ImportStageKey;
   phase: ImportProgressPhase;
@@ -2210,6 +2536,8 @@ export interface StageProgress {
   pages_done?: number;
   pages_total?: number;
   target?: ImportTargetKey;
+  /** Load only: every module, in load order. */
+  modules?: ImportLoadModule[];
   counts?: ImportRowCounts;
   eta_seconds?: number | null;
   slow?: boolean;
@@ -2248,6 +2576,8 @@ export interface ImportProgressEvent {
    */
   pages_done?: number;
   pages_total?: number;
+  /** Same as `ImportRunView.load_modules`, only while loading. */
+  load_modules?: ImportLoadModule[];
 }
 
 /** New `notification_type_enum` values (u1-01), only to the run's author. */
@@ -2316,6 +2646,10 @@ export const IMPORT_REVERT_BLOCK_REASONS = [
   'approval_required',
   /** The code, document or email it had before is of another record now. */
   'key_taken',
+  /** It would give back a tax, and who undoes may not approve it (T37.5). */
+  'tax_not_approved',
+  /** Its warehouse is of a store this undo did not lock (organization stock). */
+  'location_store_changed',
 ] as const;
 
 /** Typed reason of a blocked (or already reverted) item (§9.3). */
@@ -2405,6 +2739,8 @@ export interface LaterActivity {
   /** e.g. `{ref_table: 'orders', ref_id: 123}` → «Vendido en la orden #123». */
   ref?: { ref_table: string; ref_id: number };
   effect_kind?: EffectKind;
+  /** Copy key that says more than the reason: the way out of an entry of a closed month (PERLA-U311 Q5). */
+  message_key?: string;
 }
 
 /** Outcome of reverting one item (there is no `skipped`). */
@@ -2490,6 +2826,17 @@ export interface ImportRevertDocuments {
   first: { id: number; number: string | null }[];
 }
 
+/**
+ * Posted entries an undo would reverse (u5-06), the ones of the stock included,
+ * only for who can open them. `first` = the oldest ones of this store.
+ */
+export interface ImportRevertEntries {
+  total: number;
+  first: { id: number; number: string }[];
+  /** Every reversal keeps the date of its entry: all their periods are open. */
+  same_date: boolean;
+}
+
 /** Undo preview (u3-13, §9.5). */
 export interface ImportRevertPreview {
   to_revert: number;
@@ -2509,6 +2856,10 @@ export interface ImportRevertPreview {
     target: ImportRevertNode;
     count: number;
     direction: 'opening_only' | 'subledger_only';
+    /** `subledger_only`: modules of this undo the balance already included (u5-06). */
+    included?: ImportRevertNode[];
+    /** Its warning, the same text as in `notices`: who paints it here does not repeat it there. */
+    notice?: string;
   }[];
   missing_permissions: { target: ImportTargetKey }[];
   approval?: {
@@ -2532,6 +2883,8 @@ export interface ImportRevertPreview {
   nodes?: ImportRevertNode[];
   /** How the undos so far left the whole import, in the same records; only after one. */
   so_far?: ImportRevertRecords[];
+  /** Entries this undo reverses; absent when there are none or this person cannot open them. */
+  entries?: ImportRevertEntries;
   /** Records of the scope whose module has no undo: they stay in the store. */
   unavailable: number;
   /** The same ones by module, to name what stays. */

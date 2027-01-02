@@ -154,6 +154,7 @@ interface World {
   retention: ImportRetentionService;
   cache: MappingCacheService;
   logger: { error: jest.Mock };
+  alerts: { capture: jest.Mock };
 }
 
 async function build(h: TwoStoreHarness): Promise<World> {
@@ -167,10 +168,11 @@ async function build(h: TwoStoreHarness): Promise<World> {
     [ImportRunControlService, env.control],
     [MappingCacheService, cache],
   ]);
-  const retention = new ImportRetentionService(prisma, { get: (token: unknown) => owned.get(token) } as any);
+  const alerts = { capture: jest.fn() };
+  const retention = new ImportRetentionService(prisma, { get: (token: unknown) => owned.get(token) } as any, alerts as any);
   const logger = { error: jest.fn() };
   (retention as any).logger = logger;
-  return { env, retention, cache, logger };
+  return { env, retention, cache, logger, alerts };
 }
 
 /** The invoice of a natural person: name and NIT in every column with a deadline. */
@@ -588,6 +590,92 @@ describeTwoStores('Retención del staging y del rastro · Postgres (u2-11)', () 
     });
   });
 
+  it('tras la purga la descarga pide lo mismo que antes: solo Empleados, o los dos si había nómina (u6-23)', async () => {
+    await withTwoStores(async (h) => {
+      const { retention } = await build(h);
+      const EMPLOYEES = 'store:payroll:employees:read';
+      const PAYROLL = 'store:payroll:runs:read';
+      const cases = [
+        { header: 'Salario', set: {}, asks: [EMPLOYEES] },
+        { header: 'Nombre', set: { target_key: 'employees' }, asks: [EMPLOYEES] },
+        { header: 'Salario', set: { is_payroll: true }, asks: [EMPLOYEES, PAYROLL] },
+      ];
+      for (const { header, set, asks } of cases) {
+        const run = await seed(h, h.a, { status: 'completed' });
+        await h.tx.import_tables.updateMany({
+          where: { id: run.table_id, store_id: h.a.store_id },
+          data: { column_map: [{ column_index: 0, header, field: null, decided_by: null }], ...set },
+        });
+        const asked = async () => importArchivePayrollPermissions([(await tableOf(h, run)) as any]).sort();
+        expect(await asked()).toEqual(asks);
+        await retention.sweep(NOW);
+        expect((await tableOf(h, run)).column_map).toEqual([expect.not.objectContaining({ header })]);
+        expect(await asked()).toEqual(asks);
+        // Again, and by hand: what is written there is never a reason to ask for less.
+        await retention.sweep(NOW);
+        expect(await asked()).toEqual(asks);
+      }
+    });
+  });
+
+  it('el motivo de rechazo de un XML recibido se borra a los 7 días; que se registró, no (u6-23)', async () => {
+    await withTwoStores(async (h) => {
+      const { retention } = await build(h);
+      const run = await seed(h, h.a, { status: 'completed' });
+      const at = ago(8 * DAY).toISOString();
+      const state = async (received_document: object) => {
+        await h.tx.import_tables.updateMany({
+          where: { id: run.table_id, store_id: h.a.store_id },
+          data: { target_key: 'received_documents_xml', column_map: COLUMN_MAP, decided_by: { target: 'rule', received_document } },
+        });
+        await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: h.a.store_id }, data: { updated_at: NOW } });
+      };
+      await state({ status: 'failed', at, message: `El receptor ${NAME} no es tu empresa` });
+      await retention.sweep(NOW);
+      expect((await tableOf(h, run)).decided_by).toMatchObject({ received_document: { status: 'failed', at } });
+      expect(JSON.stringify((await tableOf(h, run)).decided_by)).not.toContain(NAME);
+    });
+  });
+
+  it('una carga parcial que nunca logra cerrarse avisa una sola vez, sin nombres, y sigue abierta con sus filas (u6-23)', async () => {
+    await withTwoStores(async (h) => {
+      const { env, retention, alerts } = await build(h);
+      const stuck = await seed(h, h.a, { status: 'partial', context: { module: 'suppliers' } });
+      const before = await h.tx.import_runs.findFirstOrThrow({ where: { id: stuck.id, store_id: h.a.store_id } });
+      const down = jest.spyOn(env.control, 'closePartial').mockRejectedValue(new Error(`No se reconoce a ${NAME}`));
+      for (let i = 0; i < 5; i += 1) await retention.sweep(NOW);
+
+      expect(alerts.capture).toHaveBeenCalledTimes(1);
+      const [alert] = alerts.capture.mock.calls[0];
+      expect(alert).toMatchObject({
+        errorType: 'IMPORT_AUTO_CLOSE_FAILED',
+        severity: 'critical',
+        storeId: h.a.store_id,
+        organizationId: h.a.organization_id,
+        details: { run_id: stuck.id, failures: 3 },
+      });
+      for (const personal of PERSONAL) expect(JSON.stringify(alert)).not.toContain(personal);
+      expect(down).toHaveBeenCalledTimes(5);
+      expect((await runRow(h, stuck.id)).status).toBe('partial');
+      expect(await stagingOf(h, stuck)).toBe(4);
+      const after = await h.tx.import_runs.findFirstOrThrow({ where: { id: stuck.id, store_id: h.a.store_id } });
+      expect(after.context).toEqual({ module: 'suppliers', auto_close_failures: { job: before.apply_job_id, count: 5 } });
+      expect(after.updated_at).toEqual(before.updated_at);
+
+      // «Continuar» loaded again and it is `partial` once more: what fails now is another problem.
+      await h.tx.import_runs.updateMany({ where: { id: stuck.id, store_id: h.a.store_id }, data: { apply_job_id: 'import-apply-otra-carga' } });
+      for (let i = 0; i < 2; i += 1) await retention.sweep(NOW);
+      expect(alerts.capture).toHaveBeenCalledTimes(1);
+      await retention.sweep(NOW);
+      expect(alerts.capture).toHaveBeenCalledTimes(2);
+
+      down.mockRestore();
+      expect(await retention.sweep(NOW)).toMatchObject({ runs_closed: 1, errors: [] });
+      expect(await runRow(h, stuck.id)).toMatchObject({ status: 'completed', close_reason: 'auto_closed' });
+      expect(alerts.capture).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('más de un lote de staging se borra entero, y un run que falla no detiene a los demás', async () => {
     await withTwoStores(async (h) => {
       const { env, retention, logger } = await build(h);
@@ -671,11 +759,20 @@ describeTwoStores('Retención del staging y del rastro · Postgres (u2-11)', () 
       const early = await seed(h, h.a, { status: 'completed' });
       await retention.sweep(NOW);
       await setMark(early);
+      // A page that only created keeps no originals, but what its writer said of accounts and members goes too (u5-30).
+      const created = await seed(h, h.a, { status: 'completed' });
+      const { updates: _updates, ...only } = ids;
+      await retention.sweep(NOW);
+      await h.tx.import_tables.updateMany({
+        where: { id: created.table_id, store_id: h.a.store_id },
+        data: { page_mark: { ...only, evidence: { employee_accounts: { 7: { main_store_id: 1, app_type: 'STORE_ADMIN' } } } } },
+      });
 
       expect((await retention.sweep(NOW)).errors).toEqual([]);
 
       expect((await tableOf(h, due)).page_mark).toEqual(ids);
       expect((await tableOf(h, early)).page_mark).toEqual(ids);
+      expect((await tableOf(h, created)).page_mark).toEqual(only);
       expect((await tableOf(h, open)).page_mark).toEqual(mark);
       expect((await tableOf(h, failed)).page_mark).toEqual(ids);
     });

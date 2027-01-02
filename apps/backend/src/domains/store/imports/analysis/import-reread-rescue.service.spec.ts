@@ -138,7 +138,8 @@ function build(consent: unknown = null) {
     decisions,
   );
   const hooks = { afterMove: jest.fn(async () => undefined) };
-  const rescue = new ImportRereadRescueService(prisma, staging, decisions, hooks as any);
+  const alerts = { capture: jest.fn() };
+  const rescue = new ImportRereadRescueService(prisma, staging, decisions, hooks as any, alerts as any);
   const pause = new AiPauseService(prisma, dispatcher, {} as any, {} as any, undefined, hooks as any, undefined, undefined, rescue);
   const ask = jest.fn(async () => ({
     data: {
@@ -147,6 +148,7 @@ function build(consent: unknown = null) {
     },
     usage: { promptTokens: 90, completionTokens: 60, totalTokens: 150, calls: 1 },
   }));
+  const sleep = jest.fn(async (_ms: number): Promise<void> => undefined);
   const reader = new GenericDocumentExtractor(
     prisma,
     { downloadFile: async () => Buffer.from('%PDF'), putObjectEncrypted: async () => ({ versionId: null }) } as never,
@@ -167,6 +169,8 @@ function build(consent: unknown = null) {
     new ImportAnalysisRunWriter(prisma),
     pause as never,
     { capture: jest.fn() } as never,
+    undefined,
+    { sleep } as never,
   );
 
   const read = () =>
@@ -202,7 +206,7 @@ function build(consent: unknown = null) {
       .filter((t) => t.status !== 'skipped')
       .flatMap((t) => db.rows('import_staging_rows', { table_id: t.id }).map((r) => r.raw.edits?.['0'] ?? r.raw.cells[0]))
       .sort();
-  return { db, prisma, decisions, run, source, old, table, batch, jobs, queue, staging, repo, validate, hooks, rescue, ask, read, dieAt, sweep, shown };
+  return { db, prisma, decisions, run, source, old, table, batch, jobs, queue, staging, repo, validate, hooks, alerts, rescue, ask, sleep, read, dieAt, sweep, shown };
 }
 
 function inStore<T>(fn: () => Promise<T>): Promise<T> {
@@ -241,6 +245,19 @@ describe('ImportRereadRescueService (u4-06)', () => {
       expect(w.run.ai_usage.total).toBe(9_150);
     },
   );
+
+  it('con «Quedaron páginas sin leer» y ya dentro del máximo: vuelve sin tarjeta, sin motivo y sin la marca de «parte 1» (u5-43)', async () => {
+    const w = build();
+    Object.assign(w.run, {
+      split_group_id: '00000000-0000-4000-8000-000000000543', split_part: 1,
+      error_detail: { row_limit: { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null }, split_waits: 'unsolved_pages' },
+    });
+    const card = w.db.insert('import_decisions', { run_id: 1, store_id: STORE, organization_id: ORG, table_id: null, kind: 'row_limit', impact: 'high', status: 'open', options: [] });
+    await w.sweep();
+    expect(w.run).toMatchObject({ status: 'ready', needs_input_reason: null, split_group_id: null, split_part: null });
+    expect(w.run.error_detail).toEqual({});
+    expect(card.status).toBe('obsolete');
+  });
 
   it('un lote que no se llegó a pedir se cierra sin gasto', async () => {
     const w = build();
@@ -400,6 +417,101 @@ describe('ImportRereadRescueService (u4-06)', () => {
     expect(w.shown()).toEqual(['nuevo 1', 'nuevo 2']);
     expect(w.ask).toHaveBeenCalledTimes(1);
     expect(w.hooks.afterMove).toHaveBeenCalledTimes(1);
+  });
+
+  it('una página nueva sin módulo: el rescate no la devuelve a revisión sin su pregunta (u5-43)', async () => {
+    const w = build();
+    const table = w.db.insert('import_tables', { run_id: 1, store_id: STORE, organization_id: ORG, source_id: 11, table_key: 'ai-p3', status: 'pending', target_key: null, row_count: 1, column_map: [{ column_index: 0, header: 'Producto' }] });
+    w.db.insert('import_staging_rows', { run_id: 1, store_id: STORE, organization_id: ORG, table_id: table.id, row_number: 1, row_ref: '11:ai-p3:f1', raw: { cells: ['nuevo 3'] } });
+    const closing = jest.spyOn(ImportStagingWriterService.prototype, 'closeAiRead').mockRejectedValue(new Error('db down'));
+    const ensure = jest.spyOn(w.decisions, 'ensure').mockRejectedValue(new Error('db down'));
+    try {
+      await w.sweep();
+      expect(w.run.status).toBe('analyzing');
+      ensure.mockRestore();
+      await w.sweep();
+    } finally {
+      closing.mockRestore();
+    }
+    expect(w.run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    expect(w.db.rows('import_decisions', { status: 'open' }).map((d) => [d.kind, d.table_id])).toEqual([['target', table.id]]);
+  });
+
+  it('u6-23: la revisión de las otras páginas de la factura quedó a medias: la tabla no vuelve como revisada con el mismo número de filas', async () => {
+    const w = build();
+    // Page 1 was replaced in an earlier batch; table 2 kept its rows and its count.
+    w.source.ai_batches = [{ ...w.batch([1]), status: 'saved' }, w.batch([2])];
+    await w.sweep();
+    expect(w.validate.mock.calls.map(([, id]) => id)).toEqual(expect.arrayContaining(w.old.map((t) => t.id)));
+    expect(w.run.status).toBe('ready');
+
+    const down = build();
+    down.source.ai_batches = [{ ...down.batch([1]), status: 'saved' }, down.batch([2])];
+    down.validate.mockRejectedValue(new Error('validator down'));
+    await down.sweep();
+    expect(down.run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    expect(down.db.rows('import_decisions', { status: 'open' }).map((d) => d.table_id)).toEqual(down.old.map((t) => t.id));
+  });
+
+  it('u6-23: una tabla imposible de cerrar en 5 barridos → una sola alerta, sin datos del archivo, y se sigue intentando', async () => {
+    const w = build();
+    w.old[0].row_count = 5;
+    w.validate.mockRejectedValue(new Error('No existe «corregido 1»'));
+    const ensure = jest.spyOn(w.decisions, 'ensure').mockRejectedValue(new Error('No existe «corregido 1»'));
+    for (let i = 0; i < 5; i += 1) await w.sweep();
+    expect(w.run.status).toBe('analyzing');
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+    const [alert] = w.alerts.capture.mock.calls[0];
+    expect(alert).toMatchObject({ errorType: 'IMPORT_REREAD_NOT_CLOSED', storeId: STORE, organizationId: ORG, details: { run_id: 1, tries: 3 } });
+    expect(JSON.stringify(alert)).not.toMatch(/corregido|Producto/);
+    // Its spend does not grow with each try.
+    expect(w.run.ai_usage.total).toBe(150);
+
+    ensure.mockRestore();
+    await w.sweep();
+    expect(w.run.status).toBe('needs_input');
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+  });
+
+  it('u5-34: el proceso muere en el tercer intento, sin llegar a avisar → el siguiente avisa, y una sola vez', async () => {
+    const w = build();
+    w.old[0].row_count = 5;
+    w.validate.mockRejectedValue(new Error('No existe «corregido 1»'));
+    const ensure = jest.spyOn(w.decisions, 'ensure').mockRejectedValue(new Error('No existe «corregido 1»'));
+    for (let i = 0; i < 2; i += 1) await w.sweep();
+    expect(w.alerts.capture).not.toHaveBeenCalled();
+    // The third one takes the import and nothing else of it is ever heard.
+    let dead!: () => void;
+    const died = new Promise<void>((resolve) => (dead = resolve));
+    w.validate.mockImplementationOnce(() => {
+      dead();
+      return new Promise<never>(() => undefined);
+    });
+    void w.sweep();
+    await died;
+    expect(w.run.ai_usage.reread_rescue.tries).toBe(3);
+    expect(w.alerts.capture).not.toHaveBeenCalled();
+
+    for (let i = 0; i < 3; i += 1) await w.sweep();
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+    expect(w.alerts.capture.mock.calls[0][0]).toMatchObject({ errorType: 'IMPORT_REREAD_NOT_CLOSED', details: { run_id: 1, tries: 3 } });
+    ensure.mockRestore();
+    await w.sweep();
+    expect(w.run.status).toBe('needs_input');
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+  });
+
+  it('u6-23: el proveedor rechazó la llamada sin cobrar y el proceso muere esperando: el gasto no sube', async () => {
+    const w = build();
+    const limited = new AiExtractionError('ai_failed', 'Too many requests', { success: false, error: 'Too many requests', failure_reason: 'rate_limited' } as never);
+    w.ask.mockRejectedValue(limited);
+    await w.dieAt((die) => (w.sleep.mockImplementation(die) as unknown as void));
+    w.jobs.set(AI_JOB, 'failed');
+    await w.sweep();
+    expect(w.run.status).toBe('ready');
+    expect(w.shown()).toEqual(BEFORE);
+    expect(w.run.ai_usage).toMatchObject({ total: 150, since_consent: 150 });
+    expect(w.source.ai_batches[0]).not.toHaveProperty('asked');
   });
 
   it('todo leído y la entrega final se perdió: vuelve a la revisión sin analizar otra vez', async () => {

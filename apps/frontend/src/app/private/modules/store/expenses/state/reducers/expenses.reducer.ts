@@ -108,8 +108,15 @@ export const expensesReducer = createReducer(
       ...state,
       loading: true,
       error: null,
+      openingQuestion: null,
     }),
   ),
+  on(ExpensesActions.approveExpenseAsksOpening, (state, { id, opening_cutoff }) => ({
+    ...state,
+    loading: false,
+    openingQuestion: { id, opening_cutoff },
+  })),
+  on(ExpensesActions.dismissOpeningQuestion, (state) => ({ ...state, openingQuestion: null })),
   on(
     ExpensesActions.approveExpenseSuccess,
     ExpensesActions.rejectExpenseSuccess,

@@ -81,6 +81,7 @@ describe('ExpenseFlowService · de dónde salió el dinero (QUI-1423)', () => {
       prisma as any,
       emitter as any,
       new MovementsService(prisma as any, emitter as any),
+      { cutoffToConfirm: jest.fn().mockResolvedValue(null) } as any,
     );
     const as = <T>(work: () => Promise<T>, roles = ['admin']) =>
       RequestContextService.run(

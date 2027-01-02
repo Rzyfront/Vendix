@@ -16,6 +16,8 @@ export interface ImportRunMove {
   to: ImportRunPosition;
   /** The move fixed `completed_at` / `undo_until` (first exit of the load). */
   sets_completion: boolean;
+  /** Launch the mover owned: by now the run may belong to another one (u6-02). */
+  job_id?: string | null;
 }
 
 /**

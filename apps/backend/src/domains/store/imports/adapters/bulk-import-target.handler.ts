@@ -26,6 +26,7 @@ import type {
 import {
   IMPORT_TARGET_PERMISSIONS,
   type FieldSpec,
+  type ImportRowIssue,
   type ImportRowValidation,
   type ImportRunEffect,
   type ImportRunItem,
@@ -41,6 +42,7 @@ import {
   pageAttempts,
   type AdoptedRows,
   type ImportAdoptionHook,
+  type ImportOriginals,
   type InterruptedEntity,
   type InterruptedRows,
 } from '../match/import-interrupted';
@@ -48,9 +50,12 @@ import type { ExistingRawClient } from '../match/import-existing.reader';
 import type { ImportMatchRow } from '../match/import-existing.types';
 import type { RevertItemReference } from '../revert/posterior-activity.probe';
 import type { BulkImportTargetAdapter } from './bulk-import-target.adapter';
-import { collateralEffect, keyValue, toNumberOrNull } from './import-adapter.helpers';
+import { collateralEffect, keyValue, loadCollateralRefs, toNumberOrNull } from './import-adapter.helpers';
 import {
+  DISH_VISIBILITY,
   MENU_ITEM_EFFECT_TABLES,
+  VISIBILITY_FLAGS,
+  type DishVisibility,
   type MenuItemsImportTargetAdapter,
 } from './menu-items-import-target.adapter';
 import type { RecipesImportTargetAdapter } from './recipes-import-target.adapter';
@@ -344,7 +349,7 @@ export abstract class BulkImportTarget<A extends BulkImportTargetAdapter = BulkI
     });
   }
 
-  private save(chunk: readonly ReadyUnit[], ctx: ApplyCtx): Promise<WriterRowResult[]> {
+  protected save(chunk: readonly ReadyUnit[], ctx: ApplyCtx): Promise<WriterRowResult[]> {
     const session = {
       session_id: ctx.run_public_id,
       store_id: ctx.snapshot.store_id,
@@ -408,9 +413,9 @@ export abstract class BulkImportTarget<A extends BulkImportTargetAdapter = BulkI
 
   // ── Interrupted pages (§13.4) ──────────────────────────────────────────────
 
-  adoptCreated({ unmatched, createdByPage }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+  adoptCreated({ unmatched, createdByPage, attempts, evidence }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
     this.assertTenant(ctx);
-    return unmatched.length === 0 ? Promise.resolve(new Map()) : this.recognise(unmatched, createdByPage, ctx);
+    return unmatched.length === 0 ? Promise.resolve(new Map()) : this.recognise(unmatched, createdByPage, ctx, { attempts, evidence });
   }
 
   /** The answer of every row whose record an interrupted attempt created. */
@@ -418,6 +423,7 @@ export abstract class BulkImportTarget<A extends BulkImportTargetAdapter = BulkI
     rows: readonly ImportMatchRow[],
     createdByPage: InterruptedRows['createdByPage'],
     ctx: ApplyCtx,
+    page: Pick<InterruptedRows, 'attempts' | 'evidence'>,
   ): Promise<AdoptedRows>;
 
   // ── Capture and undo ───────────────────────────────────────────────────────
@@ -720,10 +726,14 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
   /** A new dish also creates its product: the page has to fit in the time of the writer. */
   override readonly maxRowsPerPage = 20;
   /**
-   * One call per page: what a failed row created goes with the first created
-   * row of its call, and a row reuses the menu and the section of another.
+   * Few dishes per call, so a slow page stops between two of them with time to
+   * spare. A row finds in the store the menu and the section of an earlier call.
    */
-  protected override readonly writerChunk = 20;
+  protected override readonly writerChunk = 4;
+  /** What the failed rows of a page created and no row of their call took, for its first created dish. */
+  private readonly orphans = new WeakMap<ApplyCtx, ApplyRowEffect[]>();
+  /** How the dishes the store already had were before the page and right before this attempt, by product. */
+  private readonly visibility = new WeakMap<ApplyCtx, { before: ImportOriginals[string]; now: ImportOriginals[string] }>();
 
   revertReferences(items: ImportRunItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<RevertItemReference[]> {
     return this.adapter.revertReferences(items, ctx);
@@ -745,14 +755,56 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
   }
 
   /**
+   * The writer shows the dishes it puts on a menu. How each one was is said
+   * before touching any: if the page is cut, its undo still knows it.
+   */
+  protected override async beforeWriter(ready: ReadyUnit[], ctx: ApplyCtx): Promise<ReadyUnit[]> {
+    const ids = [...new Set(ready.flatMap((unit) => dishOf(unit) ?? []))];
+    if (ids.length > 0) this.visibility.set(ctx, await this.adapter.keepVisibility(ready[0].rows[0].table_id, ids, ctx));
+    return ready;
+  }
+
+  /**
+   * What the load turned on of a dish is said from how it was when the page
+   * began: by the call of this row, a failed row of an earlier call may have
+   * shown it already, and the undo would leave it visible.
+   */
+  protected override async save(chunk: readonly ReadyUnit[], ctx: ApplyCtx): Promise<WriterRowResult[]> {
+    const results = await super.save(chunk, ctx);
+    const now = this.visibility.get(ctx)?.now ?? {};
+    const dishes = new Map(chunk.map((unit) => [unit.prepared.row_number, dishOf(unit)]));
+    for (const result of results) {
+      const product = dishes.get(result.row) ?? null;
+      if (result.status !== 'created' || product === null) continue;
+      const known = new Set((result.effects ?? []).map(effectKey));
+      const missing = shownFlags(product, now[product]).filter((effect) => !known.has(effectKey(effect)));
+      if (missing.length > 0) result.effects = [...(result.effects ?? []), ...missing];
+    }
+    const left = results.flatMap((result) => (result.status === 'created' ? [] : (result.effects ?? [])));
+    if (left.length > 0) this.orphans.set(ctx, [...(this.orphans.get(ctx) ?? []), ...left]);
+    return results;
+  }
+
+  /**
    * An attempt cut between a menu and its first dish leaves the menu, the
    * section or the dish product without an item: the first dish created now
-   * carries them, so the undo reaches them.
+   * carries them, so the undo reaches them. The same with what a failed row of
+   * another call created.
    */
   protected override async afterWriter(ready: readonly ReadyUnit[], ctx: ApplyCtx, results: RowResults): Promise<void> {
     const rows = ready.flatMap((unit) => unit.rows);
+    await this.hideUnplaced(ready, ctx, results);
+    await this.sayShownBefore(ready, ctx, results);
     const owner = rows.map((row) => results.get(row.id)?.[0]).find((result) => result?.status === 'created');
-    if (!owner) return;
+    const orphans = this.orphans.get(ctx) ?? [];
+    this.orphans.delete(ctx);
+    if (!owner) {
+      if (orphans.length > 0) this.logger.warn(`records of failed rows left without undo item (${orphans.map(effectKey).join(', ')})`);
+      return;
+    }
+    const taken = new Set(rows.flatMap((row) => (results.get(row.id) ?? []).flatMap((result) => (result.effects ?? []).map(effectKey))));
+    const free = orphans.filter((effect) => !taken.has(effectKey(effect)));
+    if (free.length > 0) owner.effects = [...(owner.effects ?? []), ...free];
     const attempts = await pageAttempts(rows[0].table_id, ctx);
     if (attempts.length < 2) return;
     const recorded = new Set(rows.flatMap((row) => (results.get(row.id) ?? []).flatMap((result) => (result.effects ?? []).map(effectKey))));
@@ -760,15 +812,97 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
     owner.effects = [...(owner.effects ?? []), ...left.effects.filter((effect) => !recorded.has(effectKey(effect)))];
   }
 
-  protected async recognise(rows: readonly ImportMatchRow[], createdByPage: InterruptedRows['createdByPage'], ctx: ApplyCtx): Promise<AdoptedRows> {
-    const { placed, effects } = await this.collateralOf(rows, createdByPage, ctx);
+  /**
+   * `addItem` shows the dish and then places it, not in one go: a row that
+   * failed in between leaves nothing that could hide it again, so it is hidden
+   * here. Only what this attempt turned on, and not if another row placed it.
+   */
+  private async hideUnplaced(ready: readonly ReadyUnit[], ctx: ApplyCtx, results: RowResults): Promise<void> {
+    const now = this.visibility.get(ctx)?.now;
+    if (!now) return;
+    const resultOf = (unit: ReadyUnit) => results.get(unit.rows[0].id)?.[0];
+    // A row there was no time for never reached the writer.
+    const tried = (unit: ReadyUnit) => resultOf(unit)?.status === 'error' && resultOf(unit)?.error?.code !== BULK_PAGE_TIME_CODE;
+    const placed = new Set(ready.flatMap((unit) => (resultOf(unit)?.status === 'created' ? (dishOf(unit) ?? []) : [])));
+    const failed = new Set(ready.flatMap((unit) => (tried(unit) ? (dishOf(unit) ?? []) : [])));
+    for (const product of failed) {
+      const off = VISIBILITY_FLAGS.filter((flag) => now[product]?.[flag] === false);
+      if (off.length > 0 && !placed.has(product)) await this.adapter.hideAgain(product, off, ctx);
+    }
+  }
+
+  /**
+   * A dish hidden before the page and visible when this attempt began. When
+   * this import placed it on another menu, that row says so; otherwise the cut
+   * attempt may have shown it, or the person did: nobody can tell, so the undo
+   * leaves it visible and the row says so.
+   */
+  private async sayShownBefore(ready: readonly ReadyUnit[], ctx: ApplyCtx, results: RowResults): Promise<void> {
+    const seen = this.visibility.get(ctx);
+    if (!seen) return;
+    const { before, now } = seen;
+    const doubtful = ready.filter((unit) => {
+      const product = dishOf(unit);
+      return product !== null && VISIBILITY_FLAGS.some((flag) => before[product]?.[flag] === false && now[product]?.[flag] === true);
+    });
+    if (doubtful.length === 0) return;
+    const { run_id, store_id } = ctx.snapshot;
+    const products = [...new Set(doubtful.map((unit) => dishOf(unit) as number))];
+    const recorded = await loadCollateralRefs(ctx.tx, {
+      run_id,
+      store_id,
+      entity: this.key,
+      ref_tables: VISIBILITY_FLAGS.map((flag) => MENU_ITEM_EFFECT_TABLES[flag]),
+      ref_ids: products,
+    });
+    const mine = [...results.values()].flat().flatMap((result) => (result.status === 'created' && result.entity_id ? [result.entity_id] : []));
+    const others = await ctx.tx.menu_section_items.findMany({
+      where: { product_id: { in: products }, id: { notIn: mine }, menu_section: { store_id } },
+      select: { id: true, product_id: true },
+    });
+    const attempts = await pageAttempts(ready[0].rows[0].table_id, ctx);
+    const adopted = await createdInWindow(ctx.tx as unknown as ExistingRawClient, ctx, 'menu_items', others.map(({ id }) => id), attempts);
+    const known = new Set([...recorded.map((ref) => ref.ref_id), ...others.flatMap(({ id, product_id }) => (adopted.has(id) ? [product_id] : []))]);
+    for (const unit of doubtful) {
+      const [result] = results.get(unit.rows[0].id) ?? [];
+      if (!result || known.has(dishOf(unit) as number)) continue;
+      const { product_name, sku } = unit.rows[0].data;
+      result.notices = [
+        ...(result.notices ?? []),
+        visibilityUnknown(
+          `«${cellText(product_name).trim() || cellText(sku).trim()}» estaba oculto cuando empezó la carga y ya estaba visible al continuarla: no se pudo comprobar si lo mostraste tú o la carga.`,
+        ),
+      ];
+    }
+  }
+
+  protected async recognise(
+    rows: readonly ImportMatchRow[],
+    createdByPage: InterruptedRows['createdByPage'],
+    ctx: ApplyCtx,
+    { attempts, evidence }: Pick<InterruptedRows, 'attempts' | 'evidence'>,
+  ): Promise<AdoptedRows> {
+    const { placed, effects, dishes } = await this.collateralOf(rows, createdByPage, ctx);
     const own = await createdByPage('menu_items', [...placed.values()]);
+    const before = evidence?.[DISH_VISIBILITY] ?? {};
+    const made = new Set(effects.filter((effect) => effect.ref_table === MENU_ITEM_EFFECT_TABLES.product).map((effect) => effect.ref_id));
+    const unsure = await this.adapter.maybeShown(
+      [...dishes.values()].filter((id) => !made.has(id) && !before[id]),
+      new Date(Math.min(...attempts.map((at) => Date.parse(at)))),
+      ctx,
+    );
     const out: AdoptedRows = new Map();
     for (const row of rows) {
       const id = placed.get(row.id);
       if (id === undefined || !own.delete(id)) continue;
+      const product = dishes.get(row.id) as number;
       // The undo looks for these records by run, not by item: the first one carries them.
-      out.set(row.id, created(row, id, out.size === 0 ? effects : []));
+      const answer = created(row, id, [...(out.size === 0 ? effects : []), ...(made.has(product) ? [] : shownFlags(product, before[product]))]);
+      const name = unsure.get(product);
+      if (name !== undefined) {
+        answer.notices = [visibilityUnknown(`«${name}» ya estaba en tus productos y la carga se interrumpió: no se pudo comprobar si estaba oculto.`)];
+      }
+      out.set(row.id, answer);
     }
     return out;
   }
@@ -778,7 +912,7 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
     rows: readonly ImportStagingRow[],
     createdByPage: (entity: InterruptedEntity, ids: readonly number[]) => Promise<Set<number>>,
     ctx: ApplyCtx,
-  ): Promise<{ placed: Map<number, number>; effects: ApplyRowEffect[] }> {
+  ): Promise<{ placed: Map<number, number>; effects: ApplyRowEffect[]; dishes: Map<number, number> }> {
     const store_id = ctx.snapshot.store_id;
     const names = (field: string) => [...new Map(rows.flatMap(({ data }) => (keyValue(data[field]) ? [[keyValue(data[field]), data[field]] as const] : []))).values()];
     const menus = await ctx.tx.menus.findMany({
@@ -795,28 +929,46 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
     });
     const placed = new Map<number, number>();
     const sections = new Set<number>();
-    const dishes = new Set<number>();
+    const dishes = new Map<number, number>();
     for (const { id, data } of rows) {
       const [sku, name] = [keyValue(data.sku), keyValue(data.product_name)];
       const dish = (sku && products.find((p) => keyValue(p.sku) === sku)) || (name && products.find((p) => keyValue(p.name) === name)) || null;
       const menu = menus.find((m) => keyValue(m.name) === keyValue(data.menu_name));
       const section = menu?.sections.find((s) => keyValue(s.name) === keyValue(data.section_name));
       if (section) sections.add(section.id);
-      if (dish) dishes.add(dish.id);
+      if (dish) dishes.set(id, dish.id);
       const item = dish && section?.items.find((candidate) => candidate.product_id === dish.id);
       if (item) placed.set(id, item.id);
     }
     const effects: ApplyRowEffect[] = [];
     const sources: [string, InterruptedEntity, number[]][] = [
-      [MENU_ITEM_EFFECT_TABLES.product, 'products', [...dishes]],
+      [MENU_ITEM_EFFECT_TABLES.product, 'products', [...new Set(dishes.values())]],
       [MENU_ITEM_EFFECT_TABLES.section, 'menu_sections', [...sections]],
       [MENU_ITEM_EFFECT_TABLES.menu, 'menus', menus.map(({ id }) => id)],
     ];
     for (const [table, entity, ids] of sources) {
       for (const id of await createdByPage(entity, ids)) effects.push(collateralEffect(table, id));
     }
-    return { placed, effects };
+    return { placed, effects, dishes };
   }
 }
 
 const effectKey = (effect: ApplyRowEffect): string => `${effect.ref_table}#${effect.ref_id}`;
+
+/** Nobody can say how the dish was: the undo does not touch its visibility. */
+const visibilityUnknown = (why: string): ImportRowIssue => ({
+  field: 'product_name',
+  code: 'dish_visibility_unknown',
+  message: `${why} Si deshaces la importación, sale del menú pero sigue visible en la tienda; si lo tenías oculto, ocúltalo en Productos.`,
+  severity: 'warning',
+});
+
+/** Dish the store already had that the writer puts on the menu; `null` when it creates it. */
+const dishOf = ({ prepared }: ReadyUnit): number | null => {
+  const id = Number((prepared.data as { product_id?: unknown }).product_id);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+
+/** Flags of the dish the load turned on, from how it was before; none when nobody said it. */
+const shownFlags = (productId: number, before: Partial<DishVisibility> | undefined): ApplyRowEffect[] =>
+  VISIBILITY_FLAGS.filter((flag) => before?.[flag] === false).map((flag) => collateralEffect(MENU_ITEM_EFFECT_TABLES[flag], productId));

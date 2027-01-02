@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import {
   DocumentPagesService,
   type AiDocumentPage,
@@ -102,20 +103,48 @@ const dataUriBytes = (uri: string): Buffer | null => {
 };
 
 /**
+ * Gives back the memory of a downloaded file as soon as its reader took its
+ * own copy. Dropping the variable is not enough: `openPdf` copies the bytes for
+ * pdf.js, and its `OpenedPdf` keeps the original reachable until the whole
+ * document is dropped (50 MiB per reading job, u5-48). The buffer is empty
+ * afterwards. A small file shares Node's buffer pool with others: left alone.
+ */
+export function releaseDownload(buffer: Buffer): void {
+  const memory = buffer.buffer;
+  if (!types.isArrayBuffer(memory) || memory.byteLength === 0) return;
+  if (memory.byteLength !== buffer.byteLength) return;
+  structuredClone(memory, { transfer: [memory] });
+}
+
+/**
  * Renders the accepted pages of ONE PDF source lazily, one range of ≤ 10
- * pages at a time (only the current range is kept in memory), and stores
- * each page's thumbnail and text once.
+ * pages at a time, and stores each page's thumbnail and text once. In memory:
+ * the current range, the pages of the last batch and, only while a range is
+ * left to render, the open PDF.
  */
 export class PdfPageRangePreparer {
   private readonly ranges: { from: number; to: number }[];
   private current: { from: number; to: number; pages: Map<number, PreparedReadPage> } | null =
     null;
+  /**
+   * Pages of the last batch. A batch can cross two ranges and be asked again
+   * page by page (cut answer): it is not rendered twice.
+   */
+  private lastBatch = new Map<number, PreparedReadPage>();
+  private readonly rendered = new Set<number>();
   private readonly stored = new Set<number>();
+  private pdf: OpenedPdf | null = null;
 
   constructor(
     private readonly documents: Pick<DocumentPagesService, 'prepareForAi'>,
     private readonly store: PageObjectStore,
-    private readonly pdf: OpenedPdf,
+    /**
+     * Downloads and opens the PDF, on the first range. A normal reading asks
+     * for each range once and in order, so it is called once: the PDF is let go
+     * with the last range. Asking again for one already drawn would open it
+     * again, and download it with it.
+     */
+    private readonly open: () => Promise<OpenedPdf>,
     private readonly target: PageObjectsTarget,
     pages: readonly number[],
   ) {
@@ -124,6 +153,9 @@ export class PdfPageRangePreparer {
 
   /** The pages, rendered (and their viewer objects written) on first use. */
   async get(pages: readonly number[]): Promise<PreparedReadPage[]> {
+    if (pages.every((page) => this.lastBatch.has(page))) {
+      return pages.map((page) => this.lastBatch.get(page) as PreparedReadPage);
+    }
     const out: PreparedReadPage[] = [];
     for (const page of pages) {
       const range = this.ranges.find((r) => page >= r.from && page <= r.to);
@@ -134,12 +166,27 @@ export class PdfPageRangePreparer {
       // the model answers «sin tabla» and the person sees it in the viewer.
       out.push(prepared ?? { page, images: [], text: '' });
     }
+    this.lastBatch = new Map(out.map((page) => [page.page, page]));
     return out;
+  }
+
+  /** Drops the PDF and every page (idempotent). */
+  async close(): Promise<void> {
+    this.current = null;
+    this.lastBatch.clear();
+    await this.closePdf();
+  }
+
+  private async closePdf(): Promise<void> {
+    const pdf = this.pdf;
+    this.pdf = null;
+    await pdf?.close().catch(() => undefined);
   }
 
   private async render(range: { from: number; to: number }): Promise<void> {
     // Drop the previous range before rendering the next (bounded memory).
     this.current = null;
+    this.pdf ??= await this.open();
     const result = await this.documents.prepareForAi(
       {
         buffer: Buffer.alloc(0),
@@ -162,6 +209,9 @@ export class PdfPageRangePreparer {
       await this.storeObjects(page);
     }
     this.current = { ...range, pages };
+    this.rendered.add(range.from);
+    // Every page is drawn: the answers still to come do not need the file.
+    if (this.rendered.size === this.ranges.length) await this.closePdf();
   }
 
   private async storeObjects(page: PreparedReadPage): Promise<void> {

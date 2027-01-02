@@ -19,10 +19,10 @@ describe('motivos de una fila (u5-04a)', () => {
     },
   );
 
-  it.each(IMPORT_FIXABLE_CODES)('%s dice qué hacer, y no solo qué pasó (QUI-1469)', (code) => {
+  it.each(IMPORT_FIXABLE_CODES)('%s dice qué hacer, y no solo qué pasó (u5-54)', (code) => {
     const says = importRowFixText(code) !== '' || SAYS_WHAT_TO_DO.test(importRowIssueText(code)!);
     expect(says).toBe(true);
-    expect(importNotLoadedText(code)).toContain(importRowFixText(code));
+    expect(importNotLoadedText('error', code)).toContain(importRowFixText(code));
   });
 
   it('un precio negativo es un número: el motivo dice desde cuánto vale', () => {
@@ -52,8 +52,21 @@ describe('motivos de una fila (u5-04a)', () => {
     expect(importOutcomeReasonText('existing', 'nothing_to_change')).toContain('lo mismo');
   });
 
-  it('existencia de un producto que ya estaba: dice dónde se carga su cantidad', () => {
-    expect(importStockReasonText('stock_of_existing')).toContain('Inventario → Ajustes');
+  it('existencia de un producto que ya estaba: dice cómo dejar la cantidad del archivo (O2)', () => {
+    for (const text of [importStockReasonText('stock_of_existing'), importOutcomeReasonText('existing', 'stock_of_existing')]) {
+      expect(text).toContain('elige «Conteo» en Revisar');
+      expect(text).not.toContain('Carga con plantilla');
+    }
+  });
+
+  it('un insumo o un producto de uso interno, y una dirección a medias, dicen qué pasa de verdad (u6-23)', () => {
+    expect(importOutcomeReasonText('error', 'sale_not_allowed')).toBe('Un insumo no lleva precio de venta ni oferta, y un producto de uso interno no lleva oferta.');
+    expect(importOutcomeReasonText('error', 'incomplete_address')).toBe('Falta la dirección o la ciudad.');
+  });
+
+  it('una página dejada por fuera y un XML ya registrado no se confunden con una fila excluida (u6-23)', () => {
+    expect(importOutcomeReasonText('excluded', 'page_excluded')).toBe('Dejaste esta página por fuera.');
+    expect(importOutcomeReasonText('excluded', 'received_document_registered')).toBe('Quedó registrado en Documentos recibidos.');
   });
 
   it('sin inventario: la falta de tiempo, el corte y el producto ocupado dicen cada uno lo suyo (u6-33)', () => {
@@ -61,5 +74,9 @@ describe('motivos de una fila (u5-04a)', () => {
     expect(importStockReasonText('IMPORT_ROW_INTERRUPTED')).toBe('La carga se interrumpió antes de registrar su cantidad.');
     // Lo guardado antes de u6-33 se lee igual.
     expect(importStockReasonText('stock_busy')).toBe('Otra operación estaba usando el producto en ese momento.');
+  });
+
+  it('un conteo que encontró movimientos dice que hay que volver a contar (u5-40)', () => {
+    expect(importStockReasonText('stock_moved')).toMatch(/^Hubo movimientos de este producto.*Vuelve a contarlo/);
   });
 });

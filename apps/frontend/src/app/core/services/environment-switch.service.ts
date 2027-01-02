@@ -3,7 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { Params, Router } from '@angular/router';
 import { Location } from '@angular/common';
 import { Observable, from, of } from 'rxjs';
-import { catchError, switchMap } from 'rxjs/operators';
+import { catchError, map, switchMap } from 'rxjs/operators';
 import { AuthFacade } from '../../core/store/auth/auth.facade';
 import { AuthService } from './auth.service';
 import { AppConfigService } from './app-config.service';
@@ -65,6 +65,12 @@ export interface SwitchEnvironmentResponse {
   session_limit?: boolean;
 }
 
+/** A store the person can enter from another environment. */
+export interface EnterableStore {
+  slug: string;
+  name: string;
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -79,6 +85,13 @@ export class EnvironmentSwitchService {
   private location = inject(Location);
   private toast = inject(ToastService);
   private sessionLimitPrompt = inject(SessionLimitPromptService);
+
+  /** Active stores the server lets this person enter: all, or only the assigned ones. */
+  listEnterableStores(): Observable<EnterableStore[]> {
+    return this.http
+      .get<{ data?: EnterableStore[] }>(`${this.apiUrl}/switch-environment/stores`)
+      .pipe(map((response) => response.data ?? []));
+  }
 
   switchToStore(
     storeSlug: string,

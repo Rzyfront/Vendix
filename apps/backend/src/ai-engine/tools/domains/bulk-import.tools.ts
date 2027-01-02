@@ -21,7 +21,7 @@ import { toolFailure } from '../tool-error-guide';
  * `import_*`. These tools stay registered and answering (D4), only as backup.
  */
 const BACKUP_NOTICE =
-  'Respaldo: para cargar un archivo o un listado usa import_start, no esta herramienta. Queda para terminar una carga ya empezada aquí. ';
+  'Respaldo: si tienes import_start, úsalo para cargar un archivo o un listado; si no, sigue con esta herramienta. También sirve para terminar una carga ya empezada aquí. ';
 const describe = (description: string): string =>
   importVexEnabled() ? BACKUP_NOTICE + description : description;
 

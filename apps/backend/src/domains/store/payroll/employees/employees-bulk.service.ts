@@ -27,6 +27,10 @@ import {
   UploadEmployeesOptions,
 } from './dto/bulk-employee.dto';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
+import {
+  EMPLOYEE_DOCUMENT_SEPARATORS,
+  employeeDocumentNumber,
+} from './employee-document.util';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import { normalizeEmail } from '@common/utils/email.util';
@@ -35,7 +39,7 @@ import { UserRole } from '../../../auth/enums/user-role.enum';
 /** Start store and app type of a user, for the provisioning receipt. */
 interface StaffDefaults {
   main_store_id: number | null;
-  app_type: string | null;
+  app_type: app_type_enum | null;
 }
 
 /**
@@ -122,6 +126,9 @@ export class EmployeesBulkService {
     service: 'service',
     aprendiz: 'apprentice',
     apprentice: 'apprentice',
+    'obra o labor': 'obra_labor',
+    'obra labor': 'obra_labor',
+    obra_labor: 'obra_labor',
   };
 
   private readonly PAYMENT_FREQUENCY_MAP: Record<string, string> = {
@@ -462,15 +469,19 @@ export class EmployeesBulkService {
     >();
     for (const e of existingEmployees) {
       const key = `${e.document_type}-${e.document_number}`;
+      const near = this.documentKey(e.document_type, e.document_number);
       const store_ids = e.employee_stores
         .filter((es: any) => es.status === 'active')
         .map((es: any) => es.store_id);
-      employeeDocMap.set(key, {
+      const known = {
         id: e.id,
         first_name: e.first_name,
         last_name: e.last_name,
         store_ids,
-      });
+      };
+      // Of two alike, the one written like the file, as the upload does.
+      employeeDocMap.set(key, known);
+      if (!employeeDocMap.has(near)) employeeDocMap.set(near, known);
     }
 
     // 3. Pre-fetch existing users by document number for user linking warnings
@@ -487,7 +498,10 @@ export class EmployeesBulkService {
     for (const u of existingUsers) {
       if (u.document_type && u.document_number) {
         const key = `${u.document_type}-${u.document_number}`;
-        userDocMap.set(key, { id: u.id, email: u.email });
+        const near = this.documentKey(u.document_type, u.document_number);
+        const known = { id: u.id, email: u.email };
+        userDocMap.set(key, known);
+        if (!userDocMap.has(near)) userDocMap.set(near, known);
       }
     }
 
@@ -558,16 +572,18 @@ export class EmployeesBulkService {
 
       // Check duplicate document in batch
       if (docNumber) {
-        if (seenDocs.has(docKey)) {
+        const nearKey = this.documentKey(docType, docNumber);
+        if (seenDocs.has(nearKey)) {
           item.warnings.push(
-            `Documento duplicado en el archivo (primera aparicion en fila ${seenDocs.get(docKey)})`,
+            `Documento duplicado en el archivo (primera aparicion en fila ${seenDocs.get(nearKey)})`,
           );
         } else {
-          seenDocs.set(docKey, item.row_number);
+          seenDocs.set(nearKey, item.row_number);
         }
 
         // Check if document exists in organization employees
-        const existingEmp = employeeDocMap.get(docKey);
+        const existingEmp =
+          employeeDocMap.get(docKey) ?? employeeDocMap.get(nearKey);
         if (existingEmp) {
           if (existingEmp.store_ids.includes(storeId)) {
             item.action = 'update';
@@ -583,8 +599,8 @@ export class EmployeesBulkService {
         }
 
         // Check if user exists for this document (for is_user warning)
-        if (item.is_user && userDocMap.has(docKey)) {
-          const existingUser = userDocMap.get(docKey)!;
+        const existingUser = userDocMap.get(docKey) ?? userDocMap.get(nearKey);
+        if (item.is_user && existingUser) {
           item.warnings.push(
             `Se vinculara al usuario existente (${existingUser.email})`,
           );
@@ -834,7 +850,7 @@ export class EmployeesBulkService {
     const docKeys = new Set<string>();
     const duplicatesInBatch = new Set<string>();
     for (const emp of employees) {
-      const key = `${(emp.document_type || 'CC').toUpperCase()}-${emp.document_number}`;
+      const key = this.documentKey(emp.document_type, emp.document_number);
       if (docKeys.has(key)) {
         duplicatesInBatch.add(key);
       }
@@ -881,12 +897,11 @@ export class EmployeesBulkService {
         const docNumber = empData.document_number.toString().trim();
 
         // Check for batch duplicate
-        const docKey = `${docType}-${docNumber}`;
+        const docKey = this.documentKey(docType, docNumber);
         if (duplicatesInBatch.has(docKey)) {
           const firstOccurrenceIndex = employees.findIndex(
             (e) =>
-              (e.document_type || 'CC').toString().trim().toUpperCase() ===
-                docType && e.document_number.toString().trim() === docNumber,
+              this.documentKey(e.document_type, e.document_number) === docKey,
           );
           const currentIndex = employees.indexOf(empData);
           if (currentIndex !== firstOccurrenceIndex) {
@@ -928,14 +943,12 @@ export class EmployeesBulkService {
 
         // Check if employee already exists (org-scoped) to determine if user handling should run
         const unscopedUpload = this.prisma.withoutScope() as any;
-        const existingEmployee = await unscopedUpload.employees.findFirst({
-          where: {
-            organization_id: organizationId,
-            document_type: docType as any,
-            document_number: docNumber,
-          },
-        });
-        const isNewEmployee = !existingEmployee;
+        const savedNumber = await this.savedDocumentNumber(
+          organizationId,
+          docType,
+          docNumber,
+        );
+        const isNewEmployee = savedNumber === null;
 
         // Handle user linking/creation (only for new employees)
         let userId: number | undefined;
@@ -960,14 +973,12 @@ export class EmployeesBulkService {
             );
           }
 
-          // Search for existing user by document
-          const existingUser = await this.prisma.users.findFirst({
-            where: {
-              organization_id: organizationId,
-              document_type: docType as any,
-              document_number: docNumber,
-            },
-          });
+          // Search for existing user by document (normalized for dots/spaces)
+          const existingUser = await this.findUserByDocument(
+            organizationId,
+            docType,
+            docNumber,
+          );
 
           // A1 (hard check): a staff/owner account must have a globally-unique
           // email. For an EXISTING user (matched by document) we exclude its own
@@ -1197,7 +1208,8 @@ export class EmployeesBulkService {
           first_name: empData.first_name.trim(),
           last_name: empData.last_name.trim(),
           document_type: docType as any,
-          document_number: docNumber,
+          // As it is kept: that is how the employee is found.
+          document_number: savedNumber ?? docNumber,
           hire_date: empData.hire_date,
           contract_type:
             normalizedContract as CreateEmployeeDto['contract_type'],
@@ -1385,10 +1397,10 @@ export class EmployeesBulkService {
           await tx.user_settings.updateMany({
             where: {
               user_id: userId,
-              app_type: defaults.app_type.after as app_type_enum,
+              app_type: defaults.app_type.after,
               user: ownedByOrg,
             },
-            data: { app_type: defaults.app_type.before as app_type_enum },
+            data: { app_type: defaults.app_type.before },
           });
         }
       });
@@ -1535,6 +1547,70 @@ export class EmployeesBulkService {
     return Object.keys(changed).length > 0 ? changed : undefined;
   }
 
+  /** «1.234.567» and «1234567» are one document. */
+  private documentKey(type: unknown, number: unknown): string {
+    return `${String(type || 'CC')
+      .trim()
+      .toUpperCase()}-${employeeDocumentNumber(number)}`;
+  }
+
+  /**
+   * How the employee of the organization with that document has it written
+   * (the form keeps its points), or `null` when there is none: taking it for a
+   * new one would pay that person twice.
+   */
+  private async savedDocumentNumber(
+    organizationId: number,
+    docType: string,
+    docNumber: string,
+  ): Promise<string | null> {
+    const unscoped = this.prisma.withoutScope();
+    const same = await unscoped.employees.findFirst({
+      where: {
+        organization_id: organizationId,
+        document_type: docType as any,
+        document_number: docNumber,
+      },
+      select: { document_number: true },
+    });
+    if (same) return docNumber;
+    const [near] = await unscoped.$queryRaw<{ document_number: string }[]>`
+      SELECT e."document_number" FROM "employees" e
+      WHERE e."organization_id" = ${organizationId}
+        AND e."document_type"::text = ${docType}
+        AND regexp_replace(lower(e."document_number"), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ${employeeDocumentNumber(docNumber)}
+      ORDER BY e."id" LIMIT 1`;
+    return near?.document_number ?? null;
+  }
+
+  /** Finds a user by document ignoring dots/spaces in `document_number` (same rule as `savedDocumentNumber`). */
+  private async findUserByDocument(
+    organizationId: number,
+    docType: string,
+    docNumber: string,
+  ) {
+    const exact = await this.prisma.users.findFirst({
+      where: {
+        organization_id: organizationId,
+        document_type: docType as any,
+        document_number: docNumber,
+      },
+    });
+    if (exact) return exact;
+    const normalized = employeeDocumentNumber(docNumber);
+    if (!normalized) return null;
+    const [near] = await this.prisma.withoutScope().$queryRaw<{ id: number }[]>`
+      SELECT u."id" FROM "users" u
+      WHERE u."organization_id" = ${organizationId}
+        AND upper(coalesce(u."document_type"::text, '')) = ${docType}
+        AND regexp_replace(lower(coalesce(u."document_number", '')), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ${normalized}
+      ORDER BY u."id" LIMIT 1`;
+    if (!near?.id) return null;
+    return this.prisma.users.findFirst({
+      where: { id: near.id, organization_id: organizationId },
+    });
+  }
+
   validateBulkEmployees(employees: BulkEmployeeItemDto[]): {
     isValid: boolean;
     errors: string[];
@@ -1547,7 +1623,7 @@ export class EmployeesBulkService {
     const duplicates = new Set<string>();
 
     for (const emp of employees) {
-      const key = `${(emp.document_type || 'CC').toUpperCase()}-${emp.document_number}`;
+      const key = this.documentKey(emp.document_type, emp.document_number);
       if (docKeys.has(key)) duplicates.add(key);
       else docKeys.add(key);
     }

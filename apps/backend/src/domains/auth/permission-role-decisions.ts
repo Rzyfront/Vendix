@@ -12,7 +12,7 @@
 
 /**
  * Importador universal (u6-00b, 23-dic-2026): ningún rol operativo entra. Los
- * decididos son owner (los cinco), admin (sin `archive:delete`) y manager (use,
+ * decididos son owner (los seis), admin (sin `archive:delete`) y manager (use,
  * read y revert); el gerente sin `archive:*` es una exclusión decidida (D21), no
  * algo pendiente. `customer` no es personal de la tienda: no se le ofrece.
  */
@@ -28,6 +28,22 @@ const IMPORTS_PENDING_DECISION: readonly string[] = [
   'store:imports:archive:read',
   // Irreversible: elimina la única copia del archivo original.
   'store:imports:archive:delete',
+  // Datos personales en masa: descarga en Excel las filas del sistema anterior (u6-04).
+  'store:imports:archive:export',
+];
+
+/**
+ * Cartera de apertura del Importador (u3-12, odd/tasks/importador-universal.md
+ * §5.5): owner, admin y fiscal_supervisor. Los demás no la reciben: crea deuda
+ * de clientes y con proveedores, con su asiento, sin venta ni compra detrás.
+ * El contador (`accountant`) queda para Rafael: el plan se escribió antes de
+ * que existiera el rol.
+ */
+const OPENING_PORTFOLIO_PENDING_DECISION: readonly string[] = [
+  // Dinero: crea cuentas por cobrar.
+  'store:accounts_receivable:import_opening',
+  // Dinero: crea cuentas por pagar.
+  'store:accounts_payable:import_opening',
 ];
 
 /**
@@ -56,6 +72,7 @@ const LOYALTY_NONE: readonly string[] = [
  * (12-dic-2026).
  */
 export const PENDING_DECISION: Record<string, string[]> = {
+  manager: [...OPENING_PORTFOLIO_PENDING_DECISION],
   cashier: [
     'store:quotations:create',
     'store:quotations:update',
@@ -65,6 +82,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:layaway:create',
     ...IMPORTS_PENDING_DECISION,
     ...LOYALTY_NOT_AT_COUNTER,
+    ...OPENING_PORTFOLIO_PENDING_DECISION,
   ],
   supervisor: [
     'store:pos:access',
@@ -76,6 +94,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:settings:read',
     ...IMPORTS_PENDING_DECISION,
     'store:loyalty:manage',
+    ...OPENING_PORTFOLIO_PENDING_DECISION,
   ],
   employee: [
     'store:pos:access',
@@ -88,6 +107,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:settings:read',
     ...IMPORTS_PENDING_DECISION,
     ...LOYALTY_NONE,
+    ...OPENING_PORTFOLIO_PENDING_DECISION,
   ],
   waiter: [
     'store:kds_sessions:create',
@@ -101,6 +121,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:reservations:read',
     ...IMPORTS_PENDING_DECISION,
     ...LOYALTY_NOT_AT_COUNTER,
+    ...OPENING_PORTFOLIO_PENDING_DECISION,
   ],
   receptionist: [
     'store:coupons:validate',
@@ -108,6 +129,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:settings:read',
     ...IMPORTS_PENDING_DECISION,
     ...LOYALTY_NONE,
+    ...OPENING_PORTFOLIO_PENDING_DECISION,
   ],
   fiscal_supervisor: [
     'invoicing:write',
@@ -200,13 +222,14 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:accounting:consolidation:write',
     ...IMPORTS_PENDING_DECISION,
     ...LOYALTY_NONE,
+    ...OPENING_PORTFOLIO_PENDING_DECISION,
   ],
-  kitchen: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
-  housekeeper: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
-  carrier: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
-  plant_manager: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
-  production_planner: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
-  production_operator: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
+  kitchen: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE, ...OPENING_PORTFOLIO_PENDING_DECISION],
+  housekeeper: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE, ...OPENING_PORTFOLIO_PENDING_DECISION],
+  carrier: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE, ...OPENING_PORTFOLIO_PENDING_DECISION],
+  plant_manager: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE, ...OPENING_PORTFOLIO_PENDING_DECISION],
+  production_planner: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE, ...OPENING_PORTFOLIO_PENDING_DECISION],
+  production_operator: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE, ...OPENING_PORTFOLIO_PENDING_DECISION],
 };
 
 /**

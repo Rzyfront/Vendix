@@ -20,6 +20,7 @@ import {
   parseQuantityCell,
   parseRenderedNumber,
   parseCommaDecimalNumber,
+  isDashZero,
   isEmailText,
   hasTwoDigitYear,
   pastCenturyDate,
@@ -41,7 +42,7 @@ export function readCell(
   today: string = new Date().toISOString().slice(0, 10),
 ): NormalizedCell {
   const cell = readByType(text, column, source, today);
-  if (typeof source === 'number' && Number.isFinite(source) && /[.,]/.test(text) && NATIVE_TYPES.has(column.semantic))
+  if (typeof source === 'number' && Number.isFinite(source) && NATIVE_TYPES.has(column.semantic) && (/[.,]/.test(text) || parseNumberCell(text) !== source))
     cell.native = source;
   return cell;
 }
@@ -85,7 +86,7 @@ function readByType(
     case 'percent':
     case 'number':
     case 'integer': {
-      const value = native ?? parseNumberCell(text);
+      const value = native ?? (isDashZero(text) ? 0 : parseNumberCell(text));
       return value === null
         ? { raw: text, value: null, issue: 'invalid_number' }
         : { raw: text, value };
@@ -96,6 +97,7 @@ function readByType(
         return parsed?.unit && parsed.unit !== column.unit
           ? { raw: text, value: native, unit: parsed.unit }
           : { raw: text, value: native };
+      if (isDashZero(text)) return { raw: text, value: 0 };
       if (!parsed) return { raw: text, value: null, issue: 'invalid_number' };
       const cell: NormalizedCell = { raw: text, value: parsed.value };
       if (parsed.unit && parsed.unit !== column.unit) cell.unit = parsed.unit;

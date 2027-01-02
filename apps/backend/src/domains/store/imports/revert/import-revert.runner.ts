@@ -40,6 +40,7 @@ import {
   importRevertJobId,
   importRevertMissingPermissions,
   importRevertPages,
+  importRevertTogether,
   importRevertRunTarget,
   importRevertStage,
   sizesToAsk,
@@ -53,6 +54,7 @@ import {
   type ImportRevertPlanData,
   type ImportRevertReopened,
   type ImportRevertRow,
+  type ImportRevertUnit,
   type ImportRevertRunRow,
   type ImportRevertStopCode,
 } from './import-revert.service';
@@ -98,6 +100,10 @@ interface RevertState {
   run: ImportRevertRunRow;
   revert: ImportRevertRow;
   keys: string[];
+  /** Stores those keys lock. */
+  stores: readonly number[];
+  /** Central warehouses it undoes, read before taking those keys. */
+  central?: readonly number[] | null;
   started: number;
   cadence: ImportProgressCadence;
   stage: StageProgress[];
@@ -158,6 +164,8 @@ export class ImportRevertRunner {
       run,
       revert,
       keys: this.keysOf(run, revert, stores),
+      stores: [run.store_id, ...stores],
+      ...(run.org_scope ? { central: await this.store.centralLocationIds(base, run, revert.scope_detail.item_ids ?? null) } : {}),
       started: this.clock.now(),
       cadence: new ImportProgressCadence(() => this.clock.now()),
       stage: run.stage_progress.filter((s) => s.stage !== 'revert'),
@@ -176,7 +184,7 @@ export class ImportRevertRunner {
     const plan = await this.engine.planData(base, run);
     const scope = this.scopeOf(state, plan);
     const left = scope.filter((i) => i.revert_id !== revert.id);
-    if (!importRevertCanSeeRun(run, data.user_id, granted) || importRevertMissingPermissions(left, granted).length > 0) {
+    if (!importRevertCanSeeRun(run, data.user_id, granted) || (await this.engine.missingPermissions(base, run, left, granted)).length > 0) {
       return this.finish(state, 'forbidden', revert.status === 'running');
     }
     // Like its load (§5.5): the permission is read in every store it writes.
@@ -330,16 +338,17 @@ export class ImportRevertRunner {
         await this.expire(state, page.flatMap((u) => u.items));
         continue;
       }
-      for (const unit of page) {
+      const context = () => ({ run, revert, now: this.effectiveNow(state), owner_job_id: state.jobId, created_products, store_ids: state.stores, ...(state.central ? { central_location_ids: state.central } : {}) });
+      /** Undoes the units, together or one by one; `false` = nothing was written and each one needs its own turn. */
+      const undo = async (units: readonly ImportRevertUnit[]): Promise<boolean> => {
         // A block found in an earlier unit keeps the records it uses.
-        const kept = unit.items.filter(stays);
+        const free = units.map((u) => ({ ...u, items: u.items.filter((i) => !stays(i)) })).filter((u) => u.items.length > 0);
+        const marks = free.length > 1 ? await this.engine.revertTogether(free, context()) : free.length === 1 ? await this.engine.revertUnit(free[0], context()) : [];
+        if (!marks) return false;
+        const items = units.flatMap((u) => u.items);
+        const kept = items.filter(stays);
         if (kept.length > 0) await this.mark(state, kept.map((i) => importRevertBlockMark(held.get(i.id) as LaterActivity)));
-        const free = unit.items.filter((i) => !stays(i));
-        if (free.length > 0) {
-          const marks = await this.engine.revertUnit(
-            { ...unit, items: free },
-            { run, revert, now: this.effectiveNow(state), owner_job_id: state.jobId, created_products },
-          );
+        if (marks.length > 0) {
           bump(state.counts, marks);
           const fresh = marks
             .filter((m) => m.status === 'blocked' || m.status === 'failed')
@@ -350,10 +359,15 @@ export class ImportRevertRunner {
           blocks.add(fresh);
         }
         state.cursor = {
-          last_item_id: Math.max(...unit.items.map((i) => i.id)),
-          items_done: state.cursor.items_done + unit.items.length,
+          last_item_id: Math.max(...items.map((i) => i.id)),
+          items_done: state.cursor.items_done + items.length,
         };
-        await this.progress(state, unit.items[0]?.target);
+        await this.progress(state, items[0]?.target);
+        return true;
+      };
+      for (const units of importRevertTogether(page)) {
+        if (await undo(units)) continue;
+        for (const unit of units) await undo([unit]);
       }
       // After the last page there is nothing to chain: close now.
       if (index === pages.length - 1) break;
@@ -361,6 +375,8 @@ export class ImportRevertRunner {
       if (stop?.kind === 'chain') return 'chained';
       if (stop?.kind === 'stop') return this.finish(state, stop.code, true);
     }
+    // Too many records for the transaction of the last item go by pages here (§6.5.1).
+    await this.engine.settle(run);
     return this.finish(state, undefined, true);
   }
 
@@ -503,12 +519,14 @@ export class ImportRevertRunner {
 
   /** Recovery: closes an undo whose job is gone for good (no live job, attempts exhausted). */
   async abandon(run: ImportRevertRunRow, revert: ImportRevertRow): Promise<ImportRevertOutcome> {
+    const stores = await this.otherStores(run, revert);
     const state: RevertState = {
       data: {} as ImportRevertJobData,
       jobId: run.apply_job_id ?? '',
       run,
       revert,
-      keys: this.keysOf(run, revert, await this.otherStores(run, revert)),
+      keys: this.keysOf(run, revert, stores),
+      stores: [run.store_id, ...stores],
       started: this.clock.now(),
       cadence: new ImportProgressCadence(() => this.clock.now()),
       stage: run.stage_progress.filter((s) => s.stage !== 'revert'),

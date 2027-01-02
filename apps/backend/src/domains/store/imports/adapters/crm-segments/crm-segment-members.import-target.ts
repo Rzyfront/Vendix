@@ -5,7 +5,7 @@ import {
 } from '../../../../../common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { CrmSegmentMembersService, MatchIdentifiersResult } from '../../../customers/crm/segments/crm-segment-members.service';
-import type { ImportApplyPageCtx } from '../../apply/import-apply.types';
+import type { ImportApplyPageCtx, ImportApplyRowResult } from '../../apply/import-apply.types';
 import {
   importScopedQueryRaw,
   importScopedSql,
@@ -35,7 +35,8 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../../contracts/imports-contract';
-import { createdDuring, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../../match/import-interrupted';
+import type { ExistingRawClient } from '../../match/import-existing.reader';
+import { createdDuring, keepEvidence, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../../match/import-interrupted';
 import { cellText } from '../../normalize/value-parsers';
 import {
   PosteriorActivityProbe,
@@ -86,6 +87,9 @@ export const CRM_SEGMENT_REF_TABLE = 'crm_segments';
 export const CRM_SEGMENT_MEMBER_TEXTS = {
   notCustomer: 'No es cliente de esta tienda',
   alreadyMember: 'Ya estaba en el segmento',
+  notLoaded: 'El cliente de esta fila viene en esta misma importación y no quedó cargado: corrige su ficha y vuelve a intentarlo. No se agregó a nadie más por el dato que comparten',
+  conflict: 'Los datos de la fila son de clientes distintos; deja solo los del cliente correcto',
+  authorUnknown: 'Está en el segmento, pero alguien con tu usuario agregaba clientes al mismo tiempo y no se pudo comprobar si lo agregó la importación. Si la deshaces, este cliente sigue en el segmento',
   inImport: 'Todavía no es cliente: entra al segmento cuando se cargue su ficha, que viene en esta misma importación',
 } as const;
 
@@ -176,6 +180,9 @@ const issue = (
   severity: 'error' | 'warning' = 'error',
 ): ImportRowIssue => ({ ...(field ? { field } : {}), code, message, severity });
 
+/** The person of the row comes in a customers table of the same import. */
+const CUSTOMER_IN_IMPORT = 'customer_in_import';
+
 /** Members the pages of one validation pass already found (`scope.pass`). */
 const SEEN_PASS_KEY = 'crm_segment_members.seen';
 
@@ -187,6 +194,9 @@ const looseKey = (value: string): string =>
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+
+/** Where the mark of a page keeps the members it added to a segment (`import_tables.page_mark`, `evidence`). */
+const addedTo = (segmentId: number): string => `segment_members:${segmentId}`;
 
 const memberKey = (segmentId: number, customerId: number): string => `${segmentId}:${customerId}`;
 
@@ -204,6 +214,12 @@ type Resolution =
   | { ok: true; customer_id: number; segment: SegmentRef; warnings: ImportRowIssue[] }
   /** `new_customer`: staging row of the customers table of this import that brings the person. */
   | { ok: false; issues: ImportRowIssue[]; new_customer?: { row_id: string; segment: SegmentRef; warnings: ImportRowIssue[] } };
+
+/** A row of the customers tables of the import; `existing_id`: the customer of the store it changes. */
+interface ImportPerson {
+  id: string;
+  existing_id: number | null;
+}
 
 /** Customers with each datum of the rows, by column and value. */
 type FoundCustomers = ReadonlyMap<string, readonly number[]>;
@@ -244,6 +260,8 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
   readonly atomicity = 'page' as const;
   /** `addMany` and `removeMany` take no `tx`. */
   readonly undo = 'best_effort' as const;
+  /** `removeMany` counts the whole segment each time: once per page, not per member. */
+  readonly revertUnit = 'page' as const;
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -269,6 +287,8 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
     storeId: number,
     rows: readonly ImportStagingRow[],
     decisions: unknown,
+    /** The customers of the import are already loaded: a row that waits for one takes nobody else. */
+    loading = false,
   ): Promise<Map<number, Resolution>> {
     const out = new Map<number, Resolution>();
     if (rows.length === 0) return out;
@@ -277,6 +297,14 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
     const chosen = chosenSegmentOf(decisions);
     for (const row of rows) {
       const customer = this.resolveCustomer(row, found);
+      // The datum «Revisar» knew the person by: if it is still of nobody, their record did not load,
+      // and whoever the rest of the row finds is somebody else. Any other datum may just be missing.
+      const awaited = loading ? (row.issues ?? []).find((i) => i.code === CUSTOMER_IN_IMPORT)?.field : undefined;
+      const lost = awaited !== undefined && !found.has(datumKey(awaited as IdentifierField, cellText(row.data[awaited])));
+      if (lost && customer.issues.some((i) => i.code !== 'not_found')) {
+        out.set(row.id, { ok: false, issues: [issue(awaited, 'not_found', CRM_SEGMENT_MEMBER_TEXTS.notLoaded)] });
+        continue;
+      }
       const segment = this.resolveSegment(row, segments, chosen);
       const issues = [...customer.issues, ...segment.issues];
       out.set(
@@ -335,8 +363,8 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
    * this same import bring: they will be there when these rows load, after
    * them (`dependsOn`), and are looked for again then.
    */
-  private async findInImport(tableId: string, storeId: number, rows: readonly ImportStagingRow[]): Promise<ReadonlyMap<string, readonly string[]>> {
-    const out = new Map<string, readonly string[]>();
+  private async findInImport(tableId: string, storeId: number, rows: readonly ImportStagingRow[]): Promise<ReadonlyMap<string, readonly ImportPerson[]>> {
+    const out = new Map<string, readonly ImportPerson[]>();
     if (rows.length === 0 || !/^\d+$/.test(tableId)) return out;
     const given = rows.flatMap((row) => this.identifiersOf(row));
     const isEmail = ({ field, value }: { field: IdentifierField; value: string }) => field === 'email' || (field === 'identifier' && value.includes('@'));
@@ -344,10 +372,10 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
     const numbers = given.filter((i) => !isEmail(i));
     const documents = numbers.filter((i) => i.field !== 'phone').flatMap((i) => digitsOf(i.value) || []);
     const phones = numbers.filter((i) => i.field !== 'document').flatMap((i) => phoneDigits(i.value) || []);
-    const people = await rowsOf<{ id: string; email: string; document: string; phone: string }>(
+    const people = await rowsOf<{ id: string; existing_id: number | null; email: string; document: string; phone: string }>(
       this.prisma.withoutScope(),
       importScopedSql`SELECT p.* FROM (
-          SELECT r."id"::text AS id, lower(btrim(COALESCE(r."data" ->> 'email', ''))) AS email,
+          SELECT r."id"::text AS id, r."existing_id"::int AS existing_id, lower(btrim(COALESCE(r."data" ->> 'email', ''))) AS email,
             regexp_replace(COALESCE(r."data" ->> 'document_number', ''), '[^0-9]', '', 'g') AS document,
             right(regexp_replace(COALESCE(r."data" ->> 'phone', ''), '[^0-9]', '', 'g'), 10) AS phone
           FROM "import_staging_rows" r
@@ -362,7 +390,7 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
     );
     for (const datum of given) {
       const { field, value } = datum;
-      const having = (test: (person: (typeof people)[number]) => boolean) => people.filter(test).map((person) => person.id);
+      const having = (test: (person: (typeof people)[number]) => boolean) => people.filter(test);
       const byDocument = field === 'phone' || !digitsOf(value) ? [] : having((person) => person.document === digitsOf(value));
       const byPhone = field === 'document' || !phoneDigits(value) ? [] : having((person) => person.phone === phoneDigits(value));
       const ids = isEmail(datum) ? having((person) => person.email === value.toLowerCase()) : byDocument.length > 0 ? byDocument : byPhone;
@@ -388,7 +416,7 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
     if (id === undefined) {
       return {
         id: null,
-        issues: [issue(found[0].field, 'match_conflict', 'Los datos de la fila son de clientes distintos; deja solo los del cliente correcto')],
+        issues: [issue(found[0].field, 'match_conflict', CRM_SEGMENT_MEMBER_TEXTS.conflict)],
       };
     }
     if (another !== undefined) {
@@ -425,7 +453,12 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
     return lists.length === 0 ? [] : lists.reduce((all, ids) => all.filter((candidate) => ids.includes(candidate)));
   }
 
-  /** The rows without a customer in the store whose person comes in a customers table of the import. */
+  /**
+   * The rows with a datum nobody in the store has and that a customers table
+   * of the import brings: that person is who the row means, also when another
+   * datum (a phone at home) is of a customer of the store. When the rest of
+   * the row is not of that person, nobody is chosen in silence.
+   */
   private async withNewCustomers(
     resolutions: Map<number, Resolution>,
     rows: readonly ImportStagingRow[],
@@ -434,16 +467,31 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
   ): Promise<void> {
     const lost = rows.filter((row) => {
       const resolution = resolutions.get(row.id);
-      return resolution && !resolution.ok && resolution.issues.some((i) => i.code === 'not_found');
+      return resolution && (resolution.ok ? resolution.warnings : resolution.issues).some((i) => ['not_found', 'partial_match', 'ambiguous'].includes(i.code));
     });
     const found = await this.findInImport(String(scope.table_id ?? ''), storeId, lost);
     if (found.size === 0) return;
     const segments = await this.segmentsOf(this.prisma.withoutScope(), storeId);
+    const here = await this.findCustomers(this.prisma.withoutScope(), storeId, lost);
     for (const row of lost) {
-      const known = this.identifiersOf(row).filter((i) => found.has(datumKey(i.field, i.value)));
-      const [person, another] = this.common(known, found);
-      const segment = this.resolveSegment(row, segments, chosenSegmentOf(scope.decisions));
+      const given = this.identifiersOf(row);
+      // Only a datum the store does not have says it is somebody new.
+      const news = given.filter((i) => found.has(datumKey(i.field, i.value)) && !here.has(datumKey(i.field, i.value)));
+      const [person, another] = this.common(news, found);
       if (person === undefined || another !== undefined) continue;
+      const segment = this.resolveSegment(row, segments, chosenSegmentOf(scope.decisions));
+      // Every other datum the store knows has to be of that person too: in its own row, or as the customer it changes.
+      const conflict = given.find((i) => {
+        const owners = here.get(datumKey(i.field, i.value));
+        if (!owners || (person.existing_id !== null && owners.includes(person.existing_id))) return false;
+        return !(found.get(datumKey(i.field, i.value)) ?? []).some((other) => other.id === person.id);
+      });
+      if (conflict) {
+        resolutions.set(row.id, { ok: false, issues: [issue(conflict.field, 'match_conflict', CRM_SEGMENT_MEMBER_TEXTS.conflict), ...segment.issues] });
+        continue;
+      }
+      // The customer of the store the import changes: the row already found them.
+      if (person.existing_id !== null && resolutions.get(row.id)?.ok) continue;
       resolutions.set(
         row.id,
         segment.ref
@@ -451,9 +499,9 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
               ok: false,
               issues: [],
               new_customer: {
-                row_id: person,
+                row_id: person.id,
                 segment: segment.ref,
-                warnings: [...segment.issues, issue(known[0].field, 'customer_in_import', CRM_SEGMENT_MEMBER_TEXTS.inImport, 'warning')],
+                warnings: [...segment.issues, issue(news[0].field, CUSTOMER_IN_IMPORT, CRM_SEGMENT_MEMBER_TEXTS.inImport, 'warning')],
               },
             }
           : { ok: false, issues: segment.issues },
@@ -537,11 +585,11 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
     db: unknown,
     storeId: number,
     found: readonly { customer_id: number; segment: SegmentRef }[],
-  ): Promise<Map<string, { created_by_user_id: number | null }>> {
+  ): Promise<Map<string, { created_by_user_id: number | null; at: string }>> {
     if (found.length === 0) return new Map();
-    const rows = await rowsOf<{ segment_id: number; customer_id: number; created_by_user_id: number | null }>(
+    const rows = await rowsOf<{ segment_id: number; customer_id: number; created_by_user_id: number | null; at: string }>(
       db,
-      importScopedSql`SELECT m."segment_id", m."customer_id", m."created_by_user_id" FROM "crm_segment_members" m
+      importScopedSql`SELECT m."segment_id", m."customer_id", m."created_by_user_id", m."created_at"::text AS at FROM "crm_segment_members" m
         WHERE ${tenantSql({ store_id: storeId }, 'm')}
           AND m."segment_id" = ANY(${[...new Set(found.map((f) => f.segment.id))]}::int[])
           AND m."customer_id" = ANY(${[...new Set(found.map((f) => f.customer_id))]}::int[])`,
@@ -578,6 +626,8 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
         return { row_id: row.id, status: 'error', action: 'error', existing_id: null, issues: resolution.ok ? [] : resolution.issues };
       }
       const key = resolution.ok ? memberKey(loadable.segment.id, resolution.customer_id) : `${loadable.segment.id}:new:${resolution.new_customer?.row_id}`;
+      // Found by one datum while another is of nobody: it may be somebody else.
+      const partial = loadable.warnings.filter((i) => i.code === 'partial_match');
       const first = seen.get(key);
       if (first) {
         return {
@@ -585,7 +635,10 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
           status: 'warning',
           action: 'skip',
           existing_id: null,
-          issues: [issue(undefined, 'duplicate_in_file', `El cliente se repite en otra fila del archivo (${first}); entra una sola vez`, 'warning')],
+          issues: [
+            issue(undefined, 'duplicate_in_file', `El cliente se repite en otra fila del archivo (${first}); entra una sola vez`, 'warning'),
+            ...partial,
+          ],
         };
       }
       seen.set(key, row.row_ref);
@@ -595,7 +648,7 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
           status: 'warning',
           action: 'skip',
           existing_id: resolution.customer_id,
-          issues: [issue(undefined, 'already_member', CRM_SEGMENT_MEMBER_TEXTS.alreadyMember, 'warning')],
+          issues: [issue(undefined, 'already_member', CRM_SEGMENT_MEMBER_TEXTS.alreadyMember, 'warning'), ...partial],
         };
       }
       return {
@@ -624,14 +677,14 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
    * was not in the segment is `created`. `addMany` commits on its own
    * connection, one call per segment.
    */
-  async applyPage(stagingRows: ImportStagingRow[], ctx: ApplyCtx): Promise<ApplyRowResult[]> {
+  async applyPage(stagingRows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
     const { tx, snapshot } = ctx;
     // The writer reads the store and the author from the request context.
     const storeId = this.requestStoreId();
     if (storeId !== snapshot.store_id) {
       throw new Error(`segment members import: request context store ${storeId} is not the run store ${snapshot.store_id}`);
     }
-    const results: ApplyRowResult[] = [];
+    const results: ImportApplyRowResult[] = [];
     const fail = (row: ImportStagingRow, found: ImportRowIssue | undefined): void => {
       results.push({
         row_id: BigInt(row.id),
@@ -654,7 +707,7 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
       else candidates.push(row);
     }
     const decisions = (ctx as Partial<ImportApplyPageCtx>).options?.decisions;
-    const resolutions = await this.resolveRows(tx, storeId, candidates, decisions);
+    const resolutions = await this.resolveRows(tx, storeId, candidates, decisions, true);
     const current = await this.currentMembers(tx, storeId, [...resolutions.values()].flatMap((r) => (r.ok ? [r] : [])));
 
     const bySegment = new Map<number, { segment: SegmentRef; rows: Map<number, ImportStagingRow> }>();
@@ -694,11 +747,18 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
         written.added === expected.length
           ? null
           : await this.currentMembers(tx, storeId, expected.map((customer_id) => ({ customer_id, segment })));
+      const authored = after ? expected.filter((id) => after.get(memberKey(segment.id, id))?.created_by_user_id === snapshot.user_id) : expected;
+      // More than it added: the same person was adding by hand, and nothing tells which ones.
+      const proved = authored.length <= written.added;
+      if (proved) await this.keepAdded(segment, authored, stagingRows[0].table_id, ctx);
+      const own = new Set(authored);
       for (const [customerId, row] of rows) {
         if (gone.has(customerId)) {
           fail(row, issue(this.identifiersOf(row)[0]?.field, 'not_found', CRM_SEGMENT_MEMBER_TEXTS.notCustomer));
-        } else if (after && after.get(memberKey(segment.id, customerId))?.created_by_user_id !== snapshot.user_id) {
+        } else if (!own.has(customerId)) {
           skip(row);
+        } else if (!proved) {
+          results.push({ row_id: BigInt(row.id), status: 'skipped', notices: [issue(undefined, 'member_author_unknown', CRM_SEGMENT_MEMBER_TEXTS.authorUnknown, 'warning')] });
         } else {
           results.push({
             row_id: BigInt(row.id),
@@ -713,22 +773,45 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
   }
 
   /**
+   * The members `addMany` just added, said in the mark of the page as soon as
+   * they are in: a cut page leaves them without an item, and nothing in a
+   * membership tells who added it from the same person adding it by hand. Best
+   * effort: without it they are of nobody, and their rows say so.
+   */
+  private async keepAdded(segment: SegmentRef, customerIds: readonly number[], tableId: string, ctx: ApplyCtx): Promise<void> {
+    try {
+      const members = await this.currentMembers(ctx.tx, ctx.snapshot.store_id, customerIds.map((customer_id) => ({ customer_id, segment })));
+      const added = Object.fromEntries(
+        customerIds.flatMap((id) => {
+          const member = members.get(memberKey(segment.id, id));
+          return member?.created_by_user_id === ctx.snapshot.user_id ? [[id, { at: member.at }]] : [];
+        }),
+      );
+      if (Object.keys(added).length > 0) {
+        await keepEvidence(this.prisma.withoutScope() as unknown as ExistingRawClient, tableId, addedTo(segment.id), added, 'last', ctx);
+      }
+    } catch (error) {
+      this.logger.warn(`segment ${segment.id}: members of the page not kept in its mark: ${(error as Error)?.message ?? String(error)}`);
+    }
+  }
+
+  /**
    * Customers an interrupted page put in their segment (§13.4). A membership
    * from before the page was never of this import: its row goes on and says
-   * «Ya estaba en el segmento». One made while the page ran is of the import
-   * only when it is of its author and of no other import; if that cannot be
-   * proved nobody takes it, and the row says so.
+   * «Ya estaba en el segmento». One made since the page started is of the
+   * import only when the page said it added that very one ({@link keepAdded});
+   * if that cannot be proved nobody takes it, and the row says so.
    */
-  async adoptCreated({ unmatched, attempts }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+  async adoptCreated({ unmatched, attempts, evidence }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
     const out: AdoptedRows = new Map();
-    const { store_id, organization_id, user_id } = ctx.snapshot;
+    const { store_id, organization_id } = ctx.snapshot;
     const decisions = (ctx as Partial<ImportApplyPageCtx>).options?.decisions;
-    const resolved = await this.resolveRows(ctx.tx, store_id, unmatched, decisions);
+    const resolved = await this.resolveRows(ctx.tx, store_id, unmatched, decisions, true);
     const wanted = [...resolved.values()].flatMap((r) => (r.ok ? [r] : []));
     if (wanted.length === 0) return out;
-    const made = await rowsOf<{ segment_id: number; customer_id: number; by_author: boolean; recorded: boolean }>(
+    const made = await rowsOf<{ segment_id: number; customer_id: number; at: string; recorded: boolean }>(
       ctx.tx,
-      importScopedSql`SELECT r."segment_id", r."customer_id", COALESCE(r."created_by_user_id" = ${user_id}, false) AS by_author,
+      importScopedSql`SELECT r."segment_id", r."customer_id", r."created_at"::text AS at,
           EXISTS (SELECT 1 FROM "import_run_items" i
             JOIN "import_run_effects" f ON f."item_id" = i."id" AND f."ref_table" = ${CRM_SEGMENT_REF_TABLE} AND f."ref_id" = r."segment_id"
             WHERE ${tenantSql({ organization_id }, 'i')} AND i."entity" = ${this.key} AND i."entity_id" = r."customer_id"
@@ -749,7 +832,7 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
       byKey.delete(key);
       out.set(
         row.id,
-        membership.by_author
+        evidence?.[addedTo(resolution.segment.id)]?.[resolution.customer_id]?.at === membership.at
           ? {
               row_id: BigInt(row.id),
               status: 'created',

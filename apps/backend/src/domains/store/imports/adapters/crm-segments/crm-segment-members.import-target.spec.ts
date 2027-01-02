@@ -160,6 +160,19 @@ describe('CrmSegmentMembersImportTarget · rules of a row', () => {
     expect([row.action, row.status, codes(row.issues)]).toEqual(['create', 'warning', ['partial_match']]);
   });
 
+  it('that customer is already in the segment → does not enter, and the row still says a datum is of nobody', async () => {
+    const u = unit([VIP, MAYORISTAS], { [PHONE]: 12 }, [{ segment_id: 5, customer_id: 12, created_by_user_id: null }]);
+    const [row] = await validate(u, [staging(1, { document: '99', phone: PHONE, segment: 'VIP' })]);
+    expect([row.action, row.status, codes(row.issues)]).toEqual(['skip', 'warning', ['already_member', 'partial_match']]);
+  });
+
+  it('that customer repeats another row of the file → enters once, and the row still says a datum is of nobody', async () => {
+    const u = unit([VIP, MAYORISTAS], { 'ana@x.co': 12, [PHONE]: 12 });
+    const [first, again] = await validate(u, [staging(1, { email: 'ana@x.co', segment: 'VIP' }), staging(2, { document: '99', phone: PHONE, segment: 'VIP' })]);
+    expect([first.action, codes(first.issues)]).toEqual(['create', []]);
+    expect([again.action, again.status, codes(again.issues)]).toEqual(['skip', 'warning', ['duplicate_in_file', 'partial_match']]);
+  });
+
   it('segment: column, card, only one of the store; several without either → error', async () => {
     const people = { 'ana@x.co': 11 };
     const row = [staging(1, { email: 'ana@x.co' })];
@@ -296,7 +309,7 @@ describe('CrmSegmentMembersImportTarget · classification without AI (competing 
     const cases: [string, string[][], ImportTargetKey | null][] = [
       ['Clientes', CUSTOMERS, 'customers'],
       ['Clientes', CUSTOMERS.map((r) => r.slice(0, 4)), 'customers'],
-      // A name that says nothing and a column customers do not know: the person answers (u6-21).
+      // A name that says nothing and a column customers do not know («Segmento»): the person answers (u6-21).
       ['Hoja1', CUSTOMERS, null],
       // Name, document and contact, and nothing else: customers, without asking (QUI-1469).
       ['Hoja1', CUSTOMERS.map((r) => r.slice(0, 4)), 'customers'],

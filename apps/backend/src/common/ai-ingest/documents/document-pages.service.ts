@@ -680,7 +680,7 @@ export class DocumentPagesService {
       return await work();
     } catch (error) {
       if (error instanceof BadRequestException) throw error;
-      throw this.badRequest('No se pudo leer el PDF del documento.');
+      throw this.badRequest('No se pudo leer el PDF del documento.', error);
     }
   }
 
@@ -780,13 +780,14 @@ export class DocumentPagesService {
         error.message,
       );
     }
-    if (error instanceof BadRequestException) {
-      return new VendixHttpException(ErrorCodes.AI_INGEST_INVALID_FILE, error.message);
-    }
-    return new VendixHttpException(
+    // The cause stays for the server only (never in the body): whoever asked
+    // can tell a broken file from a server without memory.
+    const invalid = new VendixHttpException(
       ErrorCodes.AI_INGEST_INVALID_FILE,
-      'No se pudo leer el documento.',
+      error instanceof BadRequestException ? error.message : 'No se pudo leer el documento.',
     );
+    invalid.cause = error instanceof BadRequestException ? error.cause : error;
+    return invalid;
   }
 
   private assertAiOutputSize(pages: AiDocumentPage[]): void {
@@ -1200,7 +1201,7 @@ export class DocumentPagesService {
     return mimeType === 'image/webp' && buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
   }
 
-  private badRequest(message: string): BadRequestException {
-    return new BadRequestException(message);
+  private badRequest(message: string, cause?: unknown): BadRequestException {
+    return new BadRequestException(message, cause === undefined ? undefined : { cause });
   }
 }

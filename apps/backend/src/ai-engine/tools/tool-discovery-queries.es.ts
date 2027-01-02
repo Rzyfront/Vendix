@@ -3515,6 +3515,12 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Dale, sube esos registros a la tienda',
     'Aplica la importación de los clientes',
   ],
+  vex_render_import_handoff: [
+    'Ábreme esa importación',
+    'Dame el botón para revisar la carga en el Importador',
+    'Llévame al Importador para seguir con ese archivo',
+    '¿Dónde reviso la importación que empezamos?',
+  ],
   configure_exogenous_mapping: [
     'asigna la cuenta 511025 al concepto 5002 de la exógena',
     'quita la cuenta 511095 del formato 1001',

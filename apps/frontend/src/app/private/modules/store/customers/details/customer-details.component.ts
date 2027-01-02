@@ -17,6 +17,7 @@ import {
   StickyHeaderTab,
 } from '../../../../../shared/components/sticky-header/sticky-header.component';
 import { RecordDocumentsComponent } from '../../../../../shared/components/record-documents/record-documents.component';
+import { CustomerPreviousPurchasesComponent } from './customer-previous-purchases.component';
 import { CustomerProfileStore } from './profile/customer-profile.store';
 import { canReadProfileInvoices, offersProfileBookings } from './profile/profile-access';
 import { CustomerProfileHeaderComponent } from './profile/header/profile-header.component';
@@ -86,6 +87,7 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
     CustomerProfileSidebarComponent,
     CustomerProfileFollowUpComponent,
     CustomerProfileCampaignsComponent,
+    CustomerPreviousPurchasesComponent,
     CustomerProfileTimelineComponent,
     CustomerProfileSummaryComponent,
     ProfileOrdersTabComponent,
@@ -137,6 +139,8 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
                 @default {
                   <app-customer-profile-follow-up></app-customer-profile-follow-up>
                   <app-customer-profile-campaigns [customerId]="id"></app-customer-profile-campaigns>
+                  <!-- What they bought in the previous system: only shows with its permission and with something in it. -->
+                  <app-customer-previous-purchases [customerId]="id"></app-customer-previous-purchases>
                   <app-customer-profile-timeline></app-customer-profile-timeline>
                 }
               }

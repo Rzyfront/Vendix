@@ -24,6 +24,7 @@ import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ApiOperation } from '@nestjs/swagger';
+import { AgentImportGuard } from '../imports/vex/agent-import.guard';
 
 @Controller('store/products/bulk-images')
 @UseGuards(PermissionsGuard)
@@ -87,6 +88,7 @@ export class ProductsBulkImageController {
       'Revisar el archivo de imágenes y devolver a qué producto quedaría asociada cada una, sin subir nada todavía',
   })
   @Post('analyze')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions('store:products:create')
   @UseInterceptors(FileInterceptor('file'))
   async analyzeImages(
@@ -131,6 +133,7 @@ export class ProductsBulkImageController {
       'Aplicar la carga masiva de imágenes ya revisada en una sesión de análisis',
   })
   @Post('upload-session')
+  @AgentImportGuard('file', { context: 'product_images_zip' })
   @Permissions('store:products:create')
   async uploadFromSession(@Body() body: BulkImageUploadSessionDto) {
     const context = RequestContextService.getContext();
@@ -180,6 +183,7 @@ export class ProductsBulkImageController {
       'Descartar una sesión de carga masiva de imágenes sin aplicarla',
   })
   @Delete('session/:id')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions('store:products:create')
   async cancelSession(@Param('id') sessionId: string) {
     const context = RequestContextService.getContext();
@@ -201,6 +205,7 @@ export class ProductsBulkImageController {
       'Subir imágenes de productos en lote',
   })
   @Post('upload')
+  @AgentImportGuard('file', { context: 'product_images_zip' })
   @Permissions('store:products:create')
   @UseInterceptors(FileInterceptor('file'))
   async uploadImages(

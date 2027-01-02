@@ -10,6 +10,9 @@ import { CustomerProfileSidebarComponent } from './profile-sidebar.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { StoreUserLookupService } from '../../../../../../../shared/services/store-user-lookup.service';
 import { of } from 'rxjs';
+import { provideRouter } from '@angular/router';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { ImportHistoryApi } from '../../../../settings/imports/services/history.api';
 
 const CUSTOMER: Customer = {
   id: 7,
@@ -80,6 +83,7 @@ describe('CustomerProfileSidebarComponent', () => {
   let store: ReturnType<typeof createStoreMock>;
   let fixture: ComponentFixture<CustomerProfileSidebarComponent>;
   let el: HTMLElement;
+  let origin: jasmine.Spy;
   let timezone: ReturnType<typeof signal<string>>;
 
   async function settle() {
@@ -89,6 +93,7 @@ describe('CustomerProfileSidebarComponent', () => {
 
   beforeEach(async () => {
     store = createStoreMock();
+    origin = jasmine.createSpy('origin').and.returnValue(of({ public_id: 'run-12', number: 12 }));
     timezone = signal('America/Bogota');
     await TestBed.configureTestingModule({
       imports: [CustomerProfileSidebarComponent],
@@ -100,6 +105,9 @@ describe('CustomerProfileSidebarComponent', () => {
         provideZonelessChangeDetection(),
         { provide: CustomerProfileStore, useValue: store },
         { provide: StoreSettingsFacade, useValue: { timezone } },
+        { provide: AuthFacade, useValue: { hasPermission: (name: string) => name === 'store:imports:read' } },
+        { provide: ImportHistoryApi, useValue: { origin } },
+        provideRouter([]),
         // The owner picker is rendered when the user can assign; it never hits the API here.
         { provide: StoreUserLookupService, useValue: { search: () => of([]), getById: () => of(null) } },
       ],
@@ -120,6 +128,13 @@ describe('CustomerProfileSidebarComponent', () => {
     fixture.debugElement
       .queryAll(By.directive(SelectorComponent))
       .find((selector) => selector.componentInstance.label() === label)!;
+
+  it('says which import created the customer (e2-11)', () => {
+    expect(origin).toHaveBeenCalledOnceWith('customers', 7);
+    const badge = el.querySelector('[data-testid="import-created-badge"]')!;
+    expect(badge.textContent!.trim()).toBe('Creado por la importación #12');
+    expect(badge.getAttribute('href')).toBe('/admin/settings/imports/run-12');
+  });
 
   it('renders the groups in order and has no «Contacto» group', () => {
     expect(headers().map((h) => h.textContent?.trim())).toEqual([
@@ -391,6 +406,8 @@ describe('CustomerProfileSidebarComponent — conexión con el modal (QUI-1267)'
           useValue: { loadCurrency: () => Promise.resolve(null), format: (v: number) => String(v) },
         },
         provideZonelessChangeDetection(),
+        { provide: AuthFacade, useValue: { hasPermission: () => false } },
+        { provide: ImportHistoryApi, useValue: {} },
         { provide: CustomerProfileStore, useValue: store },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
         { provide: StoreUserLookupService, useValue: { search: () => of([]), getById: () => of(null) } },

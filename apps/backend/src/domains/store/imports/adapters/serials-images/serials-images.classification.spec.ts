@@ -33,7 +33,7 @@ describe('u3-17 · seriales e imágenes dejan de ser diferidos (sin IA)', () => 
     const registry = new ImportTargetRegistry();
     registry.register(new ProductsImportTargetAdapter({ entity: 'products' } as never, {} as never, {} as never, new BulkColumnMapperService()));
     registry.register(new InventoryAdjustmentsImportTarget({} as never, {} as never));
-    registry.register(new ExpensesImportTarget({} as never, {} as never, {} as never));
+    registry.register(new ExpensesImportTarget({} as never, {} as never, {} as never, {} as never));
     registry.register(new PriceTierOverridesImportTarget({} as never, {} as never));
     registry.register(new DocumentLinesImportTarget({} as never));
     if (withUnit) new SerialsImagesImportTargetsRegistrar(registry, {} as never, {} as never, {} as never, {} as never).onModuleInit();

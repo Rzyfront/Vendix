@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Prisma } from '@prisma/client';
 import { Workbook } from 'exceljs';
 import {
   closeTwoStoreHarness,
@@ -24,7 +25,8 @@ import {
 } from '../runs/import-run.pg-fixtures-spec';
 import { ImportReportsService } from '../reports/import-reports.service';
 import { ImportRowOutcomesService } from './import-row-outcomes.service';
-import { settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
+import { recordItemRows } from '../adapters/accounting/accounting-table-reader';
+import { countTaxesNotChanged, saveLoadedRows, settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
 
 /**
  * u6-21 · resultado por fila y recuento (odd/tasks/importador-universal.md
@@ -231,7 +233,7 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
         [3, 'price_invalid', null],
         [4, 'price_invalid', null],
       ]);
-      // Each one with its column, its value and what to do (QUI-1469), only for whoever reads the module.
+      // Each one with its column, its value and what to do (u5-54), only for whoever reads the module.
       const products = count.tally!.tables[0].table_id;
       await h.tx.$executeRawUnsafe(`UPDATE import_tables SET column_map = '[{"column_index":0,"header":"Vr. venta","field":"price"}]'::jsonb WHERE id = $1`, BigInt(products as string));
       await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET raw = '{"cells":["abc"]}'::jsonb WHERE table_id = $1 AND row_number = 2`, BigInt(products as string));
@@ -392,6 +394,89 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
     });
   });
 
+  it('las filas que dejaron un aviso se cuentan, de las dos clases y también la que quedó igual; ni lo pendiente ni lo omitido, y sigue igual tras la purga (u6-29, u2-14)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const spec = await loadOf(h, h.a, 8);
+      const other = await loadOf(h, h.b, 2);
+      expect(await env.runner.execute(spec.job, JOB)).toBe('completed');
+      expect(await env.runner.execute(other.job, JOB)).toBe('completed');
+      const before = await tallyOf(h, spec.run.id);
+      expect(before.total).not.toHaveProperty('loaded_with_notice');
+
+      const TAX = `errors = '[{"code":"tax_not_approved","severity":"warning"}]'::jsonb`;
+      const nit = (stage: string) => `errors = '[{"code":"tax_id_other_supplier","severity":"warning"${stage}}]'::jsonb`;
+      await mark(h, spec.table, 1, 1, TAX);
+      await mark(h, spec.table, 2, 2, nit(',"stage":"apply"'));
+      // «Revisar» had already shown this one.
+      await mark(h, spec.table, 3, 3, nit(''));
+      await mark(h, spec.table, 4, 6, TAX);
+      await mark(h, other.table, 1, 2, TAX);
+      const outcome = (row: number, value: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET outcome = $3 WHERE run_id = $1 AND row_number = $2`, spec.run.id, row, value);
+      await outcome(2, 'updated');
+      await outcome(4, 'pending');
+      await outcome(5, 'unchanged');
+      await outcome(6, 'existing');
+      // As if the load had never written them: no item of theirs either.
+      await h.tx.$executeRawUnsafe(`UPDATE import_run_items SET row_ref = NULL WHERE run_id = $1 AND row_ref LIKE ANY(ARRAY['%:4', '%:5', '%:6'])`, spec.run.id);
+      const settle = () => settleRowOutcomes(h.tx as any, { id: spec.run.id, store_id: h.a.store_id });
+      await settle();
+      const tally = await expectCount(h, spec.run.id, 8, { created: 4, updated: 1, pending: 1, unchanged: 1, existing: 1 });
+      expect(tally.total.loaded_with_notice).toBe(3);
+      const { count } = await viewOf(h, h.a, spec.run.id);
+      expect(count.tally).toMatchObject({ total: { loaded_with_notice: 3 }, tables: [{ loaded_with_notice: 3 }] });
+
+      // The download brings the same rows.
+      const stored = await h.tx.import_runs.findFirstOrThrow({ where: { id: spec.run.id, store_id: h.a.store_id } });
+      const access = { visible: async () => stored, context: () => ({ permissions: [], is_super_admin: true }) };
+      const { buffer } = await new ImportReportsService(h.tx as any, access as any, env.registry).errors(spec.run.public_id, new Date(env.clock.now()));
+      const book = new Workbook();
+      await book.xlsx.load(buffer as unknown as ArrayBuffer);
+      const lines: string[][] = [];
+      book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && lines.push([line.getCell(3).text.split(':').pop()!, line.getCell(10).text]));
+      expect(lines).toEqual([['1', 'Cargada con aviso'], ['2', 'Cargada con aviso'], ['5', 'Sin cambios, con aviso']]);
+
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE run_id = $1`, spec.run.id);
+      await settle();
+      expect((await tallyOf(h, spec.run.id)).total.loaded_with_notice).toBe(3);
+    });
+  });
+
+  it('una fila con error que creó su categoría y una pendiente que creó su marca no son cargadas con aviso, ni escritas a mano (u5-38)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, table, job } = await loadOf(h, h.a, 5);
+      // The fifth one was written by hand in «Revisar».
+      await setLedger(h, table, ledger(1, 4));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await mark(h, table, 1, 5, `errors = '[{"code":"tax_not_approved","severity":"warning"}]'::jsonb`);
+      const set = (row: number, outcome: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET outcome = $3 WHERE run_id = $1 AND row_number = $2`, run.id, row, outcome);
+      const becomes = (row: number, entity: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_run_items SET entity = $3 WHERE run_id = $1 AND row_ref LIKE '%:' || $2::text`, run.id, String(row), entity);
+      await set(1, 'error');
+      await becomes(1, 'categories');
+      await set(2, 'pending');
+      await becomes(2, 'brands');
+      await becomes(5, 'categories');
+      await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      // Only the third and the fourth, which are in the store.
+      expect((await tallyOf(h, run.id)).total.loaded_with_notice).toBe(2);
+      expect(await countTaxesNotChanged(h.tx as any, { id: run.id, store_id: h.a.store_id })).toBe(2);
+      expect(await countTaxesNotChanged(h.tx as any, { id: run.id, store_id: h.b.store_id })).toBe(0);
+
+      const stored = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: h.a.store_id } });
+      const access = { visible: async () => stored, context: () => ({ permissions: [], is_super_admin: true }) };
+      const { buffer } = await new ImportReportsService(h.tx as any, access as any, env.registry).errors(run.public_id, new Date(env.clock.now()));
+      const book = new Workbook();
+      await book.xlsx.load(buffer as unknown as ArrayBuffer);
+      const states: string[][] = [];
+      book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && states.push([line.getCell(3).text.split(':').pop()!, line.getCell(10).text]));
+      expect(states).toEqual([['3', 'Cargada con aviso'], ['4', 'Cargada con aviso']]);
+    });
+  });
+
   it('continuar una parcial sin el permiso de cargar: lo creado sigue creado, solo lo pendiente queda con error y solo eso se reintenta', async () => {
     await withTwoStores(async (h) => {
       const handler = productsHandler();
@@ -432,6 +517,112 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       expect((await runRow(h, run.id)).counters).toMatchObject({ created: 100, errors: 150 });
       const { public_id } = await as(h.a, () => env.control.retryErrors(run.public_id));
       expect((await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } })).row_count).toBe(150);
+    });
+  });
+
+  it('guardar en su ítem las filas de un asiento grande lee solo esas filas, no las de todas las tiendas (u5-38)', async () => {
+    await withTwoStores(async (h) => {
+      const n = 5_000;
+      const stage = (store: typeof h.a, spec: { run: { id: number }; table: unknown }, count: number) =>
+        h.tx.$executeRawUnsafe(
+          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, data)
+           SELECT $1, $2, $3, $4, 'big:' || n, n, 'create', 'valid', jsonb_build_object('n', n) FROM generate_series(1, ${count}) n`,
+          spec.run.id, store.store_id, store.organization_id, spec.table,
+        );
+      const [other, spec] = [await setupRun(h, h.b, []), await setupRun(h, h.a, [])];
+      // As after an upload: the statistics only know the other store. Undone with the transaction.
+      await stage(h.b, other, 300);
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      await stage(h.a, spec, n);
+      const [item] = await h.tx.$queryRawUnsafe<{ id: bigint }[]>(
+        `INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, row_ref, entity, entity_id, action, movement, undo_mode)
+         VALUES ($1, $2, $3, $4, 'big:1', 'opening_balances', 1, 'posted', 'opening_balance', 'exact') RETURNING id`,
+        spec.run.id, h.a.store_id, h.a.organization_id, spec.table,
+      );
+      const rows = await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 ORDER BY id DESC', spec.table);
+      const strange = await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 LIMIT 3', other.table);
+      /** Rows of whole-table reads in this transaction. */
+      const walked = async (): Promise<number> =>
+        (await h.tx.$queryRawUnsafe<{ n: number }[]>(`SELECT seq_tup_read::int AS n FROM pg_stat_xact_user_tables WHERE relid = 'import_staging_rows'::regclass`))[0].n;
+      const before = await walked();
+      await recordItemRows(h.tx as any, h.a.store_id, [...strange, ...rows].map(({ id }) => ({ item_id: item.id, row_id: Number(id) })));
+      expect(await walked()).toBe(before);
+      const [saved] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT jsonb_array_length(normalized_row)::int AS n, normalized_row -> 0 AS first, normalized_row -> -1 AS last FROM import_run_items WHERE id = $1`, item.id);
+      // In the order of the file, and nothing of the other store.
+      expect(saved).toEqual({ n, first: { row_ref: 'big:1', data: { n: 1 } }, last: { row_ref: `big:${n}`, data: { n } } });
+    });
+  });
+
+  it('varios asientos grandes de una tienda que las estadísticas no conocen: cada fila en su ítem, buscada por su clave (u5-51)', async () => {
+    await withTwoStores(async (h) => {
+      const [n, count] = [6_000, 4];
+      const stage = (store: typeof h.a, spec: { run: { id: number }; table: unknown }, rows: number) =>
+        h.tx.$executeRawUnsafe(
+          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, data)
+           SELECT $1, $2, $3, $4, 'big:' || n, n, 'create', 'valid', jsonb_build_object('n', n) FROM generate_series(1, ${rows}) n`,
+          spec.run.id, store.store_id, store.organization_id, spec.table,
+        );
+      const [other, spec] = [await setupRun(h, h.b, []), await setupRun(h, h.a, [])];
+      await stage(h.b, other, 300);
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      await stage(h.a, spec, n);
+      const items: { id: bigint }[] = [];
+      for (let i = 1; i <= count; i += 1) {
+        items.push(...(await h.tx.$queryRawUnsafe<{ id: bigint }[]>(
+          `INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, row_ref, entity, entity_id, action, movement, undo_mode)
+           VALUES ($1, $2, $3, $4, $5, 'journal_entries', $6, 'posted', 'journal_entry', 'exact') RETURNING id`,
+          spec.run.id, h.a.store_id, h.a.organization_id, spec.table, `big:${i}`, i,
+        )));
+      }
+      const rows = await h.tx.$queryRawUnsafe<{ id: bigint; row_number: number }[]>('SELECT id, row_number FROM import_staging_rows WHERE table_id = $1 ORDER BY id DESC', spec.table);
+      // Interleaved, as the lines of entries that alternate in the file.
+      const pairs = rows.map(({ id, row_number }) => ({ item_id: items[(row_number - 1) % count].id, row_id: Number(id) }));
+      const plans: any[] = [];
+      const nodes = (node: any): any[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
+      // The real statement of the load, explained with its own parameters just before it runs.
+      const watched = new Proxy(h.tx as any, {
+        get: (t, key) =>
+          key === '$executeRaw'
+            ? async (sql: Prisma.Sql) => {
+                const [found] = await t.$queryRaw(Prisma.sql`EXPLAIN (FORMAT JSON) ${sql}`);
+                plans.push(...nodes(found['QUERY PLAN'][0].Plan).filter((p) => p['Relation Name'] === 'import_staging_rows'));
+                return t.$executeRaw(sql);
+              }
+            : typeof t[key] === 'function' ? t[key].bind(t) : t[key],
+      });
+      await recordItemRows(watched, h.a.store_id, pairs);
+      expect(plans.map((p) => [p['Node Type'], p['Index Name'], p['Index Cond']])).toEqual([['Index Scan', 'import_staging_rows_pkey', expect.stringContaining('id = m.row_id')]]);
+      const saved = await h.tx.$queryRawUnsafe<{ rows: number[] }[]>(
+        `SELECT ARRAY(SELECT (x #>> '{data,n}')::int FROM jsonb_array_elements(normalized_row) WITH ORDINALITY AS e(x, at) ORDER BY at) AS rows FROM import_run_items WHERE run_id = $1 ORDER BY id`, spec.run.id);
+      expect(saved.map((s) => s.rows)).toEqual(items.map((_, i) => Array.from({ length: n / count }, (__, k) => k * count + i + 1)));
+    });
+  });
+
+  it('guardar de una vez el resultado de una hoja grande no depende de las estadísticas de la base (u5-38)', async () => {
+    await withTwoStores(async (h) => {
+      const n = 25_000;
+      const spec = await setupRun(h, h.a, []);
+      await h.tx.$executeRawUnsafe(
+        `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, data)
+         SELECT $1, $2, $3, $4, 'big:' || n, n, 'create', 'valid', '{}'::jsonb FROM generate_series(1, ${n}) n`,
+        spec.run.id, h.a.store_id, h.a.organization_id, spec.table,
+      );
+      await setLedger(h, spec.table, ledger(1, n));
+      // As a table that grew since its last ANALYZE; undone with the transaction of the test.
+      await h.tx.$executeRawUnsafe(`DELETE FROM pg_statistic WHERE starelid IN ('import_staging_rows'::regclass, 'import_tables'::regclass)`);
+      await h.tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '5s'`);
+      const rows = await h.tx.$queryRawUnsafe<{ id: bigint }[]>(`SELECT id FROM import_staging_rows WHERE table_id = $1`, spec.table);
+      const loaded = rows.map(({ id }) => ({ row_id: Number(id), outcome: 'created' as const, entity: 'products', entity_id: 1 }));
+      const run = { id: spec.run.id, store_id: h.a.store_id };
+      await saveLoadedRows(h.tx as any, run as any, BigInt(spec.table), loaded);
+      const saved = async () => (await outcomesOf(h, spec.run.id)).length;
+      expect(await saved()).toBe(n);
+      // Neither the rows of another table nor another store's.
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_row_outcomes WHERE run_id = $1`, spec.run.id);
+      await saveLoadedRows(h.tx as any, run as any, BigInt(spec.table) + 1n, loaded.slice(0, 5));
+      await saveLoadedRows(h.tx as any, { ...run, store_id: h.b.store_id } as any, BigInt(spec.table), loaded.slice(0, 5));
+      expect(await saved()).toBe(0);
     });
   });
 
@@ -670,6 +861,64 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       await setLedger(h, table, ledger(1, 4));
       expect(await env.runner.execute(job, JOB)).toBe('completed');
       await expectCount(h, run.id, 4, { created: 4 });
+
+      // It created a record and left a notice: its item is what says it was loaded (u2-14).
+      await mark(h, table, 5, 5, `errors = '[{"code":"tax_id_other_supplier","severity":"warning","stage":"apply"}]'::jsonb`);
+      await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      expect((await expectCount(h, run.id, 4, { created: 4 })).total.loaded_with_notice).toBe(1);
+    });
+  });
+
+  it('una página que la persona dejó por fuera: sus filas se recibieron y dicen por qué no están (u6-23)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, table, job } = await loadOf(h, h.a, 5);
+      await h.tx.$executeRawUnsafe(`UPDATE import_tables SET table_key = 'ai-p1' WHERE id = $1`, table);
+      // «Dejar por fuera la página» takes the rows out of the preview; the ledger still has them.
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE table_id = $1 AND row_number IN (4, 5)`, table);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 5, { created: 3, excluded: 2 });
+      expect((await outcomesOf(h, run.id)).filter((r) => r.outcome === 'excluded').map((r) => [r.row_number, r.failure_code])).toEqual([
+        [4, 'page_excluded'],
+        [5, 'page_excluded'],
+      ]);
+    });
+  });
+
+  it('una página a medias que quedó sin filas en Revisar: las que leyó la IA se cuentan como dejadas por fuera con su página (u5-34)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const spec = await loadOf(h, h.a, 2);
+      await addTable(h, h.a, spec, 'ai-p1', { status: 'skipped', row_ledger: ledger(1, 3) });
+      await addTable(h, h.a, spec, 's2', { status: 'skipped', row_ledger: ledger(1, 1) });
+      expect(await env.runner.execute(spec.job, JOB)).toBe('completed');
+      await expectCount(h, spec.run.id, 6, { created: 2, excluded: 4 });
+      expect((await outcomesOf(h, spec.run.id)).filter((r) => r.outcome === 'excluded').map((r) => [r.table_key, r.failure_code])).toEqual([
+        ['ai-p1', 'page_excluded'],
+        ['ai-p1', 'page_excluded'],
+        ['ai-p1', 'page_excluded'],
+        // «No importar esta hoja» is still told as such.
+        ['s2', 'table_skipped'],
+      ]);
+    });
+  });
+
+  it('una hoja que pasa a estar fuera de alcance sin que se sepa de qué es: el resultado de antes cambia en todas sus filas (u5-34)', async () => {
+    await withTwoStores(async (h) => {
+      await makeEnv(h, [productsHandler()]);
+      const { run, table } = await loadOf(h, h.a, 2);
+      await mark(h, table, 1, 1, ERROR);
+      const mine = { id: run.id, store_id: h.a.store_id };
+      await settleRowOutcomes(h.tx, mine);
+      await expectCount(h, run.id, 2, { error: 1, pending: 1 });
+
+      await h.tx.$executeRawUnsafe(`UPDATE import_tables SET status = 'unsupported', unsupported_kind = NULL, deferred_kind = NULL WHERE id = $1`, table);
+      await settleRowOutcomes(h.tx, mine);
+      await expectCount(h, run.id, 2, { out_of_scope: 2 });
+      expect((await outcomesOf(h, run.id)).map((r) => [r.row_number, r.outcome, r.failure_code])).toEqual([
+        [1, 'out_of_scope', null],
+        [2, 'out_of_scope', null],
+      ]);
     });
   });
 

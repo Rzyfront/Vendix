@@ -4,6 +4,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { importUndoneEmployeeIds } from '@common/utils/import-undone-employees.util';
 import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
@@ -291,6 +292,8 @@ export class PayrollRunsService {
 
   async getStats() {
     const visible_runs = await this.visible({});
+    const organization_id = RequestContextService.getOrganizationId();
+    const undone = organization_id ? await importUndoneEmployeeIds(this.prisma.withoutScope(), organization_id) : [];
     const [totals, by_status_raw, employee_count] = await Promise.all([
       this.prisma.payroll_runs.aggregate({
         where: {
@@ -312,7 +315,7 @@ export class PayrollRunsService {
         _sum: { total_net_pay: true },
       }),
       this.prisma.employees.count({
-        where: { status: 'active' },
+        where: { status: 'active', ...(undone.length ? { id: { notIn: undone } } : {}) },
       }),
     ]);
 

@@ -106,6 +106,7 @@ interface HandlerOptions {
   prepareTable?: ImportApplyHandler['prepareTable'];
   finishTable?: ImportApplyHandler['finishTable'];
   affectedStoreIds?: (rows: ImportStagingRow[]) => Promise<number[]>;
+  loadPermissions?: ImportApplyHandler['loadPermissions'];
   undo?: 'exact' | 'best_effort';
   maxRowsPerPage?: number;
 }
@@ -151,6 +152,7 @@ function widgetHandler(env: Pick<Env, 'order'>, key: ImportTargetKey, options: H
     ...(options.prepareTable ? { prepareTable: options.prepareTable } : {}),
     ...(options.finishTable ? { finishTable: options.finishTable } : {}),
     ...(options.affectedStoreIds ? { affectedStoreIds: options.affectedStoreIds } : {}),
+    ...(options.loadPermissions ? { loadPermissions: options.loadPermissions } : {}),
     async applyPage(rows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
       env.order.push(key);
       await options.onPage?.(rows, ctx as ImportApplyPageCtx);
@@ -385,7 +387,8 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       );
       expect(plan.map((t) => Number(t.id))).toEqual([tables[1], tables[0]]);
       expect(plan.every((t) => t.status === 'applied' && t.atomicity === 'page')).toBe(true);
-      expect(plan[0].apply_cursor).toMatchObject({ pages_done: 1 });
+      expect(plan[0].apply_cursor).toMatchObject({ pages_done: 1, written: 2, errors: 0 });
+      expect(plan[1].apply_cursor).toMatchObject({ pages_done: 1, written: 3, errors: 0 });
       await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products', 'customers'] }]));
     });
   });
@@ -407,6 +410,8 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       const [table] = await h.tx.$queryRawUnsafe<any[]>(`SELECT status, apply_cursor FROM import_tables WHERE id = $1`, tables[0]);
       expect(table.status).toBe('failed');
       expect(table.apply_cursor?.pages_done ?? 0).toBe(0);
+      // Nothing of it was written, and its rows are errors in «Cargando» too.
+      expect(table.apply_cursor).toMatchObject({ written: 0, errors: 5, last_row_id: null });
       const [failed] = await h.tx.$queryRawUnsafe<any[]>(
         `SELECT status, errors FROM import_staging_rows WHERE table_id = $1 AND row_number = 3`,
         tables[0],
@@ -555,6 +560,27 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       }
       expect(await count(h, `spec_widgets WHERE sku LIKE 'JE-%'`)).toBe(0);
       expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(2);
+    });
+  });
+
+  it('what the target asks for besides «Cargar» (`loadPermissions`) is read again: 403 without it', async () => {
+    await withTwoStores(async (h) => {
+      const pair = 'organization:accounting:journal_entries:create';
+      const loadPermissions = jest.fn(async () => [pair]);
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'journal_entries', { loadPermissions })]);
+      const own = ['store:accounting:journal_entries:create', 'store:accounting:journal_entries:post'];
+      const load = async (granted: string[], prefix: string) => {
+        env.perms.granted = granted;
+        const { tables, job } = await setupRun(h, h.a, [{ target: 'journal_entries', movement: 'journal_entry', rows: skus(prefix, 1) }]);
+        await env.runner.execute(job, JOB);
+        const [row] = await h.tx.$queryRawUnsafe<any[]>(`SELECT errors FROM import_staging_rows WHERE table_id = $1`, tables[0]);
+        return row.errors ?? [];
+      };
+      expect(await load(own, 'SH')).toEqual([expect.objectContaining({ http_status: 403 })]);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'SH-%'`)).toBe(0);
+      expect(loadPermissions).toHaveBeenCalledWith({ organization_id: h.a.organization_id, store_id: h.a.store_id });
+      expect(await load([...own, pair], 'OK')).toEqual([]);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'OK-%'`)).toBe(1);
     });
   });
 
@@ -711,6 +737,22 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
     });
   });
 
+  it('una rechazada, una pendiente y una aprobada en la misma página: queda 1 pendiente, no 2 (u5-51)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'inventory_adjustments', {
+          onPage: () => {
+            // A target that says how many it asked for and not how many wait.
+            throw Object.assign(new ImportApprovalRequiredError('pending', 3, 1, 9), { rejected: 1, pending: undefined });
+          },
+        }),
+      ]);
+      const { run, job } = await setupRun(h, h.a, [{ target: 'inventory_adjustments', movement: 'stock_count', rows: skus('A', 3) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('needs_input');
+      expect((await runRow(h, run.id)).error_detail.approval).toMatchObject({ required: 3, approved: 1, pending: 1 });
+    });
+  });
+
   it('requestApprovals con solicitudes pendientes (SP21) → needs_input/approval antes de escribir la tabla', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, (e) => [
@@ -797,6 +839,8 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       // The bar of the resumed load counts the rows of the groups already applied.
       const apply = (await runRow(h, run.id)).stage_progress.find((s: any) => s.stage === 'apply');
       expect(apply).toMatchObject({ done: 9, total: 9 });
+      // And so do the figures of its module.
+      expect(apply.modules).toEqual([{ target: 'products', state: 'loading', written: 9, errors: 0 }]);
     });
   });
 
@@ -1041,6 +1085,50 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       expect(all[0].after.price).toBe('77');
       expect(all[0].after_hash).toBe(computeImportAfterHash(all[0].after, Object.keys(all[0].after)));
       expect(all[0].normalized_row).toHaveLength(2);
+    });
+  });
+
+  it('«Continuar»: el registro que creó la página cortada queda «created» aunque otra fila de la página lo cambie; el que ya existía, «updated» (u5-32)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => {
+        const widgets: any = widgetHandler(e, 'products', { undo: 'best_effort' });
+        // What a target answers for the record its cut page had already saved.
+        widgets.adoptCreated = async ({ unmatched }: any, ctx: ApplyCtx) => {
+          const out = new Map();
+          for (const row of unmatched) {
+            const [found] = await ctx.tx.$queryRawUnsafe<{ id: number }[]>('SELECT id FROM spec_widgets WHERE sku = $1 AND store_id = $2', row.data.sku, ctx.snapshot.store_id);
+            if (found) out.set(row.id, { row_id: BigInt(row.id), status: 'created', entity_id: found.id });
+          }
+          return out;
+        };
+        return [widgets];
+      });
+      const saved = await h.tx.$queryRawUnsafe<{ id: number }[]>(
+        `INSERT INTO spec_widgets (store_id, sku, name, price) VALUES ($1, 'CUT-1', 'CUT-1', 100), ($1, 'OLD-1', 'OLD-1', 50) RETURNING id`, h.a.store_id,
+      );
+      const [cut, old] = saved.map((w) => w.id);
+      const { run, tables, job } = await setupRun(h, h.a, [
+        {
+          target: 'products',
+          rows: [
+            { sku: 'CUT-1', price: '100' },
+            { sku: 'CUT-1', price: '77', action: 'update', existing_id: cut },
+            { sku: 'OLD-1', price: '60', action: 'update', existing_id: old },
+          ],
+        },
+      ]);
+      const [first] = await h.tx.import_staging_rows.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } });
+      await h.tx.import_tables.update({
+        where: { id: BigInt(tables[0]) },
+        data: { page_mark: { last_row_id: null, at: [new Date().toISOString()], missing: [Number(first.id)], keyless: [] } },
+      });
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      const all = await items(h, run.id);
+      expect(all.map((i) => [i.entity_id, i.action, i.normalized_row.length]).sort()).toEqual([[cut, 'created', 2], [old, 'updated', 1]].sort());
+      const created = all.find((i) => i.entity_id === cut);
+      expect([created.before, created.after.price]).toEqual([null, '77']);
+      expect(all.find((i) => i.entity_id === old).before.price).toBe('50');
+      expect((await runRow(h, run.id)).counters).toMatchObject({ created: 1, updated: 2, errors: 0 });
     });
   });
 

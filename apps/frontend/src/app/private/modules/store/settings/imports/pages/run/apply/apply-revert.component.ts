@@ -103,7 +103,7 @@ const DOCUMENT_ROUTES: Readonly<Record<ImportRevertDocuments['kind'], { route: s
                 [preview]="rest"
                 (requested)="again()"
               />
-              <app-import-revert-blocked [preview]="rest" />
+              <app-import-revert-blocked [preview]="rest" [inFile]="canDownload()" />
             }
             @if (canDownload()) {
               <app-import-revert-download [publicId]="run.public_id" [number]="run.number" />

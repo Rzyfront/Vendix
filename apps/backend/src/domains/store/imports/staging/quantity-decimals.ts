@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { columnDecimal, type ColumnDecimal } from '../adapters/products-measure';
+import { columnDecimal, twoReadings, type ColumnDecimal } from '../adapters/products-measure';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { cellsOfColumn, compileLayout, entryRef, readColumnMap, readLayoutOps } from './staging-layout';
 
@@ -40,16 +40,56 @@ export function inheritedDecimals(decided_by: unknown): QuantityDecimals | null 
   return saved && typeof saved.cell === 'number' && COLUMN_DECIMALS.includes(saved.decimal) ? (saved as QuantityDecimals) : null;
 }
 
-/** What the file wrote in the whole column of the quantities; what a person typed proves nothing of it. `null`: it tells nothing. */
-export async function quantityDecimals(client: FiguresClient, table: FiguresTable): Promise<QuantityDecimals | null> {
-  if (table.target_key !== 'products') return null;
+/** The cell of the file with the quantities, when they are in one. */
+function quantityCell(table: FiguresTable, field: string) {
   const map = readColumnMap(table.column_map);
-  const entry = map.find((e) => e.field === 'stock_quantity');
+  const entry = map.find((e) => e.field === field);
   const ref = entry ? entryRef(entry) : null;
   if (!ref) return null;
   const layout = compileLayout(readLayoutOps(table.layout_ops));
   const [cell, ...others] = cellsOfColumn(ref, layout, map.length + layout.merges.length);
-  if (cell === undefined || others.length > 0 || layout.splits.some((op) => op.col === Number(ref))) return null;
+  return cell === undefined || others.length > 0 || layout.splits.some((op) => op.col === Number(ref)) ? null : { cell, layout };
+}
+
+/**
+ * The «Total» of the quantities («38,125») read as the rows of its column were
+ * (u6-13): with what the column told, or with what the person answered, which
+ * is in the rows themselves. `null`: nothing tells, and nobody guesses.
+ */
+export async function quantityTotal(client: FiguresClient, table: FiguresTable, text: string): Promise<string | null> {
+  const total = twoReadings(text);
+  const field = table.target_key === 'products' ? 'stock_quantity' : 'quantity';
+  const column = quantityCell(table, field);
+  if (!total || !column) return null;
+  const { cell } = column;
+  const file = Prisma.sql`COALESCE("data" #>> '{__measure,file,quantity}', "data" #>> '{__stocked,file,quantity}')`;
+  const rows = await importScopedQueryRaw<{ text: string; read: string; measured: boolean }[]>(
+    client,
+    importScopedSql`SELECT DISTINCT coalesce(raw->'file'->>${String(cell)}::text, raw->'cells'->>${cell}::int, '') AS text,
+        COALESCE(${file}, "data" ->> ${field}::text, '') AS read, ${file} IS NOT NULL AS measured
+      FROM import_staging_rows
+      WHERE ${tenantSql({ store_id: table.store_id })} AND run_id = ${table.run_id} AND table_id = ${table.id} AND status <> 'error'`,
+  );
+  const how = new Set<'decimal' | 'thousands'>();
+  for (const row of rows) {
+    const own = twoReadings(row.text);
+    if (!own || own.separator !== total.separator || !Number.isFinite(Number(row.read))) continue;
+    if (Number(row.read) === Number(own.decimal)) how.add('decimal');
+    else if (Number(row.read) === Number(own.thousands)) how.add('thousands');
+  }
+  if (how.size === 1) return total[[...how][0]];
+  const map = readColumnMap(table.column_map).map((entry) => (entry.field === field ? { ...entry, field: 'stock_quantity' } : entry));
+  const told = (await quantityDecimals(client, { ...table, target_key: 'products', column_map: map }))?.decimal ?? null;
+  if (told === ',' || told === '.') return told === total.separator ? total.decimal : total.thousands;
+  // Whole units and a total with a separator: it is how thousands are shown.
+  return how.size === 0 && told === null && !rows.some((row) => row.measured || !Number.isInteger(Number(row.read))) ? total.thousands : null;
+}
+
+/** What the file wrote in the whole column of the quantities; what a person typed proves nothing of it. `null`: it tells nothing. */
+export async function quantityDecimals(client: FiguresClient, table: FiguresTable): Promise<QuantityDecimals | null> {
+  const column = table.target_key === 'products' ? quantityCell(table, 'stock_quantity') : null;
+  if (!column) return null;
+  const { cell, layout } = column;
   const from = inheritedDecimals(table.decided_by);
   if (from?.cell === cell) return from;
   const out = [...layout.dropped, ...(layout.headerRowRef ? [layout.headerRowRef] : [])];

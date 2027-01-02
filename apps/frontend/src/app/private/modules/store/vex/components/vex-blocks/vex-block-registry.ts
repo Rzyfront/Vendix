@@ -3,6 +3,7 @@ import { VexBlockChartComponent } from './vex-block-chart.component';
 import { VexBlockFileComponent } from './vex-block-file.component';
 import { VexBlockHelpArticleComponent } from './vex-block-help-article.component';
 import { VexBlockImageComponent } from './vex-block-image.component';
+import { VexBlockImportHandoffComponent } from './vex-block-import-handoff.component';
 import { VexBlockKpiComponent } from './vex-block-kpi.component';
 import { VexBlockLearningPathComponent } from './vex-block-learning-path.component';
 import { VexBlockListComponent } from './vex-block-list.component';
@@ -33,6 +34,7 @@ export const VEX_BLOCK_REGISTRY: Readonly<Record<string, Type<unknown>>> = {
   learning_path: VexBlockLearningPathComponent,
   write_batch: VexBatchCardComponent,
   payment_check: VexPaymentCheckCardComponent,
+  import_handoff: VexBlockImportHandoffComponent,
 };
 
 /** Never returns `undefined`: unknown kinds get the notice component. */

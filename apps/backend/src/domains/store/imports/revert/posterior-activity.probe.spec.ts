@@ -201,6 +201,37 @@ describe('posterior-activity probe · pure rules', () => {
       expect(backward).toEqual(forward);
     });
 
+    it('a variant added to a product that was already there does not hold it: its data goes back, by group or by reference, in both orders', () => {
+      const state = (before: string | null, after: string | null) => ({
+        ...product,
+        action: 'updated' as const,
+        before: before === null ? null : { state: before, base_price: '30000' },
+        after: after === null ? null : { state: after, base_price: '33000' },
+      });
+      const link = [{ item_id: 2, entity: 'products', entity_id: 100 }] as never;
+      const held = (parent: ImportRunItem, size: ImportRunItem = sizeS) => {
+        const forward = propagateRevertBlocks([parent, size, sizeM], [blockS], [], link);
+        expect(propagateRevertBlocks([sizeM, size, parent], [blockS], [], link)).toEqual(forward);
+        return forward.map((f) => f.item_id);
+      };
+      expect(held(state('active', 'active'))).toEqual([2]);
+      expect(held(state('active', 'active'), { ...sizeS, group_key: 'other-sheet' })).toEqual([2]);
+      // The file did not touch its state: the item only keeps the columns it wrote.
+      const untouched = { ...product, action: 'updated' as const, before: { base_price: '30000' }, after: { base_price: '33000' } };
+      expect(held(untouched)).toEqual([2]);
+      // Only one side says it: not known to stay.
+      expect(held({ ...untouched, after: { state: 'active', base_price: '33000' } })).toEqual([1, 2]);
+      // The plan reads it without its data: what the store says is what counts.
+      const light = { ...product, action: 'updated' as const, before: null, after: null };
+      expect(held({ ...light, state_kept: true } as ImportRunItem)).toEqual([2]);
+      expect(held({ ...light, state_kept: false } as ImportRunItem)).toEqual([1, 2]);
+      // Its undo archives the product again, or nothing says it will not.
+      expect(held(state('archived', 'active'))).toEqual([1, 2]);
+      expect(held(state(null, null))).toEqual([1, 2]);
+      // One that was already there and changed later keeps the rule of the group.
+      expect(held(state('active', 'active'), { ...sizeS, action: 'updated' })).toEqual([1, 2]);
+    });
+
     it('a product created by the run falls with its whole tree: S blocked → product, S and M blocked, in both orders', () => {
       const forward = propagateRevertBlocks([product, sizeS, sizeM], [blockS]);
       const backward = propagateRevertBlocks([sizeM, sizeS, product], [blockS]);
@@ -828,6 +859,47 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           { item_id: item.id, reason: 'used_downstream', ref: { ref_table: 'product_variants', ref_id: variant } },
         ]);
         expect(seen.reads).toBe(1);
+      });
+    });
+
+    it('en una tienda de 3.000 productos sin estadísticas, mirar dos no recorre los demás (u6-12)', async () => {
+      await withTwoStores(async (h) => {
+        const ctx = await context(h);
+        const items = [
+          await ctx.item({ entity: 'products', entity_id: await ctx.product(), after_hash: 'x' }),
+          await ctx.item({ entity: 'products', entity_id: await ctx.product(), after_hash: 'x' }),
+        ];
+        const ids = items.map((item) => item.entity_id as number);
+        await h.tx.$executeRaw(Prisma.sql`
+          INSERT INTO products (store_id, name, slug, base_price, updated_at)
+          SELECT ${h.a.store_id}, 'P' || n, ${uid()} || n, 10, now() FROM generate_series(1, 3000) n`);
+        // As in production: autoanalyze never ends with this table, and autovacuum does. It all goes back with the transaction.
+        await h.tx.$executeRaw(Prisma.sql`DELETE FROM pg_statistic WHERE starelid = 'products'::regclass`);
+        await h.tx.$executeRaw(Prisma.sql`
+          UPDATE pg_class SET reltuples = 3000, relpages = pg_relation_size(oid) / 8192, relallvisible = pg_relation_size(oid) / 8192
+          WHERE oid = 'products'::regclass`);
+        const asked: Prisma.Sql[] = [];
+        const tx = new Proxy(h.tx, {
+          get: (target, key) => {
+            const value = Reflect.get(target, key) as unknown;
+            if (typeof value !== 'function') return value;
+            return (...args: unknown[]): unknown => {
+              if (key === '$queryRaw') asked.push(args[0] as Prisma.Sql);
+              return (value as (...a: unknown[]) => unknown).apply(target, args);
+            };
+          },
+        });
+        const probe = new PosteriorActivityProbe(tx, (await ctx.probe()).run, NOW);
+        expect([...(await probe.ownedIds(PRODUCTS, ids))].sort((a, b) => a - b)).toEqual(ids);
+        await probe.createdDependents(items, PRODUCT_DEPENDENTS);
+        expect(asked).toHaveLength(2);
+        const rowsRead = (node: any): number =>
+          (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0) + (node['Rows Removed by Join Filter'] ?? 0)) * node['Actual Loops'] +
+          (node.Plans ?? []).reduce((sum: number, child: any) => sum + rowsRead(child), 0);
+        for (const sql of asked) {
+          const [row] = await h.tx.$queryRaw<any[]>(Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`);
+          expect(rowsRead(row['QUERY PLAN'][0].Plan)).toBeLessThan(50);
+        }
       });
     });
   });
@@ -2007,7 +2079,7 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
       });
     });
 
-    it('bank reconciliation match → entry_reconciled', async () => {
+    it('bank reconciliation, abierta: directa, agrupada o ajuste aprobado → entry_reconciled', async () => {
       await withTwoStores(async (h) => {
         const { ctx, entry, item } = await posted(
           h,
@@ -2034,19 +2106,35 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           amount: 1,
           type: 'credit',
         })) as number;
+        const held = [
+          {
+            item_id: item.id,
+            reason: 'entry_reconciled',
+            ref: { ref_table: 'bank_reconciliations', ref_id: reconciliation },
+            effect_kind: 'accounting_entry',
+          },
+        ];
+        const now = async () => (await ctx.probe()).postedEntries([item]);
+        // Crossed with a movement, in a reconciliation that is still open.
         const match = (await h.insert('bank_reconciliation_matches', {
           reconciliation_id: reconciliation,
           bank_transaction_id: transaction,
           accounting_entry_id: entry,
         })) as number;
-        expect(await (await ctx.probe()).postedEntries([item])).toEqual([
-          {
-            item_id: item.id,
-            reason: 'entry_reconciled',
-            ref: { ref_table: 'bank_reconciliation_matches', ref_id: match },
-            effect_kind: 'accounting_entry',
-          },
-        ]);
+        expect(await now()).toEqual(held);
+        // One of the entries grouped under a single movement.
+        await h.tx.$executeRaw(Prisma.sql`UPDATE bank_reconciliation_matches SET accounting_entry_id = NULL WHERE id = ${match}`);
+        expect(await now()).toEqual([]);
+        const grouped = (await h.insert('bank_reconciliation_match_items', { match_id: match, accounting_entry_id: entry, amount: 1 })) as number;
+        expect(await now()).toEqual(held);
+        // An adjustment of the reconciliation: only the approved one.
+        await h.tx.$executeRaw(Prisma.sql`DELETE FROM bank_reconciliation_match_items WHERE id = ${grouped}`);
+        const adjustment = (await h.insert('bank_reconciliation_adjustments', {
+          reconciliation_id: reconciliation, accounting_entry_id: entry, status: 'discarded', concept: 'comision', amount: 1,
+        })) as number;
+        expect(await now()).toEqual([]);
+        await h.tx.$executeRaw(Prisma.sql`UPDATE bank_reconciliation_adjustments SET status = 'approved' WHERE id = ${adjustment}`);
+        expect(await now()).toEqual(held);
       });
     });
 
@@ -2261,6 +2349,12 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           ref: { ref_table: 'ap_payment_schedules', ref_id: schedule },
         },
       ]);
+      // A scheduled payment that was cancelled is no payment.
+      await h.tx.$executeRaw(Prisma.sql`UPDATE ap_payment_schedules SET status = 'cancelled' WHERE id = ${schedule}`);
+      await h.tx.$executeRaw(
+        Prisma.sql`UPDATE accounts_payable SET status = 'open' WHERE id = ${ap} AND organization_id = ${h.a.organization_id}`,
+      );
+      expect(await (await ctx.probe()).payablesOpening([item])).toEqual([]);
     });
   });
 

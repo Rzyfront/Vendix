@@ -17,7 +17,7 @@ const CENTERS = [
   { id: 14, store_id: 7, code: 'BOD', name: 'Bodega', kind: 'operational', is_active: false },
 ];
 
-function db(over: { active?: number; centers?: any[] } = {}) {
+function db(over: { active?: number; centers?: any[]; undone?: number[] } = {}) {
   const rows = over.centers ?? CENTERS;
   const find = (where: any = {}) =>
     rows.find(
@@ -36,10 +36,14 @@ function db(over: { active?: number; centers?: any[] } = {}) {
       update: jest.fn(),
     },
     employees: {
-      groupBy: jest.fn(async () => [{ cost_center_id: 13, _count: { _all: over.active ?? 2 } }]),
+      groupBy: jest.fn(async ({ where }: any) => [{ cost_center_id: 13, _count: { _all: (over.active ?? 2) - (where.id?.notIn.length ?? 0) } }]),
       updateMany: jest.fn(),
     },
   };
+  prisma.withoutScope = () => ({
+    employees: { findMany: async () => (over.undone ?? []).map((id) => ({ id })) },
+    import_run_items: { findMany: async () => (over.undone ?? []).map((entity_id) => ({ entity_id })) },
+  });
   prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
   return prisma;
 }
@@ -66,6 +70,14 @@ describe('CostCentersService.update', () => {
       });
       expect(prisma.cost_centers.update).not.toHaveBeenCalled();
       expect(audit.log).not.toHaveBeenCalled();
+    }));
+
+  it('QUI-1471 · los empleados de una importación deshecha no cuentan: el centro se puede desactivar', () =>
+    run(async () => {
+      const prisma = db({ active: 2, undone: [41, 42] });
+      prisma.cost_centers.update.mockResolvedValue({ ...CENTERS[1], is_active: false });
+      const service = new CostCentersService(prisma, { log: jest.fn() } as any);
+      expect(await service.update(13, { is_active: false })).toMatchObject({ is_active: false, active_employees: 0 });
     }));
 
   it('sin cambios reales no escribe ni deja auditoría', () =>

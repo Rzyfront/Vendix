@@ -362,7 +362,7 @@ export const SHOWN_ARGS: Readonly<Record<string, Readonly<Record<string, ArgRule
     currency: text('Moneda'),
     notes: text('Nota'),
   },
-  approve_expense: { expense_id: TOLD },
+  approve_expense: { expense_id: TOLD, opening_cutoff: text('No está en tus saldos iniciales con corte', 'opening_cutoff') },
   open_cash_session: { cash_register_id: text('Caja'), opening_amount: money('Base inicial') },
   close_cash_session: {
     session_id: TOLD,

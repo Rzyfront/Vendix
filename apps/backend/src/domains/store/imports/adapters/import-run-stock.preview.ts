@@ -1,7 +1,10 @@
+import { Prisma } from '@prisma/client';
+import { isMeasurableDimension } from '@common/money-kernel/uom-conversion';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { loadKitchenContext, resolveKitchenFields } from '../../products/services/product-kitchen-fields.util';
 import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { stockColumnMovement } from '../apply/import-apply.types';
+import { importRetriedRuns, leftWithoutStock } from '../common/import-retried-runs';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import type { ImportStagingRow } from '../contracts/imports-contract';
@@ -10,7 +13,9 @@ import { textKey } from '../match/import-existing.core';
 import type { ImportMatchRow } from '../match/import-existing.types';
 import type { ImportTargetRegistry } from '../registry/import-target-registry';
 import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../staging/staging.types';
+import { BATCHES_KEY } from './inventory-batches/run-batches';
 import type { ProductsPreviewGroup } from './products-import-target.adapter';
+import { measureOf, stockedOf } from './products-measure';
 
 /**
  * What a run WILL create that can receive stock (odd §18.4.2, u6-22): the
@@ -23,6 +28,8 @@ import type { ProductsPreviewGroup } from './products-import-target.adapter';
 /** A product or variant the run will create. */
 export interface RunStockOwner {
   sku: string;
+  /** Only variants: SKU of its product, whose batches they all share. */
+  product_sku?: string;
   name: string;
   tracks: boolean;
   /** Cost its own row of Products gives it (0 = none). */
@@ -31,6 +38,8 @@ export interface RunStockOwner {
   product_cost: number;
   /** A product whose stock goes by variant: the SKUs of those variants. */
   variant_skus: string[] | null;
+  /** The unit its inventory goes in, when it is kept by weight, volume or length (u5-60). */
+  stock_unit?: string;
 }
 
 /** Quantity of the «Cantidad» column that has one single owner. */
@@ -49,13 +58,16 @@ export interface RunStockCatalog {
   column: RunColumnStock[];
 }
 
+/** Sheets that give a product its first units. */
+const STOCK_SHEETS = ['inventory_adjustments', BATCHES_KEY] as const;
+
 /** Movements of a Products table that create records. */
 const CREATES: ReadonlySet<string> = new Set(['create', 'upsert']);
 
 /** Statuses of the other part of «Dividir» that leave nothing in the store: it never loads, or it was undone. */
-const PART_WITHOUT_PRODUCTS: ReadonlySet<string> = new Set(['cancelled', 'expired', 'failed', 'reverted']);
+export const PART_WITHOUT_PRODUCTS: ReadonlySet<string> = new Set(['cancelled', 'expired', 'failed', 'reverted']);
 /** The ones that already loaded: what counts is in the store. */
-const PART_LOADED: ReadonlySet<string> = new Set(['completed', 'partial', 'reverting', 'partially_reverted']);
+export const PART_LOADED: ReadonlySet<string> = new Set(['completed', 'partial', 'reverting', 'partially_reverted']);
 
 interface ProductsTree {
   previewTree(rows: ImportStagingRow[]): Promise<ProductsPreviewGroup[]>;
@@ -78,6 +90,12 @@ export function newProductTracks(typeCell: unknown, track: boolean | null | unde
 const loads = (row: TreeRow | undefined): boolean =>
   !!row && (row.action === 'create' || row.action === 'update') && row.status !== 'error' && row.status !== 'excluded';
 
+/** The unit of inventory its row was converted to. */
+function keptIn(row: TreeRow): Pick<RunStockOwner, 'stock_unit'> {
+  const unit = measureOf(row.data)?.stock_unit ?? stockedOf(row.data)?.unit;
+  return unit ? { stock_unit: unit } : {};
+}
+
 export class ImportRunStockPreview {
   constructor(
     private readonly prisma: StorePrismaService,
@@ -87,7 +105,9 @@ export class ImportRunStockPreview {
   async read(storeId: number, runId: number): Promise<RunStockCatalog> {
     const out: RunStockCatalog = { owners: new Map(), column: [] };
     await this.addTables(out, storeId, runId);
+    if (!(await this.loadsStockSheet(runId))) return out;
     await this.addOtherPart(out, storeId, runId);
+    await this.addRetried(out, storeId, runId);
     return out;
   }
 
@@ -138,16 +158,61 @@ export class ImportRunStockPreview {
     const db = this.prisma.withoutScope() as never;
     const [other] = await importSplitOtherParts(db, storeId, runId);
     if (!other || PART_WITHOUT_PRODUCTS.has(other.status)) return;
-    const sheets = (await this.prisma.import_tables.findMany({
-      where: { run_id: runId, target_key: 'inventory_adjustments', movement: 'initial_stock' },
-      select: { status: true, decided_by: true },
-    })) as { status: string; decided_by: unknown }[];
-    if (!sheets.some((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && !isStagingTableReplaced(t))) return;
     const file: RunStockCatalog = { owners: new Map(), column: [] };
     await this.addTables(file, storeId, other.id);
     const created = PART_LOADED.has(other.status) ? await this.createdSkus(storeId, other.id) : null;
     for (const [key, owner] of file.owners) {
       if (!out.owners.has(key) && (!created || created.has(key))) out.owners.set(key, owner);
+    }
+  }
+
+  /** Whether some sheet of the run may give a product its first units. */
+  private async loadsStockSheet(runId: number): Promise<boolean> {
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: runId, target_key: { in: [...STOCK_SHEETS] }, movement: 'initial_stock' },
+      select: { status: true, decided_by: true },
+    })) as { status: string; decided_by: unknown }[];
+    return sheets.some((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && !isStagingTableReplaced(t));
+  }
+
+  /**
+   * «Corregir ahora» copies only the rows that failed: the products loaded
+   * well, so their sheet stays in the import before. The ones still waiting
+   * for their initial stock count here as the load finds them
+   * ({@link leftWithoutStock}), with the name, unit and cost of the store.
+   */
+  private async addRetried(out: RunStockCatalog, storeId: number, runId: number): Promise<void> {
+    const db = this.prisma.withoutScope() as never;
+    const store = { store_id: storeId };
+    const family = await importRetriedRuns(db, storeId, runId);
+    if (family.retried.length === 0) return;
+    const asked = importScopedSql`SELECT lower(btrim(r."data" ->> 'sku')) FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
+      WHERE r."run_id" = ${runId} AND ${tenantSql(store, 'r')} AND t."target_key" = ANY(${[...STOCK_SHEETS]}::text[]) AND t."movement" = 'initial_stock' AND r."excluded" = false`;
+    const found = await importScopedQueryRaw<
+      { sku: string; product_sku: string | null; name: string; tracks: boolean | null; cost: string | null; product_cost: string | null; variant_skus: string[] | null; unit: string | null; dimension: string | null }[]
+    >(
+      db,
+      importScopedSql`
+        SELECT p."sku", NULL AS product_sku, p."name", p."track_inventory" AS tracks, p."cost_price"::text AS cost, NULL AS product_cost,
+          (SELECT array_agg(v."sku" ORDER BY v."id") FROM "product_variants" v WHERE v."product_id" = p."id") AS variant_skus, u."code" AS unit, u."dimension"::text AS dimension
+        FROM "products" p LEFT JOIN "units_of_measure" u ON u."id" = p."stock_uom_id"
+        WHERE ${tenantSql(store, 'p')} AND p."state"::text <> 'archived' AND lower(btrim(p."sku")) IN (${asked})
+          AND ${leftWithoutStock(storeId, family, 'products', Prisma.sql`p."id"`)}
+        UNION ALL
+        SELECT v."sku", p."sku", COALESCE(v."name", p."name"), COALESCE(v."track_inventory_override", p."track_inventory"), v."cost_price"::text, p."cost_price"::text,
+          NULL, u."code", u."dimension"::text
+        FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id" LEFT JOIN "units_of_measure" u ON u."id" = p."stock_uom_id"
+        WHERE ${tenantSql(store, 'p')} AND p."state"::text <> 'archived' AND lower(btrim(v."sku")) IN (${asked})
+          AND ${leftWithoutStock(storeId, family, 'product_variants', Prisma.sql`v."id"`)}`,
+    );
+    for (const { sku, product_sku, name, tracks, cost, product_cost, variant_skus, unit, dimension } of found) {
+      const key = textKey(sku);
+      if (!key || out.owners.has(key)) continue;
+      out.owners.set(key, {
+        sku, name, tracks: !!tracks, cost: Number(cost ?? 0), product_cost: Number(product_cost ?? 0), variant_skus,
+        ...(product_sku ? { product_sku } : {}),
+        ...(unit && isMeasurableDimension(dimension) ? { stock_unit: unit } : {}),
+      });
     }
   }
 
@@ -174,7 +239,7 @@ export class ImportRunStockPreview {
     if (!isChosenRow(row) || !loads(row)) return;
     for (const { quantity, variant_skus, ...owner } of shownChanges(row.raw)?.creates ?? []) {
       const key = textKey(owner.sku);
-      if (key && !out.owners.has(key)) out.owners.set(key, { ...owner, variant_skus: variant_skus ?? null });
+      if (key && !out.owners.has(key)) out.owners.set(key, { ...owner, variant_skus: variant_skus ?? null, ...keptIn(row) });
       if (!initial || !owner.tracks || !((quantity ?? 0) > 0)) continue;
       out.column.push({ table_id: tableId, row_id: row.id, row_number: row.row_number, sku: owner.sku, quantity: quantity as number, unit_cost: owner.cost || null });
     }
@@ -195,9 +260,11 @@ export class ImportRunStockPreview {
     if (!parent && (!head || head.status === 'error' || head.action === 'error')) return;
     const tracks = parent ? parent.tracks : newProductTracks(node.product_type, node.track_inventory);
     const productCost = parent ? parent.cost : (node.cost_price ?? 0);
+    // A product with variants is not sold by weight from a file, whatever its row says.
+    const unit = head && (node.variants.length === 0 || stockedOf(head.data)) ? keptIn(head) : {};
     const add = (owner: RunStockOwner) => {
       const key = textKey(owner.sku);
-      if (key && !out.owners.has(key)) out.owners.set(key, owner);
+      if (key && !out.owners.has(key)) out.owners.set(key, { ...owner, ...unit });
     };
     const stock = (row: TreeRow, sku: string, quantity: number | undefined, cost: number | undefined) => {
       if (!initial || !sku || !tracks || !((quantity ?? 0) > 0)) return;
@@ -228,6 +295,7 @@ export class ImportRunStockPreview {
       if (!row || !loads(row) || isChosenRow(row) || !variant.sku) return;
       add({
         sku: variant.sku,
+        ...(node.sku ? { product_sku: node.sku } : {}),
         name: variant.name || node.name,
         tracks,
         cost: variant.cost_price ?? 0,

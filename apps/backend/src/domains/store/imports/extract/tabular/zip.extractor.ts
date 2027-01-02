@@ -26,6 +26,7 @@ import type {
   TabularExtractorContext,
   TabularExtractorDeps,
 } from './tabular-extract.types';
+import { importBackupMessage, isImportBackupName } from '../../common/import-scope';
 import {
   assertZipDeclaredFits,
   inflateZipEntry,
@@ -104,6 +105,9 @@ export async function* zipTabularEntries(
   const entries = readZipDirectory(buffer).filter(
     (e) => !e.isDirectory && !isNoise(e.name),
   );
+  // Before anything is inflated, however big the backup is.
+  const backup = entries.find((e) => isImportBackupName(e.name));
+  if (backup) throw new ImportExtractError('unsupported', importBackupMessage(backup.name));
   // Only what may be inflated counts against the uncompressed cap: media
   // attachments are skipped by name below.
   assertZipDeclaredFits(
@@ -217,7 +221,7 @@ export class ZipExtractor implements TabularExtractor {
       IMPORT_LIMITS.maxBytesByFormat.zip,
       ctx.signal,
     );
-    const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
+    const maxRows = ctx.whole ? Number.POSITIVE_INFINITY : (ctx.maxRows ?? IMPORT_MAX_ROWS);
     const images = productImagesTable(buffer, ctx.onWarning);
     if (images) {
       if (images.rows.length > maxRows) {

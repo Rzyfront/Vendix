@@ -829,6 +829,36 @@ describe('VexBlockService', () => {
     });
   });
 
+  describe('enlace al Importador (u5-13)', () => {
+    const url = '/admin/settings/imports/run-1?from=vex&conversation=77';
+    const save = (data: Record<string, unknown>) =>
+      service.create({ conversation_id: 1, kind: 'import_handoff', data });
+
+    it('guarda el puntero y lo devuelve al abrir la conversación, sin cifras', async () => {
+      const row = await save({
+        public_id: 'run-1', context: 'customers', reason: 'rows', message: 'Son 501 filas', url, from_attachment: true,
+      });
+      expect(await service.toUiBlock(row)).toEqual({
+        block_id: row.id,
+        kind: 'import_handoff',
+        version: 1,
+        spec: { kind: 'import_handoff' },
+        data: { public_id: 'run-1', context: 'customers', reason: 'rows', message: 'Son 501 filas', url, from_attachment: true },
+      });
+    });
+
+    it.each([
+      ['otro sitio', { url: 'https://otro.sitio/admin/settings/imports/run-1?from=vex' }],
+      ['otra pantalla', { url: '/admin/settings/roles?from=vex' }],
+      ['sin quién la manda', { url: '/admin/settings/imports/run-1' }],
+      ['sin enlace', {}],
+      ['conteos', { url, counts: { create: 3 } }],
+    ])('rechaza un bloque con %s', async (_label, data) => {
+      await expect(save(data)).rejects.toMatchObject({ errorCode: 'SYS_VALIDATION_001' });
+      expect(delegate.rows).toHaveLength(0);
+    });
+  });
+
   it('isolates blocks by store: another store id answers 404', async () => {
     const created = await service.create({
       conversation_id: 1,

@@ -32,6 +32,7 @@ import {
   IncomeRegime,
 } from './fiscal-tax-calendar.service';
 import { FiscalCloseType } from './fiscal-period.util';
+import { importUndoneEmployeeIds } from '@common/utils/import-undone-employees.util';
 import { ErrorCodes } from '@common/errors/error-codes';
 import {
   ChangeFiscalObligationStatusDto,
@@ -1008,7 +1009,13 @@ export class FiscalObligationService {
       const activeEmployees = await this.prisma.employees.count({
         where: { organization_id: context.organization_id, status: 'active' },
       });
-      if (activeEmployees > 0) types.add('payroll_electronic_review');
+      // Quien salió de su tienda al deshacer una importación no tiene nómina.
+      if (
+        activeEmployees > 0 &&
+        activeEmployees > (await importUndoneEmployeeIds(this.prisma.withoutScope(), context.organization_id)).length
+      ) {
+        types.add('payroll_electronic_review');
+      }
     }
 
     // FQ4 (RQ4.7 · P-FQ4.1 = B): obligaciones propias del SIMPLE con su

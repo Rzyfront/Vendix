@@ -10,6 +10,7 @@ import {
 } from '../../pages/run/review/review.testing';
 import type { ImportReviewRow } from '../../services/review.api';
 import { ImportExistingMatchComponent } from './import-existing-match.component';
+import { importMatchLink, importRecordLink } from './import-record-link';
 
 describe('ImportExistingMatch (u5-03a, §18.4.1 · §14.9)', () => {
   let fixture: ComponentFixture<ImportExistingMatchComponent>;
@@ -42,9 +43,7 @@ describe('ImportExistingMatch (u5-03a, §18.4.1 · §14.9)', () => {
     expect(changes).toContain('Precio:');
     expect(changes).toContain('45000');
     expect(changes).toContain('vacío');
-    expect(el.querySelector('[data-testid="match-choice"]')!.textContent).toBe(
-      'Se deja como está. Pronto podrás actualizarlo o reemplazarlo',
-    );
+    expect(el.querySelector('[data-testid="match-choice"]')!.textContent).toBe('Se deja como está');
   });
 
   it('cliente de otra tienda: solo el texto, sin nombre, valores ni enlace', () => {
@@ -53,15 +52,15 @@ describe('ImportExistingMatch (u5-03a, §18.4.1 · §14.9)', () => {
       match: { by: 'document', other_store: true, value: '900123', label: 'Ana Ruiz', existing_id: 3 },
       changes: [{ field: 'name', before: 'Ana Ruiz', after: 'Ana' }],
     });
-    expect(el.textContent!.trim()).toBe(
-      'Ya existe en otra tienda de tu organización. Podrás agregarlo a esta tienda en la próxima versión',
-    );
+    expect(el.querySelector('[data-testid="match-reason"]')!.textContent!.trim()).toBe('Ya existe en otra tienda de tu organización');
+    expect(el.textContent).not.toContain('Ana');
+    expect(el.textContent).not.toContain('900123');
     expect(el.querySelector('a')).toBeNull();
   });
 
-  it('posible repetido: dice a quién se parece y cómo distinguirlo', () => {
+  it('posible repetido: dice a quién se parece; qué hacer lo dicen las opciones de al lado', () => {
     const el = show({ match: { by: 'name', existing_id: 3, label: 'Ana Ruiz' }, changes: [] });
-    expect(reason(el)).toBe('Posible repetido: se llama igual que Ana Ruiz. Si es otro, escríbele su código o documento');
+    expect(reason(el)).toBe('Posible repetido: se llama igual que Ana Ruiz');
     expect(el.querySelector('a')!.getAttribute('href')).toBe('/admin/customers/3');
     expect(el.textContent).toContain('Tu archivo trae los mismos datos');
   });
@@ -79,6 +78,13 @@ describe('ImportExistingMatch (u5-03a, §18.4.1 · §14.9)', () => {
   it('existencias de un producto que ya estaba: enlaza al producto', () => {
     const el = show({ match: { by: 'sku', existing_id: 21 } }, 'inventory_adjustments');
     expect(el.querySelector('a')!.getAttribute('href')).toBe('/admin/products/edit/21');
+  });
+
+  it('un solo mapa: lo que una fila escribió es el ajuste, y lo que repite es el producto (u6-16)', () => {
+    expect(importRecordLink('inventory_adjustments', 21)).toEqual({ route: '/admin/inventory/adjustments', query: { adjustmentId: 21 } });
+    expect(importMatchLink('inventory_adjustments', 21)).toEqual({ route: '/admin/products/edit/21' });
+    expect(importMatchLink('customers', 3)).toEqual(importRecordLink('customers', 3));
+    expect(importRecordLink('employees', 3)).toBeNull();
   });
 
   it('una fila que no repite nada no pinta nada', () => {

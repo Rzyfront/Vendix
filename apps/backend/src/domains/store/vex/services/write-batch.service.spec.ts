@@ -241,7 +241,12 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       expect(h.blocks.create).not.toHaveBeenCalled();
       // Its neighbours may be previewed beside it; the denied step never is.
       expect(h.previewForConsent.mock.calls.map(([tool]) => tool)).not.toContain('adjust_stock');
-      expect(h.previewForConsent).toHaveBeenCalledWith('update_product_price', { product_id: 1 });
+      expect(h.previewForConsent).toHaveBeenCalledWith(
+        'update_product_price',
+        { product_id: 1 },
+        // u5-12a: the card is judged with the limits of its conversation.
+        { conversationId: 9, invokingAgentKey: 'vex' },
+      );
     });
 
     it('falls back to roles when the context has no permission list', async () => {

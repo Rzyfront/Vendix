@@ -370,6 +370,9 @@ export class VexController {
         () =>
           this.toolRegistry.executeTool(tool, args, {
             confirmationToken: singleUseToken,
+            invokingAgentKey: 'vex',
+            // Owner already checked above: the limits of the chat count per conversation.
+            ...(conversationId !== undefined ? { conversationId } : {}),
           }),
       );
       output = execution.output;

@@ -17,7 +17,19 @@
       (filterChange)="onFilterChange($event)"
       (clearAllFilters)="clearFilters()"
       (actionClick)="onActionClick($event)"
-    />
+    >
+      @if (importEntry.visible()) {
+        <app-import-button (launch)="importEntry.open()" />
+      }
+    </app-list-search-bar>
+
+    @if (importEntry.visible()) {
+      <app-import-module-notice
+        target="purchase_orders"
+        [canImport]="true"
+        (launch)="importEntry.open()"
+      />
+    }
 
     <!-- Estado de Carga -->
     @if (loading()) {

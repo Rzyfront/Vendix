@@ -25,6 +25,7 @@ import {
 } from './dto/scan-roster.dto';
 import { IndustryModuleGuard } from '../../../common/guards/industry-module.guard';
 import { IndustryModule } from '../../../common/decorators/industry-module.decorator';
+import { AgentImportGuard } from '../imports/vex/agent-import.guard';
 
 /**
  * Member bulk scanner controller.
@@ -92,6 +93,7 @@ export class MemberBulkScannerController {
   }
 
   @Post('async')
+  @AgentImportGuard('file', { context: 'memberships' })
   @HttpCode(HttpStatus.ACCEPTED)
   @Permissions('store:memberships:bulk_import')
   @UseInterceptors(
@@ -125,6 +127,7 @@ export class MemberBulkScannerController {
   }
 
   @Post('analyze')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions('store:memberships:bulk_import')
   async analyze(@Body() body: { scan: RosterScanResult; row_offset?: number }) {
     try {
@@ -150,6 +153,7 @@ export class MemberBulkScannerController {
   }
 
   @Post('commit')
+  @AgentImportGuard('ai_rows', { context: 'memberships' })
   @Permissions('store:memberships:bulk_import')
   async commit(@Body() dto: CommitMemberRosterDto) {
     try {

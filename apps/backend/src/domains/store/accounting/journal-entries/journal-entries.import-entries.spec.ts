@@ -1,5 +1,6 @@
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '../../../../common/context/request-context.service';
-import { JournalEntriesService } from './journal-entries.service';
+import { JournalEntriesService, insertLinesAtOnce } from './journal-entries.service';
 
 // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
 describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
@@ -358,6 +359,30 @@ describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
       await run(STORE_CTX, () => service.importEntries([entry()]));
       const data = prisma.tx.accounting_entries.create.mock.calls[0][0].data;
       expect(JSON.stringify(data)).not.toContain('A-001');
+    });
+  });
+
+  describe('lines of a big entry, in one statement (u5-51)', () => {
+    const lines = (extra: object = {}) =>
+      Array.from({ length: 3 }, (_, i) => ({
+        entry_id: 7, account_id: 1, description: null, store_id: 70,
+        debit_amount: new Prisma.Decimal(1), credit_amount: new Prisma.Decimal(0), ...(i === 2 ? extra : {}),
+      }));
+    const insert = (extra?: object) => {
+      const tx = { $executeRaw: jest.fn().mockResolvedValue(3) };
+      return { tx, done: insertLinesAtOnce(tx as any, 7, lines(extra) as any) };
+    };
+
+    it('a field with a value that the statement does not write: a clear error and nothing written', async () => {
+      const { tx, done } = insert({ cost_center: 'Norte' });
+      await expect(done).rejects.toThrow(/entry #7 brings «cost_center»/);
+      expect(tx.$executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('the same field without a value, and the ones importEntries sends, are written as today', async () => {
+      const { tx, done } = insert({ cost_center: null, third_party_id: 4, third_party_type: 'customer', third_party_dv: '7' });
+      await done;
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
     });
   });
 });

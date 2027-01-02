@@ -41,7 +41,7 @@ const PRODUCT_NAME_WORDS =
 /**
  * The column names the product and nothing else, so its unit is the
  * presentation («Café molido 500 g»): it stays as it comes and nothing is
- * asked (QUI-1469). Any other word is of how much there is («Contenido», «Peso
+ * asked (u5-54). Any other word is of how much there is («Contenido», «Peso
  * del producto», «Stock producto») and is still asked.
  */
 function isProductName(column: NormalizedColumn): boolean {

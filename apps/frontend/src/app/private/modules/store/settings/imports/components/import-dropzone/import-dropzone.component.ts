@@ -103,7 +103,8 @@ const isEditable = (target: EventTarget | null): boolean => {
       @if (!compact()) {
         <app-import-vex pose="hello" class="h-40 md:h-52" />
       }
-      <div class="flex min-w-0 flex-col gap-1" [class.sm:flex-1]="compact()">
+      <!-- With files already there: the words keep 18rem or take the whole line, and then the buttons go below. -->
+      <div class="flex min-w-0 flex-col gap-1" [class]="compact() ? 'sm:grow sm:basis-72' : ''">
         @if (dragOver()) {
           <p [class]="titleClasses()">{{ copy.dropOver }}</p>
         } @else if (compact()) {
@@ -121,7 +122,7 @@ const isEditable = (target: EventTarget | null): boolean => {
           {{ formatsLine }} · {{ recordsLine }}
         </p>
       </div>
-      <div [class]="compact() ? 'flex flex-wrap gap-2' : 'flex w-full max-w-xs flex-col gap-2 sm:w-auto sm:max-w-none sm:flex-row'">
+      <div [class]="compact() ? 'flex flex-wrap items-center gap-2' : 'flex w-full max-w-xs flex-col gap-2 sm:w-auto sm:max-w-none sm:flex-row'">
         <button
           type="button"
           [class]="pickClasses()"
@@ -184,7 +185,7 @@ export class ImportDropzoneComponent {
     () =>
       'flex h-full cursor-pointer rounded-2xl border-2 border-dashed transition-colors ' +
       (this.compact()
-        ? 'flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center '
+        ? 'flex-col gap-3 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center '
         : 'flex-col items-center justify-center gap-4 px-4 py-6 text-center md:py-10 ') +
       (this.dragOver() ? 'border-primary bg-primary/10' : 'border-primary/25 bg-primary/5 hover:bg-primary/10') +
       (this.disabled() ? ' cursor-wait opacity-60' : ''),
@@ -199,7 +200,7 @@ export class ImportDropzoneComponent {
       'inline-flex items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition-colors ' +
       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 focus-visible:ring-offset-2 ' +
       (this.compact()
-        ? 'h-9 border border-primary/25 bg-surface text-text-primary hover:bg-primary/10'
+        ? 'h-10 border border-primary/25 bg-surface text-text-primary hover:bg-primary/10'
         : 'vx-btn vx-btn--solid h-11 bg-primary text-on-primary hover:brightness-110 md:px-6'),
   );
 

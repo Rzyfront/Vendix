@@ -95,6 +95,8 @@ export class ApplyOutcomeRowsComponent {
   readonly total = signal(0);
   readonly loading = signal(false);
   readonly failed = signal(false);
+  /** The first row to correct: the card of the result says it too. */
+  readonly firstError = signal<ImportOutcomeRow | null>(null);
   private page = 0;
   private request: Subscription | null = null;
 
@@ -137,6 +139,7 @@ export class ApplyOutcomeRowsComponent {
       .outcomes(this.publicId(), { outcome, page: this.page + 1, limit: PAGE_LIMIT })
       .subscribe({
         next: ({ rows, total }) => {
+          if (outcome === 'error' && this.page === 0) this.firstError.set(rows[0] ?? null);
           this.page += 1;
           this.rows.update((before) => [...before, ...rows]);
           this.total.set(total);

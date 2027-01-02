@@ -154,7 +154,7 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     const { service, tx } = setup();
     lifecycleLock.mockResolvedValue({ id: 42, state: 'processing' });
     tx.accounts_receivable.findFirst.mockResolvedValue({ ...creditAr, status: 'cancelled' });
-    await expect(service.registerPayment(55, { amount: 20 }, 1)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.registerPayment(55, { amount: 20 }, 1)).rejects.toMatchObject({ status: 409 });
     expect(tx.ar_payments.create).not.toHaveBeenCalled();
   });
 

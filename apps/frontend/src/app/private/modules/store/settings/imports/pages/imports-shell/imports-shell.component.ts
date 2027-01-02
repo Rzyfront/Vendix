@@ -9,8 +9,10 @@ import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { IMPORT_PERMISSIONS } from '../../../../../../../shared/constants/imports-contract';
 import { importStatusBadge } from '../../components/import-status-badge/import-status-badge';
 import { ImportsHeaderComponent } from '../../components/imports-header/imports-header.component';
+import { IMPORT_ARCHIVE_COPY } from '../../constants/copy/archive';
 import { IMPORT_COMMON_COPY } from '../../constants/copy/common';
 import {
+  IMPORTS_ARCHIVE_ROUTE,
   IMPORTS_BASE_ROUTE,
   IMPORTS_HISTORY_ROUTE,
   IMPORTS_SETTINGS_ROUTE,
@@ -21,9 +23,9 @@ import { IMPORT_CLOSING_STATUSES, type ImportScreenInfo, importScreenFor } from 
 import { ImportRunStore } from '../../state/import-run.store';
 
 /** Where the person is inside the importer. */
-export type ImportsSection = 'new' | 'history' | 'run';
+export type ImportsSection = 'new' | 'history' | 'archive' | 'run';
 
-/** The two tabs of the header, in order (§14.2). */
+/** The tabs of the header, in order (§14.2, §18.5). */
 export const IMPORTS_TABS: readonly StickyHeaderTab[] = [
   {
     id: 'new',
@@ -38,12 +40,19 @@ export const IMPORTS_TABS: readonly StickyHeaderTab[] = [
     icon: 'history',
     route: IMPORTS_HISTORY_ROUTE,
   },
+  {
+    id: 'archive',
+    label: IMPORT_COMMON_COPY.tabArchive,
+    shortLabel: IMPORT_COMMON_COPY.tabArchiveShort,
+    icon: 'archive',
+    route: IMPORTS_ARCHIVE_ROUTE,
+  },
 ];
 
 /** What opens «Historial» to someone who does not import. */
 const HISTORY_PERMISSIONS: readonly string[] = [IMPORT_PERMISSIONS.read, 'store:bulk_uploads:read'];
 
-/** First segment under the importer base (`new`, `history`, a `public_id` or none). */
+/** First segment under the importer base (`new`, `history`, `archive`, a `public_id` or none). */
 function importsChildOf(url: string, parseUrl: (url: string) => UrlTree): string | undefined {
   const segments = parseUrl(url).root.children['primary']?.segments.map((segment) => segment.path) ?? [];
   const base = IMPORTS_BASE_ROUTE.split('/').filter(Boolean);
@@ -52,7 +61,7 @@ function importsChildOf(url: string, parseUrl: (url: string) => UrlTree): string
 
 export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree): ImportsSection {
   const child = importsChildOf(url, parseUrl);
-  if (child === 'history') return 'history';
+  if (child === 'history' || child === 'archive') return child;
   if (child === undefined || child === 'new') return 'new';
   return 'run';
 }
@@ -79,6 +88,8 @@ export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree
         class="md:-mx-4"
         [screen]="screen()"
         [badge]="badge()"
+        [title]="section() === 'archive' ? archive.title : common.headerTitle"
+        [note]="section() === 'archive' ? archive.readOnly : ''"
         [tabs]="tabs()"
         [activeTab]="activeTab()"
         (back)="goBack()"
@@ -94,6 +105,12 @@ export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree
       --sticky-header-tabs-offset: 3.5rem;
       --sticky-header-tabs-search-offset: calc(3.5rem + var(--ui-stats-h, 99px));
     }
+    @media (min-width: 768px) {
+      :host {
+        --sticky-header-tabs-offset: 4rem;
+        --sticky-header-tabs-search-offset: calc(4rem + var(--ui-stats-h, 99px));
+      }
+    }
   `,
 })
 export class ImportsShellComponent {
@@ -102,18 +119,28 @@ export class ImportsShellComponent {
   private readonly panelHistory = inject(PanelHistoryService);
   readonly store = inject(ImportRunStore);
 
+  readonly archive = IMPORT_ARCHIVE_COPY;
+  readonly common = IMPORT_COMMON_COPY;
+
+  private readonly canImport = computed(() => this.auth.isOwner() || this.auth.hasPermission(IMPORT_PERMISSIONS.use));
+  private readonly readsHistory = computed(() => HISTORY_PERMISSIONS.some((permission) => this.auth.hasPermission(permission)));
+  private readonly readsArchive = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission(IMPORT_PERMISSIONS.archive_read),
+  );
   /**
-   * Reads the history and cannot import (`store:imports:read` or
-   * `store:bulk_uploads:read` without `store:imports:use`): no «Nueva
+   * Reads and cannot import (`store:imports:read`, `store:bulk_uploads:read` or
+   * `store:imports:archive:read` without `store:imports:use`): no «Nueva
    * importación», which the server would refuse (§5.5).
    */
-  readonly readOnly = computed(
-    () =>
-      !this.auth.isOwner() &&
-      !this.auth.hasPermission(IMPORT_PERMISSIONS.use) &&
-      HISTORY_PERMISSIONS.some((permission) => this.auth.hasPermission(permission)),
-  );
-  readonly tabs = computed(() => IMPORTS_TABS.filter((tab) => tab.id !== 'new' || !this.readOnly()));
+  readonly readOnly = computed(() => !this.canImport() && (this.readsHistory() || this.readsArchive()));
+  readonly tabs = computed(() => {
+    const shown: Readonly<Record<string, boolean>> = {
+      new: !this.readOnly(),
+      history: !this.readOnly() || this.readsHistory(),
+      archive: this.readsArchive(),
+    };
+    return IMPORTS_TABS.filter((tab) => shown[tab.id]);
+  });
 
   private readonly url = toSignal(
     this.router.events.pipe(
@@ -126,7 +153,7 @@ export class ImportsShellComponent {
   readonly section = computed(() => importsSectionOf(this.url(), (url) => this.router.parseUrl(url)));
 
   /**
-   * The run of the current URL (none on `new` and `history`). While another
+   * The run of the current URL (none on the tabs). While another
    * run is loading, the previous one is not shown in the tab nor the badge.
    */
   private readonly view = computed(() => {
@@ -149,7 +176,7 @@ export class ImportsShellComponent {
     return view ? importStatusBadge(view) : null;
   });
 
-  /** Where the person is: «Subir» before the import exists; no steps in the history nor while it loads. */
+  /** Where the person is: «Subir» before the import exists; no steps in the other tabs nor while it loads. */
   readonly screen = computed<ImportScreenInfo | null>(() => {
     if (this.section() === 'new') return importScreenFor({ status: 'uploaded', needs_input_reason: null });
     const view = this.view();
@@ -158,8 +185,8 @@ export class ImportsShellComponent {
 
   /**
    * `return` of the URL, else the one this visit kept; invalid → history.
-   * On «Historial» itself the fallback is the settings page, so the arrow
-   * never stays on the same page.
+   * On «Historial» and «Datos del sistema anterior» the fallback is the
+   * settings page, so the arrow never stays on the same page.
    */
   private readonly returnTarget = computed<ImportReturnTarget | null>(() => {
     const fromUrl = this.router.parseUrl(this.url()).queryParams['return'];
@@ -168,7 +195,7 @@ export class ImportsShellComponent {
   });
 
   readonly back = computed<ImportReturnTarget>(() => {
-    const fallback = this.section() === 'history' ? IMPORTS_SETTINGS_ROUTE : IMPORTS_HISTORY_ROUTE;
+    const fallback = ['history', 'archive'].includes(this.section()) ? IMPORTS_SETTINGS_ROUTE : IMPORTS_HISTORY_ROUTE;
     return this.returnTarget() ?? { route: fallback, queryParams: {} };
   });
 
@@ -187,7 +214,7 @@ export class ImportsShellComponent {
   constructor() {
     effect(() => {
       if (this.readOnly() && this.section() === 'new') {
-        void this.router.navigate([IMPORTS_HISTORY_ROUTE], { replaceUrl: true });
+        void this.router.navigate([this.readsHistory() ? IMPORTS_HISTORY_ROUTE : IMPORTS_ARCHIVE_ROUTE], { replaceUrl: true });
       }
     });
   }

@@ -67,6 +67,8 @@ export interface VerifyImportSourceInput {
 
 export interface VerifyImportSourceOptions {
   signal?: AbortSignal;
+  /** Import the file belongs to, for the log. */
+  run_id?: number;
   semaphore?: ImportParseSemaphore;
 }
 

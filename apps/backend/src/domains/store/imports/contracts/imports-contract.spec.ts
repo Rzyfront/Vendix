@@ -6,6 +6,7 @@ import type { BulkImportEntity } from '../../bulk-import/bulk-import.types';
 import {
   IMPORT_ACCOUNTING_SOURCE_TYPES,
   IMPORT_AGENT_GUARD_MARKS,
+  IMPORT_ARCHIVE_KINDS,
   IMPORT_ALWAYS_CONFIRM_MOVEMENTS,
   IMPORT_DECISION_KINDS,
   IMPORT_DEFERRED_KINDS,
@@ -17,10 +18,12 @@ import {
   IMPORT_MOVEMENT_KINDS,
   IMPORT_NEEDS_INPUT_REASONS,
   IMPORT_NOTIFICATION_TYPES,
+  IMPORT_OPENING_ADVANCES_ANSWERS,
   IMPORT_PERMISSIONS,
   IMPORT_PROGRESS_EVENT,
   IMPORT_REVERT_BLOCK_REASONS,
   IMPORT_REVERT_DEPENDENCIES,
+  IMPORT_REVERT_SOFT_DEPENDENCIES,
   IMPORT_RUN_ACTION_IDS,
   IMPORT_RUN_CLOSE_REASONS,
   IMPORT_RUN_NODE_TRANSITIONS,
@@ -30,7 +33,6 @@ import {
   IMPORT_TARGET_KEYS,
   IMPORT_TARGET_MOVEMENTS,
   IMPORT_TARGET_PERMISSIONS,
-  IMPORT_UNSUPPORTED_KINDS,
   IMPORT_VEX_HANDOFF_MOVEMENTS,
   canTransitionImportRunStatus,
   checkImportRunTransition,
@@ -48,9 +50,11 @@ import {
   importRevertSourceModule,
   importSheetRowRef,
   importSourceModule,
+  importTargetEnabled,
   isImportRowRef,
   isImportTargetKey,
   type ImportAiConsent,
+  type ImportOpeningAdvancesDetails,
   type ImportRevertNode,
   type ImportRunNode,
   type ImportRunPosition,
@@ -58,6 +62,7 @@ import {
   type ImportRunTransitionContext,
   type ImportRunView,
   type ImportSourceView,
+  type ImportSplitView,
   type ImportTargetKey,
   type MovementKind,
   type RawTableChunk,
@@ -65,10 +70,13 @@ import {
 import {
   CLASSIFIER_SAMPLE_ROWS,
   IMPORT_AI_QUOTA_CHARGED_DECIDERS,
+  IMPORT_ARCHIVE_MAX_BYTES,
+  IMPORT_ARCHIVE_MAX_ROWS,
   IMPORT_DRAFT_MAX_AGE_HOURS,
   IMPORT_LIMITS,
   IMPORT_MAX_ROWS,
   IMPORT_OPENING_LEGACY_MIN_ACCOUNTS,
+  IMPORT_SPLIT_MAX_PARTS,
   IMPORT_SPLIT_MAX_ROWS,
   IMPORT_STATE_ONLY_APPS,
   IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES,
@@ -148,7 +156,9 @@ describe('imports contracts v2 · copias y decisiones', () => {
     'puc_leaf_mapped',
     'opening_exists',
     'fiscal_not_ready',
-    'IMPORT_UNSUPPORTED_KINDS',
+    'IMPORT_ARCHIVE_KINDS',
+    'opening_includes_advances',
+    'opening_includes_expenses',
     'IMPORT_DEFERRED_KINDS',
     'classifier_estimate',
     'IMPORT_SPLIT_ORDER',
@@ -531,17 +541,18 @@ describe('imports contracts v2 · catálogos (§5)', () => {
     expect(IMPORT_DEFERRED_KINDS.serial_numbers?.route).toBe('/admin/inventory/serials');
     expect(IMPORT_DEFERRED_KINDS.document_lines?.route).toBe('/admin/inventory/pop');
     expect(IMPORT_DEFERRED_KINDS.document_lines?.extra_routes).toEqual(['/admin/orders/dispatch-notes']);
-    expect(IMPORT_UNSUPPORTED_KINDS).toContain('payroll_history');
+    expect(IMPORT_ARCHIVE_KINDS).toContain('payroll_history');
     const contract = read(SHARED_FILES[0].canonical);
-    expect(contract.match(/export const IMPORT_UNSUPPORTED_KINDS\b/g)).toHaveLength(1);
+    expect(contract.match(/export const IMPORT_ARCHIVE_KINDS\b/g)).toHaveLength(1);
     // No other file of the importer redefines the list (a rule that answers
-    // with one of its kinds, `kind: 'payroll_history'`, is a use of it).
+    // with one of its kinds, `kind: 'payroll_history'`, is a use of it). Specs
+    // name the kinds in their cases, so they are not searched.
     const offenders: string[] = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
         const path = join(dir, name);
         if (statSync(path).isDirectory()) walk(path);
-        else if (path.endsWith('.ts') && !path.includes('/contracts/') && /(?<!\bkind: )'payroll_history'/.test(readFileSync(path, 'utf8'))) offenders.push(path);
+        else if (path.endsWith('.ts') && !path.endsWith('spec.ts') && !path.includes('/contracts/') && /(?<!\bkind: )'payroll_history'/.test(readFileSync(path, 'utf8'))) offenders.push(path);
       }
     };
     walk(join(__dirname, '..'));
@@ -737,6 +748,32 @@ describe('imports contracts v2 · permisos (§5.5)', () => {
     product_images_zip: { load: { create: ['store:products:create'] }, revert: ['store:products:update'] },
     rooms: { load: { create: ['store:lodging:inventory:write'] }, revert: ['store:lodging:inventory:write'] },
     crm_segment_members: { load: { create: ['store:crm_segments:manage'] }, revert: ['store:crm_segments:manage'] },
+    locations: { load: { create: ['store:inventory:locations:create'] }, revert: ['store:inventory:locations:update'] },
+    inventory_batches: {
+      load: { initial_stock: ['store:inventory:adjustments:create'] },
+      revert: ['store:inventory:adjustments:create'],
+    },
+    wallets_opening: {
+      load: {
+        opening_balance: [
+          'store:wallets:adjust',
+          'store:accounting:journal_entries:create',
+          'store:accounting:journal_entries:post',
+        ],
+      },
+      revert: ['store:wallets:adjust', 'store:accounting:journal_entries:void'],
+    },
+    layaway_opening: {
+      load: {
+        opening_balance: [
+          'store:layaway:create',
+          'store:accounting:journal_entries:create',
+          'store:accounting:journal_entries:post',
+        ],
+      },
+      revert: ['store:layaway:update', 'store:accounting:journal_entries:void'],
+    },
+    bookings_opening: { load: { create: ['store:reservations:create'] }, revert: ['store:reservations:update'] },
     document_lines: { load: {}, revert: null },
     received_documents_xml: { load: { create: ['invoicing:received:import'] }, revert: null },
   };
@@ -852,6 +889,150 @@ describe('imports contracts v2 · permisos (§5.5)', () => {
         requiredPermission: { document_lines: ['store:dispatch_notes:create'] },
       }),
     ).toEqual([]);
+  });
+});
+
+/**
+ * u6-01b · Como dueño que se cambia a Vendix, quiero que mis bodegas, lotes,
+ * saldos a favor, planes separe y reservas tengan su lugar en el Importador,
+ * para traerlos cuando su entrega llegue, sin que cambie lo que ya cargo hoy.
+ */
+describe('contrato de O6 (§18.6, u6-01b)', () => {
+  const O6 = ['locations', 'inventory_batches', 'wallets_opening', 'layaway_opening', 'bookings_opening'] as const;
+  const at = (key: ImportTargetKey) => IMPORT_TARGET_KEYS.indexOf(key);
+
+  it.each(O6)('%s existe, apagado hasta O6, con movimiento y con permisos de cargar y deshacer', (key) => {
+    expect(isImportTargetKey(key)).toBe(true);
+    expect(importTargetEnabled(key)).toBe(false);
+    expect(IMPORT_DEFERRED_KINDS[key]).toEqual({ label_key: `imports.deferred.${key}`, phase: 'O6' });
+    const { load, revert } = IMPORT_TARGET_PERMISSIONS[key];
+    for (const movement of IMPORT_TARGET_MOVEMENTS[key]) expect(load[movement]?.length).toBeGreaterThan(0);
+    expect(revert?.length).toBeGreaterThan(0);
+  });
+
+  it('son los únicos que esperan a O6 y todo destino tiene movimiento y permisos', () => {
+    const waiting = Object.entries(IMPORT_DEFERRED_KINDS).filter(([, entry]) => entry!.phase === 'O6').map(([key]) => key);
+    expect(waiting.sort()).toEqual([...O6].sort());
+    for (const key of IMPORT_TARGET_KEYS) {
+      expect(IMPORT_TARGET_MOVEMENTS[key].length).toBeGreaterThan(0);
+      const { load, load_any_of } = IMPORT_TARGET_PERMISSIONS[key];
+      for (const movement of IMPORT_TARGET_MOVEMENTS[key]) expect((load_any_of ?? [load[movement]])[0]?.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('cada permiso de los cinco ya existe en el seed: no se crea ninguno', () => {
+    const seed = read('apps/backend/prisma/seeds/permissions-roles.seed.ts');
+    for (const key of O6) {
+      const { load, revert } = IMPORT_TARGET_PERMISSIONS[key];
+      for (const name of [...Object.values(load).flat(), ...(revert ?? [])]) {
+        expect({ name, seeded: seed.includes(`name: '${name}'`) }).toEqual({ name, seeded: true });
+      }
+    }
+  });
+
+  it('lotes, saldos y planes van al Importador desde Vex; bodegas y reservas no son de alto impacto', () => {
+    const handoff = O6.filter((key) => IMPORT_TARGET_MOVEMENTS[key].every((m) => IMPORT_VEX_HANDOFF_MOVEMENTS.includes(m)));
+    expect(handoff).toEqual(['inventory_batches', 'wallets_opening', 'layaway_opening']);
+  });
+
+  it('orden de carga: bodegas antes de todo stock, lotes con el stock, balance antes de los saldos, saldos antes de planes y reservas', () => {
+    for (const stock of ['products', 'inventory_batches', 'inventory_adjustments', 'org_inventory_adjustments', 'serial_numbers', 'purchase_orders'] as const) {
+      expect(at('locations')).toBeLessThan(at(stock));
+    }
+    expect(at('inventory_batches')).toBe(at('inventory_adjustments') - 1);
+    expect(at('opening_balances')).toBeLessThan(at('wallets_opening'));
+    expect(at('wallets_opening')).toBeLessThan(at('layaway_opening'));
+    expect(at('wallets_opening')).toBeLessThan(at('bookings_opening'));
+    for (const stock of ['products', 'inventory_adjustments'] as const) expect(at(stock)).toBeLessThan(at('layaway_opening'));
+    expect(at('services')).toBeLessThan(at('bookings_opening'));
+  });
+
+  it('el orden de los destinos de antes no cambia', () => {
+    expect(IMPORT_TARGET_KEYS.filter((key) => !(O6 as readonly string[]).includes(key))).toEqual([
+      'chart_of_accounts', 'suppliers', 'customers', 'memberships', 'crm_segment_members', 'employees', 'products',
+      'service_stations', 'services', 'menu_items', 'recipes', 'price_tier_overrides', 'serial_numbers', 'product_images_zip',
+      'rooms', 'inventory_adjustments', 'org_inventory_adjustments', 'purchase_orders', 'expenses', 'bank_statement',
+      'receivables_opening', 'payables_opening', 'opening_balances', 'journal_entries', 'document_lines', 'received_documents_xml',
+    ]);
+  });
+
+  it('orden topológico: quien arrastra a otro al deshacer siempre carga antes que él', () => {
+    for (const [parent, children] of Object.entries(IMPORT_REVERT_DEPENDENCIES)) {
+      if (!isImportTargetKey(parent)) continue;
+      for (const child of children) {
+        expect({ parent, child, before: at(parent) < at(child as ImportTargetKey) }).toEqual({ parent, child, before: true });
+      }
+    }
+  });
+
+  it('deshacer: qué arrastra cada padre de los cinco, y el balance avisa de lo cargado sin asiento', () => {
+    const parentsOf = (key: ImportRevertNode) =>
+      (Object.keys(IMPORT_REVERT_DEPENDENCIES) as ImportRevertNode[]).filter((p) => IMPORT_REVERT_DEPENDENCIES[p].includes(key)).sort();
+    expect(IMPORT_REVERT_DEPENDENCIES.locations).toEqual([
+      'serial_numbers', 'inventory_batches', 'inventory_adjustments', 'org_inventory_adjustments', 'purchase_orders',
+    ]);
+    expect(IMPORT_REVERT_DEPENDENCIES.inventory_batches).toEqual(['inventory_adjustments']);
+    expect(parentsOf('locations')).toEqual([]);
+    expect(parentsOf('inventory_batches')).toEqual(['locations', 'products']);
+    expect(parentsOf('wallets_opening')).toEqual(['chart_of_accounts', 'customers']);
+    expect(parentsOf('layaway_opening')).toEqual(['chart_of_accounts', 'customers', 'products']);
+    expect(parentsOf('bookings_opening')).toEqual(['customers', 'services']);
+    expect(IMPORT_REVERT_SOFT_DEPENDENCIES.opening_balances).toEqual([
+      'inventory_adjustments', 'org_inventory_adjustments', 'inventory_batches', 'receivables_opening', 'payables_opening', 'wallets_opening', 'layaway_opening',
+    ]);
+  });
+
+  it('lotes y planes separe toman los cerrojos de lo que escribe existencias', () => {
+    for (const key of ['inventory_batches', 'layaway_opening'] as const) {
+      expect(importApplyLockKeys(5, [key])).toEqual(importApplyLockKeys(5, ['inventory_adjustments']));
+    }
+    expect(importApplyLockKeys(5, ['locations', 'wallets_opening', 'bookings_opening'])).toEqual([importApplyLockKey(5)]);
+  });
+
+  it('IMPORT_ARCHIVE_KINDS: todos los de antes, en su orden, más los de §18.3 que faltaban', () => {
+    expect(IMPORT_ARCHIVE_KINDS).toEqual([
+      'historical_sales', 'quotes', 'fixed_assets', 'locations', 'bank_accounts', 'cost_centers', 'payroll_history',
+      'purchases_history', 'payments_history', 'credit_notes', 'inventory_movements', 'cash_sessions', 'lodging_reservations',
+      'commissions', 'settled_receivables', 'coupons', 'promotions', 'crm_records', 'vehicles', 'shipping_rates',
+      'employee_advances', 'layaway_history', 'bookings_history', 'attachments', 'hidden_sheet', 'other',
+    ]);
+    allCopies.forEach((path) => expect({ path, old: read(path).includes('IMPORT_UNSUPPORTED_KINDS') }).toEqual({ path, old: false }));
+  });
+
+  it('topes propios de solo archivo, sin mover los de cargar en módulos', () => {
+    expect(IMPORT_ARCHIVE_MAX_ROWS).toBe(1_000_000);
+    expect(IMPORT_ARCHIVE_MAX_BYTES).toBe(500 * 1024 * 1024);
+    expect([IMPORT_MAX_ROWS, IMPORT_SPLIT_MAX_PARTS, IMPORT_SPLIT_MAX_ROWS]).toEqual([50_000, 2, 100_000]);
+    expect([IMPORT_LIMITS.maxRowsPerRun, IMPORT_LIMITS.maxBytesPerRun]).toEqual([50_000, 150 * 1024 * 1024]);
+  });
+
+  it('ImportSplitView: dos partes con la misma forma de antes, y N partes', () => {
+    const two: ImportSplitView = {
+      group_id: 'g', part: 2, total: 2, requested: true, blocked_by_part: 1,
+      siblings: [{ public_id: 'p', number: 12, part: 1, status: 'applying' }],
+    };
+    expect(JSON.parse(JSON.stringify(two))).toEqual({
+      group_id: 'g', part: 2, total: 2, requested: true, blocked_by_part: 1,
+      siblings: [{ public_id: 'p', number: 12, part: 1, status: 'applying' }],
+    });
+    // Not literals any more: seven monthly parts fit.
+    const parts: number = 7;
+    const many: ImportSplitView = { ...two, part: parts, total: parts, blocked_by_part: parts - 1, siblings: [] };
+    expect([many.part, many.total, many.blocked_by_part]).toEqual([7, 7, 6]);
+    expect(read(SHARED_FILES[0].canonical)).not.toMatch(/part: 1 \| 2|total: 2;/);
+  });
+
+  it('tarjeta de anticipos: una por cuenta, con cuatro respuestas y lo que falta en cada una', () => {
+    expect(IMPORT_DECISION_KINDS).toContain('opening_includes_advances');
+    expect(IMPORT_OPENING_ADVANCES_ANSWERS).toEqual(['both', 'wallets', 'layaway', 'none']);
+    // Balance of 100.000 against 50.000 and 120.000: none matches; two answers fall short.
+    const details: ImportOpeningAdvancesDetails = {
+      account_code: '280505', account_name: 'Anticipos de clientes',
+      balance: 100_000, wallets: 50_000, layaway: 120_000, total: 170_000, difference: -70_000,
+      missing: { both: 70_000, layaway: 20_000 },
+    };
+    expect(details.total).toBe(details.wallets + details.layaway);
+    expect(IMPORT_ACCOUNTING_SOURCE_TYPES).toEqual(expect.arrayContaining(['import_opening_wallet', 'import_opening_layaway']));
   });
 });
 

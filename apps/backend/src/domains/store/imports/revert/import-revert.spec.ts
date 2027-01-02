@@ -41,7 +41,7 @@ import type { ImportTargetRegistry } from '../registry/import-target-registry';
 import type { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from './import-revert-interrupted';
 import { importRevertRecordRows, importRevertRecords } from './import-revert-records';
-import { IMPORT_REVERT_REASONS, importRevertMessageText } from './import-revert-words';
+import { IMPORT_REVERT_REASONS, USED_IN_OTHER_STORE_KEY, importRevertMessageText, importRevertTargetText } from './import-revert-words';
 import { ImportRevertsController } from './import-reverts.controller';
 import type { RevertItemReference } from './posterior-activity.probe';
 import {
@@ -61,11 +61,13 @@ import {
   type ImportRevertItemMark,
   type ImportRevertJobData,
   type ImportRevertRow,
+  type ImportRevertEntrySources,
   type ImportRevertRunRow,
   type ImportRevertStatus,
   type ImportRevertTableInfo,
   type ImportRevertProbeCtx,
   type ImportRevertTxCtx,
+  REVERT_NUMBERING_BACKOFF_MS,
 } from './import-revert.service';
 import { IMPORT_REVERT_MAX_ATTEMPTS, ImportRevertRecovery, ImportRevertRunner, type ImportRevertOutcome } from './import-revert.runner';
 
@@ -141,8 +143,15 @@ class MemoryRevertStore extends ImportRevertStore {
     return new Map(this.tablesMap);
   }
 
-  async affectedStoreIds() {
-    return [];
+  /** Stores of the warehouses an organization run still has to undo in, by item. */
+  readonly places = new Map<number, number>();
+
+  async affectedStoreIds(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[] | null) {
+    return [...new Set([...this.places].filter(([id]) => !ids || ids.includes(id)).map(([, store]) => store))];
+  }
+
+  async storeNames(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[]) {
+    return new Map(ids.map((id) => [id, `Tienda ${id}`]));
   }
 
   async liveItems(
@@ -176,6 +185,13 @@ class MemoryRevertStore extends ImportRevertStore {
       if (!['blocked', 'failed'].includes(item.revert_status) || (revertId !== null && item.revert_id === revertId)) continue;
       Object.assign(item, { revert_status: 'pending', revert_reason: null, revert_message: null, revert_ref: null, revert_id: null });
     }
+  }
+
+  async reviveItems(_db: ImportApplyDb, run: ImportRevertRunRow, ids: readonly number[]) {
+    for (const id of ids) Object.assign(this.item(id), { revert_status: 'pending', revert_reason: null, revert_message: null, revert_ref: null, revert_id: null, reverted_at: null });
+    const row = this.state.runs.get(run.id);
+    if (row?.status === 'reverted') row.status = 'partially_reverted';
+    return structuredClone(row ?? run);
   }
 
   async effects(_db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[]) {
@@ -232,6 +248,11 @@ class MemoryRevertStore extends ImportRevertStore {
   closed: Record<number, { by: string | null; reason: string | null }> = {};
   written: { kind: 'adjustment' | 'entry'; total: number; first: { id: number; number: string | null }[] }[] = [];
 
+  readonly facts = new Map<number, { entry_number: string; month: string; amount: string }>();
+  async entryFacts(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[]) {
+    return new Map(ids.flatMap((id) => (this.facts.has(id) ? [[id, this.facts.get(id)!] as const] : [])));
+  }
+
   async names(_db: ImportApplyDb, _run: ImportRevertRunRow, products: readonly number[], sizes: readonly number[]) {
     const pick = (from: Record<number, string>, ids: readonly number[]) =>
       new Map(ids.flatMap((id): [number, string][] => (from[id] ? [[id, from[id]]] : [])));
@@ -244,6 +265,17 @@ class MemoryRevertStore extends ImportRevertStore {
 
   async documents(_db: ImportApplyDb, _run: ImportRevertRunRow, kinds: readonly ('adjustment' | 'entry')[]) {
     return this.written.filter(({ kind }) => kinds.includes(kind));
+  }
+
+  /** Numbers of the posted entries, by id. */
+  posted: Record<number, string> = {};
+  /** The entry each stock adjustment booked. */
+  bookedBy: Record<number, number> = {};
+  sameDate = true;
+  async entries(_db: ImportApplyDb, _run: ImportRevertRunRow, { ids, adjustments }: ImportRevertEntrySources) {
+    const booked = adjustments.flatMap((id) => (this.bookedBy[id] ? [this.bookedBy[id]] : []));
+    const first = [...ids, ...booked].flatMap((id) => (this.posted[id] ? [{ id, number: this.posted[id] }] : []));
+    return first.length > 0 ? { total: first.length, first, same_date: this.sameDate } : null;
   }
 
   async handOver(_db: ImportApplyDb, run: ImportRevertRunRow, fromJobId: string | null, toJobId: string, now: Date) {
@@ -472,7 +504,7 @@ class MissingJobs extends ImportApplyJobProbe {
 
 /** A fake adapter: probes from `blocked`, undoes by deleting `entity:id`. */
 class FakeHandler implements ImportRevertHandler {
-  revertUnit?: 'item' | 'target';
+  revertUnit?: 'item' | 'target' | 'page';
   readonly blocked = new Map<number, Omit<LaterActivity, 'item_id'>>();
   readonly errors = new Map<number, unknown[]>();
   readonly outcomes = new Map<number, Partial<RevertOutcome>>();
@@ -481,6 +513,8 @@ class FakeHandler implements ImportRevertHandler {
   /** Own items of the run that use the key item: like `own_items`, one left blocked or failed keeps it. */
   readonly usedBy = new Map<number, number[]>();
   revertApprovalState?: ImportRevertHandler['revertApprovalState'];
+  scopeActivity?: ImportRevertHandler['scopeActivity'];
+  revertPermissions?: ImportRevertHandler['revertPermissions'];
   revertRejections?: ImportRevertHandler['revertRejections'];
   requestRevertApprovals?: (items: ImportRunItem[]) => Promise<{ required: number; approved: number; rejected: number; pending: number }>;
 
@@ -532,7 +566,7 @@ class Harness {
   readonly queue = new MemoryQueue();
   readonly tx = new MemoryTransactions(this.store);
   readonly handlers = new Map<ImportTargetKey, FakeHandler>();
-  readonly registry = { get: (key: ImportTargetKey) => this.handlers.get(key) ?? null } as unknown as ImportTargetRegistry;
+  readonly registry = { get: (key: ImportTargetKey) => this.handlers.get(key) ?? null, list: () => [...this.handlers.values()] } as unknown as ImportTargetRegistry;
   readonly notify = jest.fn(async (_input: unknown): Promise<{ status: string }[]> => [{ status: 'delivered' }]);
   readonly interrupted = new MemoryInterrupted();
   readonly hooks = { afterMove: jest.fn(async (_move: ImportRunMove) => undefined) };
@@ -546,6 +580,8 @@ class Harness {
     { notify: this.notify } as unknown as NotificationDispatcher,
     this.interrupted,
     this.hooks as never,
+    undefined,
+    this.perms,
   );
   readonly runner = new ImportRevertRunner(
     this.engine,
@@ -1070,6 +1106,30 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(await sheetOf(await h.admin(() => h.service.latestBlockedFile(RUN_UUID)))).toEqual(rows);
   });
 
+  /** Como dueño que deshace, quiero ver qué cliente quedó bloqueado por su nombre, no por su documento. */
+  it('un cliente persona y uno empresa se nombran por su nombre, en la vista previa y en la descarga; sin permiso de clientes, no (u5-36)', async () => {
+    const h = loaded(1, 0);
+    const customers = h.table('customers');
+    const data = [
+      { document_type: 'CC', document_number: '1020304050', first_name: 'Ana', last_name: 'Pérez', legal_name: null, email: 'ana@tienda.co' },
+      { document_type: 'NIT', document_number: '900123456', first_name: null, last_name: null, legal_name: 'Ferretería El Tornillo SAS' },
+      { document_type: 'CC', document_number: '77', first_name: ' Luz ', last_name: null },
+      { document_type: 'CC', document_number: '88' },
+    ];
+    for (const [i, after] of data.entries()) {
+      h.addItem(customers, 50 + i, 'customers', i + 1, { after });
+      h.handler('customers').blocked.set(50 + i, { reason: 'changed_after_import' });
+    }
+    const request = { scope: 'modules', modules: ['customers'] } as const;
+    const names = ['Ana Pérez', 'Ferretería El Tornillo SAS', 'Luz', '88'];
+    expect((await see(h, request as any)).blocked_records?.map((r) => r.label)).toEqual(names);
+    const file = async (fn: () => Promise<any>) => (await sheetOf(await fn())).slice(1).map((r) => r[4]);
+    expect(await file(() => h.admin(() => h.service.blockedFile(RUN_UUID, request as any)))).toEqual(names);
+
+    const blind = await h.as({ permissions: [IMPORT_PERMISSIONS.revert] }, () => h.service.preview(RUN_UUID, request as any));
+    expect(blind.preview.blocked.map((b) => b.label)).toEqual([1, 2, 3, 4].map((id) => `Clientes #${id}`));
+  });
+
   it('only the blocked of the chosen modules', async () => {
     const h = loaded(3, 1);
     h.addItem(h.table('customers'), 50, 'customers', 1, { after: { name: 'Ana' } });
@@ -1310,6 +1370,14 @@ describe('what stays, and who said no (u5-22)', () => {
     for (const [, key, text] of texts) expect(importRevertMessageText(key, null)).toBe(text);
   });
 
+  it('before the first undo a purchase or an expense in use already says where to manage it (u5-26)', () => {
+    expect(importRevertTargetText('purchase_orders', 'used_downstream')).toContain('desde Compras');
+    expect(importRevertTargetText('expenses', 'used_downstream')).toContain('desde Gastos');
+    expect(importRevertTargetText('expenses', 'payment_registered')).toBe('Ya se pagó; gestiónalo desde Gastos');
+    expect(importRevertTargetText('purchase_orders', 'window_expired')).toBeUndefined();
+    expect(importRevertTargetText('products', 'used_downstream')).toBeUndefined();
+  });
+
   it('every key an adapter stores has its text, or says nothing its reason does not', () => {
     const files = (dir: string): string[] =>
       readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -1324,11 +1392,13 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(said.sort()).toEqual([
       // Undone or failed: they are never in the list of what stays.
       'imports.revert.bank_statement.removed',
+      'imports.revert.bookings.cancelled',
       'imports.revert.crm_segment_members.removed',
       'imports.revert.employees.restored',
       'imports.revert.employees.reverted',
       'imports.revert.expenses.cancelled',
       'imports.revert.failed',
+      'imports.revert.locations.deactivated',
       'imports.revert.price_tier_overrides.removed',
       'imports.revert.price_tier_overrides.restored',
       'imports.revert.product_images_zip.removed',
@@ -1352,7 +1422,7 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(importRevertMessageText('imports.revert.stock.entry_without_entity', null)).toContain('Contabilidad');
   });
 
-  it('a preview of a large load is read in pages of 500; the undo keeps its own of 100 (u5-22)', async () => {
+  it('a preview of a large load is read in pages of 500, and so is what the undo asks before it starts (u5-22, u6-12)', async () => {
     const h = loaded(1_200, 2);
     const read = jest.spyOn(h.handler('products'), 'laterActivity');
     const sizes = () => read.mock.calls.map(([items]) => items.length);
@@ -1360,10 +1430,12 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(sizes()).toEqual([500, 500, 200]);
     read.mockClear();
     await h.undo({ scope: 'all' });
-    expect(Math.max(...sizes())).toBe(100);
+    // First the read of everything; what it undoes goes in transactions of a few.
+    expect(sizes().slice(0, 3)).toEqual([500, 500, 200]);
+    expect(Math.max(...sizes().slice(3))).toBeLessThanOrEqual(100);
   });
 
-  it('the pages of one preview share what is the same for all of them; another preview and the undo read it again (u5-22)', async () => {
+  it('the pages of one preview share what is the same for all of them; another preview and each transaction of the undo read it again (u5-22)', async () => {
     const h = loaded(1_200, 2);
     const read = jest.spyOn(h.handler('products'), 'laterActivity');
     const shared = () => read.mock.calls.map(([, ctx]) => (ctx as ImportRevertProbeCtx).shared);
@@ -1374,9 +1446,16 @@ describe('what stays, and who said no (u5-22)', () => {
     read.mockClear();
     await see(h);
     expect(shared().every((s) => s !== undefined && s !== first)).toBe(true);
+    const previews = new Set([first, ...shared()]);
     read.mockClear();
     await h.undo({ scope: 'all' });
-    expect(new Set(shared())).toEqual(new Set([undefined]));
+    // Each transaction has its own, never the one of a preview nor of another transaction, and no effect is taken for known (u6-12).
+    const own = shared().filter((s) => s !== undefined);
+    expect(own.length).toBeGreaterThan(1);
+    expect(new Set(own).size).toBe(own.length);
+    expect(own.some((s) => previews.has(s))).toBe(false);
+    const undone = read.mock.calls.flatMap(([items]) => items.map((i) => i.id));
+    expect(own.every((s) => s.effectsOf(undone.slice(0, 1)) === null)).toBe(true);
   });
 
   it('a preview after an undo reads the records of the import once, not once more to tell how it was left (u5-22)', async () => {
@@ -1708,6 +1787,70 @@ describe('trying again what stayed (§9.5 «Reintentar los bloqueados»)', () =>
   });
 });
 
+describe('Entries an undo reverses, said before (u5-06, §14.4)', () => {
+  function books(h: Harness) {
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    const receivables = h.table('receivables_opening');
+    h.addItem(receivables, 2, 'receivables_opening', 900);
+    h.effect(2, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_id: 701, ref_status: 'posted' });
+    h.addItem(receivables, 3, 'receivables_opening', 901);
+    h.effect(3, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'receivables_opening', ref_id: 901, ref_status: 'skipped_by_decision' });
+    h.store.posted = { 700: 'AE-2026-000451', 701: 'AE-2026-000452', 901: 'AE-de-otra-cosa' };
+  }
+
+  it('the balance and the receivable with entry; not the one loaded without entry', async () => {
+    const h = new Harness();
+    books(h);
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(preview.entries).toEqual({
+      total: 2,
+      first: [{ id: 700, number: 'AE-2026-000451' }, { id: 701, number: 'AE-2026-000452' }],
+      same_date: true,
+    });
+  });
+
+  /** As the stock adapter leaves its effect: it knows the adjustment, never the entry. */
+  function stock(h: Harness) {
+    const table = h.table('inventory_adjustments');
+    for (const [id, adjustment] of [[4, 500], [5, 501], [6, 502]]) {
+      h.addItem(table, id, 'inventory_adjustments', adjustment);
+      h.effect(id, {
+        kind: 'accounting_entry' as ImportRunEffect['kind'],
+        ref_table: 'inventory_adjustments',
+        ref_id: adjustment,
+        ref_status: id === 6 ? 'skipped_by_decision' : 'pending',
+      });
+    }
+    h.store.bookedBy = { 500: 800, 501: 801 };
+    Object.assign(h.store.posted, { 800: 'AE-2026-000500', 801: 'AE-2026-000501' });
+  }
+
+  it('the ones the stock booked count too, with the balance or on their own; not the ones that stay', async () => {
+    const h = new Harness();
+    books(h);
+    stock(h);
+    const all = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(all.preview.entries).toEqual(expect.objectContaining({ total: 4, first: ['AE-2026-000451', 'AE-2026-000452', 'AE-2026-000500', 'AE-2026-000501'].map((number) => expect.objectContaining({ number })) }));
+    const only = () => h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['inventory_adjustments'] }));
+    expect((await only()).preview.entries).toEqual(expect.objectContaining({ total: 2, first: ['AE-2026-000500', 'AE-2026-000501'].map((number) => expect.objectContaining({ number })) }));
+    h.handler('inventory_adjustments').blocked.set(4, { reason: 'stock_moved_after' });
+    expect((await only()).preview.entries?.first).toEqual([{ id: 801, number: 'AE-2026-000501' }]);
+  });
+
+  it('neither the one that stays, nor for who cannot open the entries', async () => {
+    const h = new Harness();
+    books(h);
+    h.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(only.preview.entries?.first).toEqual([{ id: 701, number: 'AE-2026-000452' }]);
+    const blind = await h.as({ permissions: [IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.revert, IMPORT_PERMISSIONS.read] }, () =>
+      h.service.preview(RUN_UUID, { scope: 'all' }),
+    );
+    expect(blind.preview).not.toHaveProperty('entries');
+  });
+});
+
 describe('D17 soft dependents (§9.5)', () => {
   function balance(h: Harness) {
     h.addRun();
@@ -1725,9 +1868,10 @@ describe('D17 soft dependents (§9.5)', () => {
     const h = new Harness();
     balance(h);
     const plain = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    const [notice] = plain.preview.notices;
     expect(plain.preview.soft_dependencies).toEqual([
-      { target: 'inventory_adjustments', count: 1, direction: 'opening_only' },
-      { target: 'receivables_opening', count: 1, direction: 'opening_only' },
+      { target: 'inventory_adjustments', count: 1, direction: 'opening_only', notice },
+      { target: 'receivables_opening', count: 1, direction: 'opening_only', notice },
     ]);
     expect(plain.preview.to_revert).toBe(1);
     const ticked = await h.admin(() =>
@@ -1749,16 +1893,185 @@ describe('D17 soft dependents (§9.5)', () => {
     expect(await h.undo({ scope: 'modules', modules: ['opening_balances'], include_soft: true })).toBe('reverted');
   });
 
+  it('all marked, but the balance stays: what it included goes, and it is said without offering the balance', async () => {
+    const h = new Harness();
+    balance(h);
+    h.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(preview.soft_dependencies).toEqual([]);
+    expect(preview.notices).toEqual([
+      'El balance seguirá mostrando este inventario y esta cartera por $120.000.000 aunque los deshagas: ajústalo con un asiento.',
+    ]);
+    // Already gone: there is no balance left to show anything.
+    h.handler('opening_balances').blocked.set(1, { reason: 'not_found' });
+    expect((await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([]);
+  });
+
+  it('the balance goes and part of what it included stays: it is said, with what stays (u5-38)', async () => {
+    const h = new Harness();
+    balance(h);
+    h.addItem(h.table('inventory_adjustments'), 4, 'inventory_adjustments', 501);
+    h.effect(4, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision', amount: '30000000' });
+    h.handler('inventory_adjustments').blocked.set(2, { reason: 'stock_moved_after' });
+    const all = () => h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    const stays =
+      'Al deshacer el balance, contabilidad ya no tendrá este inventario por $120.000.000, que se queda porque no se puede deshacer: ajústalo con un asiento.';
+    const { preview } = await all();
+    expect([preview.to_revert, preview.blocked_total, preview.soft_dependencies]).toEqual([3, 1, []]);
+    expect(preview.notices).toEqual([stays]);
+    h.handler('receivables_opening').blocked.set(3, { reason: 'payment_registered' });
+    expect((await all()).preview.notices).toEqual([
+      'Al deshacer el balance, contabilidad ya no tendrá este inventario ni esta cartera por $120.000.000, que se quedan porque no se pueden deshacer: ajústalo con un asiento.',
+    ]);
+    // Already gone by hand: nothing of it stays.
+    h.handler('receivables_opening').blocked.delete(3);
+    h.handler('inventory_adjustments').blocked.set(2, { reason: 'not_found' });
+    expect((await all()).preview.notices).toEqual([]);
+  });
+
+  it('only Stock, all of it waiting for approval: its warning and its box too (u5-38)', async () => {
+    const h = new Harness();
+    balance(h);
+    h.handler('inventory_adjustments').blocked.set(2, { reason: 'approval_required' });
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['inventory_adjustments'] }));
+    const notice =
+      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.';
+    expect(only.preview.to_revert).toBe(0);
+    expect(only.preview.soft_dependencies).toEqual([
+      { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['inventory_adjustments'], notice },
+    ]);
+    expect(only.preview.notices[0]).toBe(notice);
+    // With the balance too, what waits is not told as something that stays.
+    const all = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(all.preview.notices.filter((text) => text.includes('balance'))).toEqual([]);
+  });
+
+  it('only the balance, and it stays: no «si deshaces solo el balance» nor its box, unless it is ticked (u5-38)', async () => {
+    const h = new Harness();
+    balance(h);
+    h.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const of = (include_soft?: boolean) =>
+      h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'], ...(include_soft ? { include_soft } : {}) }));
+    const plain = await of();
+    expect([plain.preview.to_revert, plain.preview.blocked_total]).toEqual([0, 1]);
+    expect([plain.preview.soft_dependencies, plain.preview.notices]).toEqual([[], []]);
+    const ticked = await of(true);
+    expect(ticked.preview.to_revert).toBe(2);
+    expect(ticked.preview.soft_dependencies).toEqual([
+      { target: 'inventory_adjustments', count: 1, direction: 'opening_only' },
+      { target: 'receivables_opening', count: 1, direction: 'opening_only' },
+    ]);
+    expect(ticked.preview.notices).toEqual([
+      'El balance seguirá mostrando este inventario y esta cartera por $120.000.000 aunque los deshagas: ajústalo con un asiento.',
+    ]);
+  });
+
+  /** A balance and two customer balances of $50.000 it already included. */
+  function balanceAndWallets(h: Harness) {
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    const wallets = h.table('wallets_opening');
+    for (const id of [2, 3]) {
+      h.addItem(wallets, id, 'wallets_opening', 500 + id);
+      h.effect(id, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'wallet_transactions', ref_id: 500 + id, ref_status: 'skipped_by_decision', amount: '50000' });
+    }
+  }
+
+  it('customer balances without entry (u6-09): counted when only the balance goes, named when only they go', async () => {
+    const h = new Harness();
+    balanceAndWallets(h);
+    const balanceOnly = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    expect(balanceOnly.preview.notices).toEqual([
+      '2 saldos a favor de clientes se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+    ]);
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['wallets_opening'] }));
+    expect(only.preview.notices).toEqual([
+      'El balance seguirá mostrando estos saldos a favor de clientes por $100.000 aunque los deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.',
+    ]);
+  });
+
+  it('layaway plans loaded without entry are named next to the balances of customers (u6-10)', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    for (const [id, target] of [[2, 'wallets_opening'], [3, 'layaway_opening']] as const) {
+      h.addItem(h.table(target), id, target, 500 + id);
+      h.effect(id, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'layaway_plans', ref_id: 500 + id, ref_status: 'skipped_by_decision', amount: '50000' });
+    }
+    const balanceOnly = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    expect(balanceOnly.preview.notices).toEqual([expect.stringMatching(/^1 saldo a favor de un cliente y 1 plan separe se cargaron sin asiento/)]);
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['layaway_opening'] }));
+    expect(only.preview.notices).toEqual([expect.stringMatching(/^El balance seguirá mostrando .*plan(es)? separe por \$50\.000/)]);
+  });
+
+  it('customer balances that stay while the balance goes are said; and a balance that stays is not counted against them', async () => {
+    const h = new Harness();
+    balanceAndWallets(h);
+    const all = () => h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    h.handler('wallets_opening').blocked.set(2, { reason: 'used_downstream' }).set(3, { reason: 'used_downstream' });
+    expect((await all()).preview.notices).toEqual([
+      'Al deshacer el balance, contabilidad ya no tendrá estos saldos a favor de clientes por $100.000, que se quedan porque no se pueden deshacer: ajústalo con un asiento.',
+    ]);
+    // With stock and portfolio that stay too, the three are listed.
+    h.addItem(h.table('inventory_adjustments'), 4, 'inventory_adjustments', 600);
+    h.addItem(h.table('receivables_opening'), 5, 'receivables_opening', 900);
+    for (const id of [4, 5]) h.effect(id, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision', amount: '50000' });
+    h.handler('inventory_adjustments').blocked.set(4, { reason: 'stock_moved_after' });
+    h.handler('receivables_opening').blocked.set(5, { reason: 'payment_registered' });
+    expect((await all()).preview.notices).toEqual([
+      'Al deshacer el balance, contabilidad ya no tendrá este inventario, esta cartera ni estos saldos a favor de clientes por $200.000, que se quedan porque no se pueden deshacer: ajústalo con un asiento.',
+    ]);
+
+    const held = new Harness();
+    balanceAndWallets(held);
+    held.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const only = await held.admin(() => held.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    expect(only.preview.notices).toEqual([]);
+    expect((await held.admin(() => held.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([
+      'El balance seguirá mostrando estos saldos a favor de clientes por $100.000 aunque los deshagas: ajústalo con un asiento.',
+    ]);
+
+    // Layaway plans that stay are named with the balances of customers (u6-10).
+    const plans = new Harness();
+    balanceAndWallets(plans);
+    plans.addItem(plans.table('layaway_opening'), 4, 'layaway_opening', 600);
+    plans.effect(4, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'layaway_plans', ref_id: 600, ref_status: 'skipped_by_decision', amount: '50000' });
+    plans.handler('wallets_opening').blocked.set(2, { reason: 'used_downstream' }).set(3, { reason: 'used_downstream' });
+    plans.handler('layaway_opening').blocked.set(4, { reason: 'payment_registered' });
+    expect((await plans.admin(() => plans.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([
+      'Al deshacer el balance, contabilidad ya no tendrá estos saldos a favor de clientes ni estos planes separe por $150.000, que se quedan porque no se pueden deshacer: ajústalo con un asiento.',
+    ]);
+  });
+
+  it('stock of the organization is stock too: undone alone, or with the balance held, it is named', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    h.addItem(h.table('org_inventory_adjustments'), 2, 'inventory_adjustments', 500);
+    h.effect(2, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision', amount: '120000000' });
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['org_inventory_adjustments'] }));
+    expect(only.preview.notices).toEqual([
+      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.',
+    ]);
+    h.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const all = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(all.preview.notices).toEqual([
+      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento.',
+    ]);
+  });
+
   it('undoing only Stock with D17 = «Sí» warns the other way and the balance stays posted', async () => {
     const h = new Harness();
     balance(h);
     const { preview } = await h.admin(() =>
       h.service.preview(RUN_UUID, { scope: 'modules', modules: ['inventory_adjustments'] }),
     );
-    expect(preview.soft_dependencies).toEqual([{ target: 'opening_balances', count: 1, direction: 'subledger_only' }]);
-    expect(preview.notices).toEqual([
-      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.',
+    const notice =
+      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.';
+    expect(preview.soft_dependencies).toEqual([
+      { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['inventory_adjustments'], notice },
     ]);
+    expect(preview.notices).toEqual([notice]);
     const portfolio = await h.admin(() =>
       h.service.preview(RUN_UUID, { scope: 'modules', modules: ['receivables_opening'] }),
     );
@@ -1840,6 +2153,34 @@ describe('job: transactions, retries and pages', () => {
     expect(h.handler('journal_entries').calls.map((c) => c.attempt)).toEqual([1, 2]);
   });
 
+  it('entries of another store that keep taking the number: short retries first, then the usual three (u5-37)', async () => {
+    const attempts = REVERT_NUMBERING_BACKOFF_MS.length + IMPORT_LIMITS.p2034MaxRetries;
+    const undo = async (errors: () => Error[]) => {
+      const h = new Harness();
+      h.addRun();
+      h.addItem(h.table('journal_entries'), 1, 'journal_entries', 800);
+      h.handler('journal_entries').errors.set(1, errors());
+      await h.undo({ scope: 'all' });
+      return { h, calls: h.handler('journal_entries').calls.length, waited: h.clock.now() - NOW };
+    };
+    const sum = (ms: readonly number[]) => ms.reduce((a, b) => a + b, 0);
+
+    const busy = await undo(() => Array.from({ length: attempts }, numberingError));
+    expect(busy.h.statuses([1])).toEqual(['1:reverted']);
+    expect(busy.calls).toBe(attempts + 1);
+    expect(busy.waited).toBe(sum(REVERT_NUMBERING_BACKOFF_MS) + 2000 + 4000 + 8000);
+
+    const never = await undo(() => Array.from({ length: attempts + 1 }, numberingError));
+    expect(never.h.statuses([1])).toEqual(['1:failed']);
+    expect(never.h.store.item(1).revert_message).toBe(IMPORT_REVERT_MESSAGE_KEYS.retries_exhausted);
+    expect(never.calls).toBe(attempts + 1);
+
+    // A serialization conflict in between keeps its own three.
+    const mixed = await undo(() => [serializationError(), numberingError(), serializationError(), serializationError(), serializationError()]);
+    expect(mixed.h.statuses([1])).toEqual(['1:failed']);
+    expect(mixed.waited).toBe(2000 + REVERT_NUMBERING_BACKOFF_MS[0] + 4000 + 8000);
+  });
+
   it('a rollback error with a typed reason blocks the item (u3-05) without touching the rest', async () => {
     const h = new Harness();
     h.addRun();
@@ -1854,6 +2195,107 @@ describe('job: transactions, retries and pages', () => {
     expect(h.statuses([1, 2])).toEqual(['1:blocked/stock_moved_after', '2:reverted']);
     // Rolled back: the record the adapter deleted before throwing is back.
     expect(h.store.state.alive.has('inventory_adjustments:600')).toBe(true);
+  });
+
+  it('a block about an entry says month, entry, value and the way out: in the preview and in what the undo leaves (PERLA-U311 Q5)', async () => {
+    const h = new Harness();
+    h.addRun();
+    const journal = h.table('journal_entries');
+    h.addItem(journal, 1, 'journal_entries', 600);
+    h.addItem(journal, 2, 'journal_entries', 601);
+    h.store.facts.set(77, { entry_number: 'AE-77', month: 'Octubre 2026', amount: '$1.000' });
+    const handler = h.handler('journal_entries');
+    const ref = { ref_table: 'accounting_entries', ref_id: 77 };
+    handler.blocked.set(1, { reason: 'period_closed', message_key: 'imports.revert.entry.stock_period_closed', ref });
+    const said = async () => (await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.blocked_records!.map((b) => b.message);
+    expect(await said()).toEqual([expect.stringMatching(/AE-77 por \$1\.000.*Octubre 2026.*Deshaz primero la importación del inventario y después estos asientos, o reabre Octubre 2026/)]);
+    // Found by the writer: the error carries the same key and entry.
+    handler.errors.set(2, [Object.assign(new Error('x'), { name: 'InitialStockBlockedError', reason: 'period_closed', message_key: 'imports.revert.entry.own_month_closed', ref })]);
+    await h.undo({ scope: 'all' });
+    expect(h.statuses([1, 2])).toEqual(['1:blocked/period_closed', '2:blocked/period_closed']);
+    expect(h.store.state.items.get(2)).toMatchObject({ revert_message: 'imports.revert.entry.own_month_closed', revert_ref: ref });
+  });
+
+  it('QUI-1471 · a row another store uses stays and says in which one, on screen and in the file; the rest is undone', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    h.addItem(customers, 1, 'customers', 600);
+    h.addItem(customers, 2, 'customers', 601);
+    h.handler('customers').blocked.set(1, { reason: 'used_downstream', message_key: USED_IN_OTHER_STORE_KEY, ref: { ref_table: 'stores', ref_id: 22 } });
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    const text = 'No se puede deshacer: se usa en otra tienda «Tienda 22»';
+    expect([preview.to_revert, preview.blocked_records!.map((b) => b.message)]).toEqual([1, [text]]);
+    const book = new Workbook();
+    await book.xlsx.load((await h.admin(() => h.service.blockedFile(RUN_UUID, { scope: 'all' }))).buffer as never);
+    expect(book.worksheets[0].getRow(2).getCell(6).value).toBe(text);
+  });
+
+  it('the number, the month and the value of an entry, only for who can read the entries: on screen, in the file and in the notices (PERLA-U311 Q5)', async () => {
+    const h = new Harness();
+    h.addRun();
+    const journal = h.table('journal_entries');
+    h.addItem(journal, 1, 'journal_entries', 600);
+    h.addItem(journal, 2, 'journal_entries', 601);
+    h.store.facts.set(77, { entry_number: 'AE-77', month: 'Octubre 2026', amount: '$1.000' });
+    const handler = h.handler('journal_entries');
+    handler.blocked.set(1, { reason: 'period_closed', message_key: 'imports.revert.entry.own_month_closed', ref: { ref_table: 'accounting_entries', ref_id: 77 } });
+    const notices = jest.fn(async (_run: unknown, _undoing: unknown, _db: unknown, may_read?: boolean) => [may_read ? 'con valor' : 'sin valor']);
+    Object.assign(handler, { revertNotices: notices });
+    const undoes = ['store:imports:use', 'store:imports:revert', 'store:accounting:journal_entries:void'];
+    const seen = async (...more: string[]) => {
+      const user = { permissions: [...undoes, ...more] };
+      const { preview } = await h.as(user, () => h.service.preview(RUN_UUID, { scope: 'all' }));
+      const book = new Workbook();
+      await book.xlsx.load((await h.as(user, () => h.service.blockedFile(RUN_UUID, { scope: 'all' }))).buffer as never);
+      return { screen: preview.blocked_records![0].message, file: String(book.worksheets[0].getRow(2).getCell(6).value), notices: preview.notices.filter((n) => n.endsWith('valor')) };
+    };
+    const generic = 'Mueve inventario y su mes está cerrado: reábrelo en Contabilidad y vuelve a deshacer';
+    expect(await seen()).toEqual({ screen: generic, file: generic, notices: ['sin valor'] });
+    const whole = expect.stringMatching(/AE-77 por \$1\.000 es de Octubre 2026/);
+    expect(await seen('store:accounting:journal_entries:read')).toEqual({ screen: whole, file: whole, notices: ['con valor'] });
+  });
+
+  it('the notices of a module know what is undone with it, of every module (u6-09)', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('journal_entries'), 1, 'journal_entries', 600);
+    h.addItem(h.table('wallets_opening'), 2, 'wallets_opening', 700);
+    const notices = jest.fn(async (..._args: unknown[]) => [] as string[]);
+    for (const target of ['journal_entries', 'wallets_opening'] as const) Object.assign(h.handler(target), { revertNotices: notices });
+    const seen = async (request: Parameters<typeof h.service.preview>[1]) => {
+      notices.mockClear();
+      await h.admin(() => h.service.preview(RUN_UUID, request));
+      return notices.mock.calls.map((call) => [call[1], [...(call[4] as number[])].sort()]).sort();
+    };
+    expect(await seen({ scope: 'all' })).toEqual([[[1], [1, 2]], [[2], [1, 2]]]);
+    expect(await seen({ scope: 'modules', modules: ['wallets_opening'] })).toEqual([[[2], [2]]]);
+  });
+
+  it('an undone import with an entry that counts again: only that one is undone, once (PERLA-U311 N1)', async () => {
+    const h = new Harness();
+    h.addRun();
+    const journal = h.table('journal_entries');
+    h.addItem(journal, 1, 'journal_entries', 600);
+    h.addItem(journal, 2, 'journal_entries', 601);
+    const handler = h.handler('journal_entries');
+    let again: number[] = [];
+    Object.assign(handler, { countsAgain: async () => again });
+    await h.undo({ scope: 'all' });
+    expect(h.store.run().status).toBe('reverted');
+    expect(await failure(h.admin(() => h.service.start(RUN_UUID, { scope: 'all' })))).toMatchObject({ errorCode: 'IMPORT_RUN_STATE_CONFLICT' });
+    again = [2];
+    const before = h.store.snapshot();
+    expect((await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview).toMatchObject({ to_revert: 1 });
+    expect(h.store.snapshot()).toEqual(before);
+    handler.calls.length = 0;
+    await h.undo({ scope: 'all' });
+    again = [];
+    expect([handler.calls.flatMap((c) => c.ids), h.statuses([1, 2]), h.store.run().status]).toEqual([[2], ['1:reverted', '2:reverted'], 'reverted']);
+    // Out of time it stays as it is.
+    again = [2];
+    h.clock.advance(10 * DAY);
+    expect(await failure(h.admin(() => h.service.start(RUN_UUID, { scope: 'all' })))).toMatchObject({ errorCode: 'IMPORT_UNDO_WINDOW_CLOSED' });
   });
 
   it('undo in parts twice: completed → partially_reverted → reverted', async () => {
@@ -2100,6 +2542,45 @@ describe('permissions', () => {
     const withVoid = [...permissions, ...(importRevertPermissions('journal_entries') ?? [])];
     await h.as({ permissions: withVoid }, () => h.service.start(RUN_UUID, { scope: 'all' }));
     expect(h.store.run().status).toBe('reverting');
+  });
+
+  it('a permission the module asks for by what this undo moves: 403 in the preview, the start and the job', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('journal_entries'), 1, 'journal_entries', 800);
+    const shared = 'organization:accounting:journal_entries:void';
+    const revertPermissions = jest.fn(async () => [shared]);
+    h.handler('journal_entries').revertPermissions = revertPermissions;
+    const permissions = [IMPORT_PERMISSIONS.revert, IMPORT_PERMISSIONS.read, IMPORT_PERMISSIONS.use, ...(importRevertPermissions('journal_entries') ?? [])];
+    const { preview } = await h.as({ permissions }, () => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(preview.missing_permissions).toEqual([{ target: 'journal_entries' }]);
+    expect(revertPermissions).toHaveBeenCalledWith(expect.objectContaining({ id: h.store.run().id }), [1], expect.anything());
+    const error = await failure(h.as({ permissions }, () => h.service.start(RUN_UUID, { scope: 'all' })));
+    expect([error.getStatus(), error.errorCode]).toEqual([403, 'AUTH_PERM_001']);
+
+    // Taken away between the click and the job: nothing is undone.
+    await h.as({ permissions: [...permissions, shared] }, () => h.service.start(RUN_UUID, { scope: 'all' }));
+    h.perms.granted = permissions;
+    await h.drain();
+    expect(h.handler('journal_entries').calls).toHaveLength(0);
+  });
+
+  it('what only shows with the whole scope: asked once with every item, and the undo leaves them all', async () => {
+    const h = new Harness();
+    h.addRun();
+    const table = h.table('customers');
+    for (let id = 1; id <= 101; id += 1) h.addItem(table, id, 'customers', id);
+    h.handler('customers').blocked.set(7, { reason: 'changed_after_import' });
+    const scopeActivity = jest.fn(async (items: readonly { id: number }[]) => items.map((i) => ({ item_id: i.id, reason: 'period_closed' as const })));
+    h.handler('customers').scopeActivity = scopeActivity;
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(scopeActivity).toHaveBeenCalledTimes(1);
+    expect(scopeActivity.mock.calls[0][0]).toHaveLength(100);
+    expect([preview.to_revert, preview.blocked_total]).toEqual([0, 101]);
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }));
+    await h.drain();
+    expect(h.handler('customers').calls).toHaveLength(0);
+    expect(h.statuses([1, 7, 101])).toEqual(['1:blocked/period_closed', '7:blocked/changed_after_import', '101:blocked/period_closed']);
   });
 
   it("someone else's run: without store:imports:read 403, with it the undo goes", async () => {

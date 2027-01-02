@@ -152,7 +152,7 @@ export interface AccountPayable {
   currency: string;
   issue_date: string;
   due_date: string;
-  status: 'open' | 'partial' | 'overdue' | 'paid' | 'written_off';
+  status: 'open' | 'partial' | 'overdue' | 'paid' | 'written_off' | 'cancelled';
   priority: 'low' | 'normal' | 'high' | 'urgent';
   days_overdue: number;
   last_payment_date?: string;

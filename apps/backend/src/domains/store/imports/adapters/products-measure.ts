@@ -2,6 +2,7 @@ import {
   baseUnitCodeFor,
   convertAmount,
   integerRatio,
+  isMeasurableDimension,
   pricingTypeFor,
   roundUomMoney,
   toStockUnits,
@@ -31,6 +32,8 @@ export const SOLD_BY_UNIT = 'unit';
 const STATED_KEY = '__stated_units';
 /** How the row is loaded; written when it is validated. */
 const MEASURE_KEY = '__measure';
+/** How the row of a product the store keeps in a measure is loaded (u5-60); written when it is validated. */
+export const STOCKED_KEY = '__stocked';
 
 /** Units as `unitOf` names them. */
 export interface StatedUnits {
@@ -45,6 +48,10 @@ export interface StatedUnits {
   column?: 'mixed' | 'both';
   /** «Medida: m» was taken as the size of the product, and may be its unit. */
   size?: string;
+  /** The unit of the quantity is the one the title of the price or of the cost says: nothing says the one of the quantity. */
+  inferred?: true;
+  /** The one of the unit column, in a table without quantities. */
+  unit?: string;
 }
 
 type Separator = ',' | '.';
@@ -56,6 +63,29 @@ type Separator = ',' | '.';
  */
 export type ColumnDecimal = Separator | 'both' | 'mixed' | 'lone' | null;
 
+/**
+ * The stock of a row as the file says it: its quantity in the unit of the
+ * file, and what it is worth with the cost of the file before it is rounded.
+ * The report that compares with the previous system reads it (u6-13).
+ */
+export interface FileStock {
+  quantity: number;
+  /** `null`: the row brings no cost, or nobody knows of which unit it is. */
+  value: number | null;
+}
+
+/** `cost`: per unit of `stock`, without rounding. */
+export const fileStock = (quantity: number, stock: number, cost: number | null): FileStock => ({
+  quantity,
+  value: cost === null ? null : roundUomMoney(stock * cost),
+});
+
+/** A cost of the file per unit of `stock`, without rounding; `null` when it cannot be converted. */
+export function exactCost(cost: number | null, unit: UomRef | null, stock: UomRef): number | null {
+  const ratio = unit ? uomRatio(unit, stock) : null;
+  return cost === null || cost < 0 || ratio === null ? null : cost / ratio;
+}
+
 export interface RowMeasure {
   /** Catalogue codes: the unit of the price and the one of the inventory. */
   unit: string;
@@ -66,6 +96,7 @@ export interface RowMeasure {
   quantity: number | null;
   /** Cost per unit of inventory. */
   cost: number | null;
+  file?: FileStock;
 }
 
 /** `unitOf` → code of `units_of_measure`. The ones without a whole ratio to their base (galón) cannot be sold by. */
@@ -163,17 +194,22 @@ export interface MeasureColumn {
 export function withStatedUnits(data: Record<string, unknown>, columns: readonly MeasureColumn[], use: ColumnDecimal = null): Record<string, unknown> {
   const of = (field: string) => columns.find((c) => c.field === field);
   const quantity = of('stock_quantity');
-  if (!quantity) return data;
-  const cell = parseQuantityCell(quantity.text);
   const free = columns.filter((c) => !c.field);
   const units = free.filter((c) => isUnitTitle(c.header)).map((c) => c.text);
   const presented = free.find((c) => isPresentationUnit(c.header, c.text));
   const inColumn = units.map(writtenUnit).find((unit) => unit) ?? units.map(unknownUnit).find((unit) => unit) ?? (presented && writtenUnit(presented.text));
-  const said = cell?.unit ?? inColumn ?? unitOfHeader(quantity.header);
   const price = unitOfHeader(of('base_price')?.header);
   const cost = unitOfHeader(of('cost_price')?.header);
+  const titles = { ...(price ? { price } : {}), ...(cost ? { cost } : {}) };
+  if (!quantity) {
+    // A list of prices: only a product the store keeps in a measure reads it.
+    const priced: StatedUnits = { ...(inColumn ? { unit: inColumn } : {}), ...titles };
+    return Object.keys(priced).length > 0 ? { ...data, [STATED_KEY]: priced } : data;
+  }
+  const cell = parseQuantityCell(quantity.text);
+  const said = cell?.unit ?? inColumn ?? unitOfHeader(quantity.header);
   const unit = said ?? price ?? cost;
-  const stated: StatedUnits = unit ? { quantity: unit, ...(price ? { price } : {}), ...(cost ? { cost } : {}) } : {};
+  const stated: StatedUnits = unit ? { quantity: unit, ...titles, ...(said ? {} : { inferred: true as const }) } : {};
   const size = of('variant_size');
   const sized = size && !said ? sizeAsUnit(size.header, size.text) : null;
   if (sized && CATALOG_CODE[sized]) stated.size = sized;
@@ -200,6 +236,14 @@ export const needsColumn = (text: string): boolean => {
   const figure = figureIn(text);
   return separatorUse(figure)?.use === 'thousands' && !provesDecimal(figure);
 };
+
+/** The two readings of a cell that {@link needsColumn}. */
+export function twoReadings(text: string): { separator: Separator; decimal: string; thousands: string } | null {
+  if (!needsColumn(text)) return null;
+  const figure = figureIn(text);
+  const separator: Separator = figure.includes(',') ? ',' : '.';
+  return { separator, decimal: canonicalNumberText(figure.replace(separator, '.')), thousands: canonicalNumberText(figure.replace(separator, '')) };
+}
 
 export const statedUnits = (data: Record<string, unknown>): StatedUnits => (isRecord(data[STATED_KEY]) ? (data[STATED_KEY] as StatedUnits) : {});
 export const measureOf = (data: Record<string, unknown>): RowMeasure | null =>
@@ -278,16 +322,25 @@ export const countsWithoutUnit = (data: Record<string, unknown>): boolean => !st
 
 /** `data` without what an earlier validation decided of its measure. */
 export function withoutMeasure(data: Record<string, unknown>): Record<string, unknown> {
-  if (!(MEASURE_KEY in data)) return data;
-  const { [MEASURE_KEY]: _measure, ...rest } = data;
+  if (!(MEASURE_KEY in data) && !(STOCKED_KEY in data)) return data;
+  const { [MEASURE_KEY]: _measure, [STOCKED_KEY]: _stocked, ...rest } = data;
   return rest;
 }
 
 export const withMeasure = (data: Record<string, unknown>, measure: RowMeasure): Record<string, unknown> => ({ ...data, [MEASURE_KEY]: measure });
 
-/** The cells as the load writes them: quantity and cost in the unit of the inventory. */
+/** The cells as the load writes them: quantity and cost in the unit of the inventory, prices in the one the product keeps. */
 export function measuredData(data: Record<string, unknown>): Record<string, unknown> {
   const measure = measureOf(data);
+  const stocked = stockedOf(data);
+  if (!measure && stocked) {
+    const { stock_quantity: _own, ...cells } = withoutMeasure(data);
+    return {
+      ...cells,
+      ...(stocked.quantity !== null ? { stock_quantity: String(stocked.quantity) } : {}),
+      ...Object.fromEntries(MONEY_FIELDS.flatMap((field) => (stocked[field] === undefined ? [] : [[field, String(stocked[field])]]))),
+    };
+  }
   if (!measure) return data;
   const { stock_quantity: _quantity, cost_price: _cost, ...rest } = withoutMeasure(data);
   return {
@@ -328,6 +381,24 @@ export function readMeasureAnswer(value: string | null | undefined): MeasureAnsw
 }
 
 // ─── The conversion ─────────────────────────────────────────────────────────
+
+/**
+ * `quantity` of `unit` in whole units of `stock`: the one place where a
+ * quantity of a file changes its unit, in Products and in the stock sheets
+ * (u5-60). `null`: they are not of the same measure.
+ */
+export function toStock(quantity: number, unit: UomRef, stock: UomRef): { quantity: number } | { error: string } | null {
+  const exact = convertAmount(Math.abs(quantity), unit, stock);
+  const whole = toStockUnits(Math.abs(quantity), unit, stock);
+  if (exact === null || whole === null) return null;
+  if (whole > MAX_STOCK) return { error: `${measureNumber(quantity)} ${unit.code} es más de lo que cabe en el inventario.` };
+  if (Math.abs(exact - whole) > 1e-6) {
+    return {
+      error: `${measureNumber(quantity)} ${unit.code} no da un número entero de ${stock.code}, que es como se guarda el inventario. Escribe la cantidad con menos decimales.`,
+    };
+  }
+  return { quantity: quantity < 0 ? -whole : whole };
+}
 
 export type MeasureResult =
   | { kind: 'none' }
@@ -374,23 +445,10 @@ export function measureRow(
       message: `La cantidad está en ${unit.code} y ${scale === null ? 'el precio' : 'el costo'} en otra medida que no se puede convertir. Deja las dos en la misma.`,
     };
   }
-  let stocked: number | null = null;
-  if (quantity !== null) {
-    const exact = convertAmount(quantity, unit, stock);
-    stocked = toStockUnits(quantity, unit, stock);
-    if (exact === null || stocked === null || Math.abs(exact - stocked) > 1e-6 || stocked > MAX_STOCK) {
-      return {
-        kind: 'error',
-        code: 'measure_not_exact',
-        field: 'stock_quantity',
-        message:
-          stocked !== null && stocked > MAX_STOCK
-            ? `${measureNumber(quantity)} ${unit.code} es más de lo que cabe en el inventario.`
-            : `${measureNumber(quantity)} ${unit.code} no da un número entero de ${stock.code}, que es como se guarda el inventario. Escribe la cantidad con menos decimales.`,
-      };
-    }
-  }
-  const exactCost = cost === null || cost < 0 ? null : cost / costScale;
+  const entering = quantity === null ? null : toStock(quantity, unit, stock);
+  if (entering && 'error' in entering) return { kind: 'error', code: 'measure_not_exact', field: 'stock_quantity', message: entering.error };
+  const stocked = entering ? entering.quantity : null;
+  const exact = cost === null || cost < 0 ? null : cost / costScale;
   return {
     kind: 'measure',
     measure: {
@@ -399,11 +457,12 @@ export function measureRow(
       scale,
       pricing_type: pricingTypeFor(principal),
       quantity: stocked,
-      cost: exactCost === null ? null : roundUomMoney(exactCost),
+      cost: exact === null ? null : roundUomMoney(exact),
+      ...(quantity !== null && stocked !== null ? { file: fileStock(quantity, stocked, exact) } : {}),
     },
     said: { quantity, unit: unit.code },
-    cost: exactCost === null ? null : { said: exactCost * scale, exact: exactCost },
-    ...(exactCost && !stated.cost && principal !== unit ? { cost_as_price: true as const } : {}),
+    cost: exact === null ? null : { said: exact * scale, exact },
+    ...(exact && !stated.cost && principal !== unit ? { cost_as_price: true as const } : {}),
   };
 }
 
@@ -439,6 +498,271 @@ export function measureNotices(result: Extract<MeasureResult, { kind: 'measure' 
   }
   return out;
 }
+
+// ─── A product the store already keeps in a measure (u5-60) ─────────────────
+
+/** What a product of the store says of its units. */
+export interface MeasuredProduct {
+  stock_uom?: UomRef | null;
+  /** Units of inventory its price covers. */
+  price_unit_quantity?: unknown;
+  pricing_type?: string | null;
+}
+
+const MONEY_FIELDS = ['base_price', 'sale_price', 'cost_price'] as const;
+type MoneyField = (typeof MONEY_FIELDS)[number];
+
+/** The cells of a row in the units of its product; a money that is not here is loaded as the file says it. */
+export interface Stocked extends Partial<Record<MoneyField, number>> {
+  /** Unit of inventory of the product. */
+  unit: string;
+  /** {@link stockBasis} of the product when the row was validated. */
+  basis: string;
+  /** `null`: the row brings none, or it is not loaded. */
+  quantity: number | null;
+  file?: FileStock;
+}
+
+export const stockedOf = (data: Record<string, unknown>): Stocked | null => (isRecord(data[STOCKED_KEY]) ? (data[STOCKED_KEY] as unknown as Stocked) : null);
+
+/** The unit of inventory of a product kept by weight, volume or length; `null` when it is counted by units. */
+export const stockUnitOf = (product: MeasuredProduct): UomRef | null =>
+  product.stock_uom && isMeasurableDimension(product.stock_uom.dimension) ? product.stock_uom : null;
+
+const factorOf = (unit: UomRef): number => Number(String(unit.factor_to_base));
+const scaleOf = (product: MeasuredProduct): number => Number(product.price_unit_quantity ?? 1) || 1;
+
+/** The units a product keeps its stock and its price in; `null` when it is counted. A row converted with other ones is not loaded. */
+export function stockBasis(product: MeasuredProduct): string | null {
+  const stock = stockUnitOf(product);
+  return stock ? `${stock.code}/${scaleOf(product)}/${product.pricing_type ?? 'unit'}` : null;
+}
+
+/** The unit the price of a product is of: one sold by weight is always charged by the kilo (`resolveStockUomCarry`). */
+function priceUnitOf(product: MeasuredProduct, stock: UomRef, catalog: ReadonlyMap<string, UomRef>): UomRef {
+  const scale = scaleOf(product);
+  const factor = product.pricing_type === 'weight' && stock.dimension === 'mass' ? 1_000 : factorOf(stock) * scale;
+  const known = [stock, ...catalog.values()].find((unit) => unit.dimension === stock.dimension && factorOf(unit) === factor);
+  return known ?? { code: `${measureNumber(scale)} ${stock.code}`, dimension: stock.dimension, factor_to_base: factor };
+}
+
+/** The unit a file names, also when it is the one of the product and nobody else uses it. */
+const namedUnit = (alias: string | undefined, stock: UomRef, catalog: ReadonlyMap<string, UomRef>): UomRef | undefined =>
+  alias === undefined ? undefined : (catalog.get(CATALOG_CODE[alias] ?? '') ?? (alias.replace(/^\?/, '') === stock.code.toLowerCase() ? stock : undefined));
+
+const LARGE_UNIT: Readonly<Record<string, string>> = { mass: 'kg', volume: 'L', length: 'm' };
+const examplesIn = (stock: UomRef): string => [...new Set([LARGE_UNIT[stock.dimension] ?? stock.code, stock.code])].map((code) => `«10 ${code}»`).join(' o ');
+
+/** What to write so a quantity with two readings has one: «12,3750» is never twelve thousand. */
+export const howToWrite = ({ decimal, thousands }: { decimal: number; thousands: number }): string => {
+  const [whole, digits = ''] = String(decimal).split('.');
+  return `Escribe ${thousands} si son ${measureNumber(thousands)}, o ${whole},${digits.length === 3 ? `${digits}0` : digits || '0'} si es ${measureNumber(decimal)}.`;
+};
+
+export type StockReading =
+  /** `none`: no quantity. `text`: it is not one, and the row already says so. */
+  | { kind: 'none' | 'text' }
+  | { kind: 'error'; code: string; message: string }
+  /** `said`: the quantity in the unit of the file. */
+  | { kind: 'read'; quantity: number; said: number; notice: string | null };
+
+/**
+ * The quantity of a row in the unit of inventory of its product. Without a
+ * unit nobody guesses it: it is an error, or with `bare` the one of the
+ * product when the quantity is whole, and the row says it.
+ */
+export function readInStock(
+  data: Record<string, unknown>,
+  stock: UomRef,
+  catalog: ReadonlyMap<string, UomRef>,
+  answer: MeasureAnswer | null = null,
+  bare = false,
+): StockReading {
+  const text = String(data.stock_quantity ?? '').trim();
+  if (!text) return { kind: 'none' };
+  const stated = statedUnits(data);
+  const figure = figureOf(text);
+  const written = figure === null && quantityFigure(text) !== null ? text : null;
+  if (figure === null && !written) return { kind: 'text' };
+  const doubt = doubtfulQuantity(data);
+  if (figure === 0 && !doubt) return { kind: 'read', quantity: 0, said: 0, notice: null };
+  const alias = stated.inferred ? undefined : stated.quantity;
+  const unit = written ? undefined : namedUnit(alias, stock, catalog);
+  if (written || (alias && unit?.dimension !== stock.dimension)) {
+    const name = written ?? unit?.code ?? alias?.replace(/^\?/, '');
+    const units = [...catalog.values()].filter((u) => u.dimension === stock.dimension).map((u) => u.code);
+    return {
+      kind: 'error',
+      code: 'stock_unit_not_converted',
+      message: `Este producto lleva su inventario en ${stock.code} y «${name}» no se puede pasar a ${stock.code}. Escribe la cantidad en ${[...new Set([...units, stock.code])].join(', ')}, por ejemplo ${examplesIn(stock)}.`,
+    };
+  }
+  if (!unit && (!bare || hasFraction(figure))) {
+    return {
+      kind: 'error',
+      code: 'stock_unit_required',
+      message: `Este producto lleva su inventario en ${stock.code} y la fila no dice en qué unidad está la cantidad. Escríbela con su unidad, por ejemplo ${examplesIn(stock)}.`,
+    };
+  }
+  const said = unit ?? stock;
+  let quantity = figure as number;
+  if (doubt) {
+    const both = `La cantidad puede ser ${measureNumber(doubt.decimal)} o ${measureNumber(doubt.thousands)} ${said.code}`;
+    if (doubt.contradicted) return { kind: 'error', code: 'quantity_unclear', message: `${both}: en esta columna los decimales vienen con punto y con coma. ${howToWrite(doubt)}` };
+    const enters = (value: number): boolean => 'quantity' in (toStock(value, said, stock) ?? {});
+    if (answer && saysAnswered(data, answer) && settlesDoubt(data, answer)) quantity = readsDecimal(data, answer) ? doubt.decimal : doubt.thousands;
+    // «1.500 g»: half a gram is not kept, so it can only be the other one.
+    else if (enters(doubt.decimal) && enters(doubt.thousands)) return { kind: 'error', code: 'quantity_unclear', message: `${both}. ${howToWrite(doubt)}` };
+    else quantity = enters(doubt.decimal) ? doubt.decimal : doubt.thousands;
+  }
+  const entering = toStock(quantity, said, stock) as { quantity: number } | { error: string };
+  if ('error' in entering) return { kind: 'error', code: 'measure_not_exact', message: entering.error };
+  const stored = `${measureNumber(entering.quantity)} ${stock.code}`;
+  const notice =
+    said.code !== stock.code
+      ? `${measureNumber(quantity)} ${said.code} entran como ${stored}.`
+      : !unit
+        ? `Este producto lleva su inventario en ${stock.code}: la cantidad se lee como ${stored}.`
+        : doubt
+          ? `La cantidad se lee como ${stored}.`
+          : null;
+  return { kind: 'read', quantity: entering.quantity, said: quantity, notice };
+}
+
+/** The cost of one `unit` as the inventory keeps it, per unit of `stock` and with two decimals. */
+export function costInStock(cost: number, unit: UomRef, stock: UomRef): { cost: number; exact: boolean } | null {
+  const ratio = uomRatio(unit, stock);
+  if (ratio === null) return null;
+  const kept = roundUomMoney(cost / ratio);
+  return { cost: kept, exact: Math.abs(kept - cost / ratio) < 1e-9 };
+}
+
+/** The unit the cost of a row of a stock sheet is of: the one of its title, or the one of its quantity. `null`: it cannot be converted. */
+export function costUnitIn(data: Record<string, unknown>, stock: UomRef, catalog: ReadonlyMap<string, UomRef>): UomRef | null {
+  const { cost, quantity, inferred } = statedUnits(data);
+  if (cost && isMeasure(cost)) {
+    const unit = namedUnit(cost, stock, catalog);
+    return unit?.dimension === stock.dimension ? unit : null;
+  }
+  return namedUnit(inferred ? undefined : quantity, stock, catalog) ?? stock;
+}
+
+const isMeasure = (alias: string): boolean => !!CATALOG_CODE[alias] || OTHER_MEASURES.has(alias);
+
+export interface MeasureIssue {
+  field: string;
+  code: string;
+  message: string;
+  severity: 'error' | 'warning';
+}
+
+export interface LiveRowInput {
+  data: Record<string, unknown>;
+  product: MeasuredProduct;
+  stock: UomRef;
+  catalog: ReadonlyMap<string, UomRef>;
+  answer: MeasureAnswer | null;
+  /** `false`: this load moves no stock. A text: why the quantity of this row is not loaded. */
+  counts: boolean | string;
+  /** The row adds a variant, which takes the cost of the file. */
+  adds: boolean;
+  /** What the cells say, already read, and what the product or its variant has. */
+  file: Record<MoneyField, number | null>;
+  stored: Record<MoneyField, number | null>;
+}
+
+const PRICE_NAMES = { base_price: 'El precio', sale_price: 'El precio de oferta' } as const;
+const sameMoney = (a: number | null, b: number | null): boolean => a !== null && b !== null && Math.abs(a - b) < 0.005;
+
+/**
+ * A row of a product that keeps its inventory in a measure: its quantity in
+ * that unit and its prices in the one the product keeps (u5-60). The product
+ * keeps its units; what the row does not say is asked in the row, never
+ * guessed. `stocked` is `null` while something is wrong.
+ */
+export function stockedRow({ data, product, stock, catalog, answer, counts, adds, file, stored }: LiveRowInput): { stocked: Stocked | null; reads: boolean; issues: MeasureIssue[] } {
+  const issues: MeasureIssue[] = [];
+  const add = (field: string, code: string, message: string, severity: MeasureIssue['severity'] = 'warning') => issues.push({ field, code, message, severity });
+  const stated = statedUnits(data);
+  const stocked: Stocked = { unit: stock.code, basis: stockBasis(product) as string, quantity: null };
+
+  const reading: StockReading = counts === false ? { kind: 'none' } : readInStock(data, stock, catalog, answer);
+  if (reading.kind === 'read') {
+    stocked.quantity = reading.quantity;
+    // The writer says why this one is not loaded.
+    if (reading.notice && typeof counts !== 'string') add('stock_quantity', 'sold_by_measure', reading.notice);
+  } else if (reading.kind === 'error') {
+    if (typeof counts === 'string') add('stock_quantity', 'measure_not_used', `La cantidad no se carga: ${counts}.`);
+    else add('stock_quantity', reading.code, reading.message, 'error');
+  }
+
+  const priced = priceUnitOf(product, stock, catalog);
+  const own = namedUnit((stated.inferred ? undefined : stated.quantity) ?? stated.unit, stock, catalog);
+  const ofQuantity = own?.dimension === stock.dimension && factorOf(own) !== factorOf(priced) ? own : null;
+  /** Which unit the prices of the row turned out to be of. */
+  let unit: UomRef | null = ofQuantity ? null : priced;
+  const titled = stated.price && isMeasure(stated.price) ? stated.price : null;
+  if (titled) {
+    const named = namedUnit(titled, stock, catalog);
+    unit = named?.dimension === stock.dimension ? named : null;
+    if (!unit && (file.base_price || file.sale_price)) {
+      add('base_price', 'measure_units_differ', `El precio está por ${named?.code ?? titled} y este producto lo guarda por ${priced.code}: no se puede convertir. Escríbelo por ${priced.code}.`, 'error');
+    }
+  }
+  const inUnits = (value: number, from: UomRef): number => (value * factorOf(priced)) / factorOf(from);
+  for (const field of ['base_price', 'sale_price'] as const) {
+    const value = file[field];
+    if (!value || value < 0 || (titled && !unit)) continue;
+    if (!unit && ofQuantity) {
+      // «500 g» and 32.000: the price the product already has says of which unit it is.
+      if (sameMoney(value, stored[field])) unit = priced;
+      else if (sameMoney(inUnits(value, ofQuantity), stored[field])) unit = ofQuantity;
+      else {
+        add(
+          field,
+          'price_unit_unclear',
+          `${PRICE_NAMES[field]} ${measureNumber(value)} puede ser por ${ofQuantity.code}, como la cantidad, o por ${priced.code}, como lo guarda este producto. Escribe la cantidad en la medida del precio, o pon la medida en el título de la columna («Precio por ${ofQuantity.code}»).`,
+          'error',
+        );
+        break;
+      }
+    }
+    if (!unit || factorOf(unit) === factorOf(priced)) continue;
+    const exact = inUnits(value, unit);
+    const kept = roundUomMoney(exact);
+    if (kept <= 0) {
+      add(field, 'measure_units_differ', `${PRICE_NAMES[field]} ${measureNumber(value)} por ${unit.code} es menos de un centavo por ${priced.code}, que es como lo guarda este producto. Corrígelo.`, 'error');
+      continue;
+    }
+    stocked[field] = kept;
+    if (!sameMoney(kept, stored[field])) {
+      add(field, 'sold_by_measure', `${PRICE_NAMES[field]} ${measureNumber(value)} por ${unit.code} se guarda como ${measureNumber(kept)} por ${priced.code}${Math.abs(kept - exact) > 1e-9 ? ', redondeado a dos decimales' : ''}.`);
+    }
+  }
+
+  // The cost of a product that already exists never changes here: only a variant the row adds takes it.
+  const cost = file.cost_price;
+  /** Per unit of inventory: the one of the product is already so. */
+  let exact = cost === 0 || (!adds && sameMoney(cost, stored.cost_price)) ? cost : null;
+  if (cost && cost > 0 && (adds || !sameMoney(cost, stored.cost_price))) {
+    const costTitle = stated.cost && isMeasure(stated.cost) ? stated.cost : null;
+    const from = costTitle ? (namedUnit(costTitle, stock, catalog) ?? null) : unit;
+    const kept = from ? costInStock(cost, from, stock) : null;
+    exact = exactCost(cost, from, stock);
+    if (kept) {
+      stocked.cost_price = kept.cost;
+      if (adds && from && !sameMoney(kept.cost, cost)) {
+        add('cost_price', 'measure_cost_rounded', `El costo ${measureNumber(cost)} por ${from.code} se guarda como ${measureNumber(kept.cost)} por ${stock.code}${kept.exact ? '' : ', redondeado a dos decimales'}.`);
+      }
+    } else if (adds && !issues.some((i) => i.severity === 'error')) {
+      add('cost_price', 'price_unit_unclear', `El costo ${measureNumber(cost)} no dice de qué medida es y este producto lo guarda por ${stock.code}. Pon la medida en el título de la columna («Costo por ${stock.code}»).`, 'error');
+    }
+  }
+  if (reading.kind === 'read') stocked.file = fileStock(reading.said, reading.quantity, exact);
+  return { stocked: issues.some((i) => i.severity === 'error') ? null : stocked, reads: reading.kind !== 'text', issues };
+}
+
+export const withStocked = (data: Record<string, unknown>, stocked: Stocked): Record<string, unknown> => ({ ...data, [STOCKED_KEY]: stocked });
 
 // ─── The card ───────────────────────────────────────────────────────────────
 

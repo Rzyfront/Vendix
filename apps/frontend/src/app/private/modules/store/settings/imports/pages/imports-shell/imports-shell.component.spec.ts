@@ -55,6 +55,10 @@ describe('ImportsShell (u5-01, §14.2)', () => {
   afterEach(() => {
     // La lista del Historial se prueba en su propio spec.
     http.match((req) => req.url.endsWith('/store/imports/history'));
+    // Los datos del sistema anterior, en archive-page.component.spec.ts.
+    http.match((req) => req.url.endsWith('/store/imports/archive/kinds'));
+    // El resultado del último deshacer se prueba en apply-step.component.spec.ts.
+    http.match((req) => req.url.endsWith('/reverts/latest'));
     http.verify({ ignoreCancelled: true });
   });
 
@@ -73,34 +77,14 @@ describe('ImportsShell (u5-01, §14.2)', () => {
     harness.detectChanges();
   };
 
-  /** Estado de cada paso del encabezado, en orden. */
-  const steps = (): (string | null)[] =>
-    Array.from(header().querySelectorAll('[data-step]')).map((step) => step.getAttribute('data-step'));
-
-  it('un solo encabezado: los cuatro pasos, «Subir» como el actual y la pestaña «Nueva importación»', async () => {
+  it('un solo encabezado: «Importar datos», el paso 1 de 4 y la pestaña «Nueva importación» en new', async () => {
     await harness.navigateByUrl('/admin/settings/imports/new');
     harness.detectChanges();
-    for (const step of ['Subir', 'Revisar', 'Cargar', 'Listo']) expect(header().querySelector('ol')!.textContent).toContain(step);
-    expect(steps()).toEqual(['now', 'next', 'next', 'next']);
-    expect(header().querySelector('[data-testid="step-now"]')!.textContent).toContain('Paso 1 de 4 · Subir');
-    expect(harness.fixture.nativeElement.querySelector('app-sticky-header, app-steps-line')).toBeNull();
+    expect(harness.fixture.nativeElement.querySelectorAll('app-imports-header').length).toBe(1);
+    expect(header().querySelector('[data-testid="header-title"]')!.textContent!.trim()).toBe('Importar datos');
+    expect(header().querySelector('[data-testid="step-now"]')!.textContent!.trim()).toBe('Paso 1 de 4 · Subir');
     expect(activeTab()).toBe('new');
     expect(el()).toBeTruthy();
-  });
-
-  it('los pasos siguen a la importación; en Historial no hay pasos', async () => {
-    await openRun(importRunViewFixture({ public_id: 'imp_a', status: 'ready' }));
-    expect(steps()).toEqual(['done', 'now', 'next', 'next']);
-    expect(header().querySelector('[aria-current="step"]')!.textContent).toContain('Revisar');
-    await openRun(importRunViewFixture({ public_id: 'imp_b', status: 'completed' }));
-    expect(steps()).toEqual(['done', 'done', 'done', 'done']);
-    await openRun(importRunViewFixture({ public_id: 'imp_c', status: 'partial' }));
-    expect(steps()).toEqual(['done', 'done', 'done', 'now']);
-    expect(header().querySelector('[data-testid="step-pending"]')).not.toBeNull();
-    await harness.navigateByUrl('/admin/settings/imports/history');
-    await settle();
-    harness.detectChanges();
-    expect(steps()).toEqual([]);
   });
 
   it('return=/admin/products?status=draft: la flecha atrás lleva a /admin/products con status=draft', async () => {
@@ -193,5 +177,28 @@ describe('ImportsShell (u5-01, §14.2)', () => {
     harness.detectChanges();
     expect([...new Set(tabIds())]).toEqual(['new', 'history']);
     expect(router.url).toBe('/admin/settings/imports/new');
+  });
+
+  it('con store:imports:archive:read está «Datos del sistema anterior»: su título, «Solo consulta», sin pasos y atrás a Configuración', async () => {
+    permissions = ['store:imports:use', 'store:imports:archive:read'];
+    await harness.navigateByUrl('/admin/settings/imports/archive');
+    await settle();
+    harness.detectChanges();
+    expect(tabIds()).toEqual(['new', 'history', 'archive']);
+    expect(activeTab()).toBe('archive');
+    expect(header().querySelector('[data-testid="header-title"]')!.textContent!.trim()).toBe('Datos del sistema anterior');
+    expect(header().querySelector('[data-testid="header-note"]')!.textContent!.trim()).toBe('Solo consulta');
+    expect(header().querySelector('[data-step]')).toBeNull();
+    backButton().click();
+    expect(await urlBecomes(router, '/admin/settings/general')).toBe('/admin/settings/general');
+  });
+
+  it('solo con store:imports:archive:read: una sola pestaña y /new lleva a los datos del sistema anterior', async () => {
+    permissions = ['store:imports:archive:read'];
+    await harness.navigateByUrl('/admin/settings/imports/new');
+    expect(await urlBecomes(router, '/admin/settings/imports/archive')).toBe('/admin/settings/imports/archive');
+    await settle();
+    harness.detectChanges();
+    expect(tabIds()).toEqual(['archive']);
   });
 });

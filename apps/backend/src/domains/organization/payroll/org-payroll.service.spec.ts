@@ -124,7 +124,10 @@ describe('OrgPayrollService (F7b)', () => {
         findFirst: jest.fn(async ({ where }: { where: { id: number; organization_id: number } }) =>
           where.organization_id === ORG && where.id === 3 ? { id: 3 } : null,
         ),
+        // Sin tienda activa: 7 quedó así al deshacer su importación; 8, por otra razón.
+        findMany: jest.fn(async () => [{ id: 7 }, { id: 8 }]),
       },
+      import_run_items: { findMany: jest.fn(async () => [{ entity_id: 7 }]) },
       stores: {
         findFirst: jest.fn(async ({ where }: { where: { id: number; organization_id: number } }) =>
           where.organization_id === ORG ? (stores.find((s) => s.id === where.id) ?? null) : null,
@@ -295,6 +298,14 @@ describe('OrgPayrollService (F7b)', () => {
       expect(seenStore).toBe(2);
       expect(employees.create).toHaveBeenCalledWith(expect.not.objectContaining({ primary_store_id: 2 }));
     });
+  });
+
+  it('quien salió al deshacer su importación no está en la lista de la organización (QUI-1471)', async () => {
+    const { service, orgPrisma } = build();
+    await inOrg(() => service.listEmployees({ status: 'active' } as never));
+    const where = expect.objectContaining({ organization_id: ORG, status: 'active', id: { notIn: [7] } });
+    expect(orgPrisma.employees.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(orgPrisma.employees.count).toHaveBeenCalledWith({ where });
   });
 
   describe('primary store of an employee (F7-R13)', () => {

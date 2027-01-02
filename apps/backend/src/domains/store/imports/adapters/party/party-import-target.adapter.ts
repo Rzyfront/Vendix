@@ -32,6 +32,7 @@ import {
   type MovementKind,
   type RevertOutcome as RevertOutcomeV2,
 } from '../../contracts/imports-contract';
+import { usedInOtherStore, usesSinceLoad } from '../../revert/undo-guard';
 import { takenKeys, type ImportReturnedKey } from '../../match/import-taken-keys';
 import {
   PosteriorActivityProbe,
@@ -162,6 +163,8 @@ export interface PartyReactivation {
   before: Record<string, unknown>;
   after: Record<string, unknown>;
   after_hash: string;
+  /** The record also joined the store of the run (a customer archived in another one): its item is `linked`. */
+  linked?: true;
 }
 
 type RawClient = {
@@ -332,14 +335,21 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     if (own.length > 0) {
       const probed = this.asProbedItems(own);
       const table = this.party.probe.entity_table;
+      const uses = this.undoUses();
+      const back = await this.reactivations(probe, own, ctx);
+      signals.push(await probe.notFound(probed, table));
+      if (uses) {
+        signals.push(
+          await usedInOtherStore(probe, probed.filter((item) => item.action === 'created'), uses),
+          // The store whose undo archived it may keep a link of that time.
+          await usedInOtherStore(probe, [...back.byUndo, ...back.byPerson], usesSinceLoad(probe, this.key, uses)),
+        );
+      }
       signals.push(
-        await probe.notFound(probed, table),
         await this.extraLaterActivity(probe, probed, ctx),
         await probe.createdDependents(probed, this.party.probe),
-        await probe.createdDependents(
-          await this.reactivationsOfUndoArchive(probe, own, ctx),
-          this.party.probe,
-        ),
+        await probe.createdDependents(back.byUndo, this.party.probe),
+        await probe.createdDependents(back.byPerson, usesSinceLoad(probe, this.key, this.party.probe)),
         await probe.changedAfterImport(
           probed.filter((item) => !this.nothingToRestore(item)),
           table,
@@ -380,36 +390,44 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     return Promise.resolve([]);
   }
 
+  /** What makes a record of the organization used in another store; `null`: the records are of one store. */
+  protected undoUses(): CreatedDependentsSpec | null {
+    return null;
+  }
+
   /**
-   * Reactivation items (`applyReactivations`) whose record an undo of the
-   * importer had archived, as `created` items for `createdDependents`: that
-   * undo only archived it with no use outside its run, so any use now is
-   * later activity and the record is not archived again (§9.3, D2). A
-   * record a person archived keeps the hash check only: its older uses
-   * predate the import.
+   * Reactivation items (`applyReactivations`), as `created` items for
+   * `createdDependents`. `byUndo`: an undo of the importer had archived the
+   * record, with no use outside its run, so any use now is later activity and
+   * the record is not archived again (§9.3, D2). `byPerson`: a person archived
+   * it, so only its uses since this load count; of a linked one (its link goes
+   * anyway) `revertLinked` looks at them.
    */
-  private async reactivationsOfUndoArchive(
+  private async reactivations(
     probe: PosteriorActivityProbe,
     items: ImportRunItemV2[],
     ctx: RevertCtx,
-  ): Promise<ImportRunItemV2[]> {
+  ): Promise<{ byUndo: ImportRunItemV2[]; byPerson: ImportRunItemV2[] }> {
     const config = this.party.reactivation;
-    if (!config) return [];
+    if (!config) return { byUndo: [], byPerson: [] };
     const reactivations = items.filter(
       (item) =>
-        item.action === 'updated' &&
+        (item.action === 'updated' || item.action === 'linked') &&
         item.entity_id !== null &&
-        isReactivationBefore(item.before, config.archivedState),
+        config.inactiveStates.some((state) => isReactivationBefore(item.before, state)),
     );
-    if (reactivations.length === 0) return [];
+    if (reactivations.length === 0) return { byUndo: [], byPerson: [] };
     const byUndo = await this.archivedByImportUndo(
       [...new Set(reactivations.map((item) => item.entity_id as number))],
       ctx.tx as unknown as RawClient,
       probe.run.organization_id,
     );
-    return reactivations
-      .filter((item) => byUndo.has(item.entity_id as number))
-      .map((item) => ({ ...item, action: 'created' }));
+    const ofUndo = (item: ImportRunItemV2) => byUndo.has(item.entity_id as number) && isReactivationBefore(item.before, config.archivedState);
+    const asCreated = (items: ImportRunItemV2[]) => probe.probed(items).map((item) => ({ ...item, action: 'created' as const }));
+    return {
+      byUndo: asCreated(reactivations.filter(ofUndo)),
+      byPerson: asCreated(reactivations.filter((item) => item.action === 'updated' && !ofUndo(item))),
+    };
   }
 
   /** Collateral items without `after_hash` whose record was edited later. */
@@ -500,7 +518,8 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
 
   /**
    * An `updated` item that changed no column the undo restores (nothing to
-   * hash or restore: the undo answers `not_applicable`).
+   * hash or restore: the undo answers `not_applicable`, unless the row added
+   * something it can take back, `withdrawsMore`).
    */
   protected nothingToRestore(item: ImportRunItemV2): boolean {
     return (
@@ -551,13 +570,10 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     );
     const outcomes: RevertOutcomeV2[] = [];
     for (const item of items) {
-      const outcome = await this.revertOneV2(item, signals.get(item.id), ctx);
+      const own = effects.filter((effect) => effect.item_id === item.id);
+      const outcome = await this.revertOneV2(item, own, signals.get(item.id), ctx);
       if (outcome.status === 'reverted' && !outcome.reason) {
-        await this.revertEffects(
-          item,
-          effects.filter((effect) => effect.item_id === item.id),
-          ctx,
-        );
+        await this.revertEffects(item, own, ctx);
       }
       outcomes.push(outcome);
     }
@@ -573,6 +589,11 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     return Promise.resolve();
   }
 
+  /** `revertEffects` has something to take back of an item without columns to restore; never here. */
+  protected withdrawsMore(_item: ImportRunItemV2, _effects: ImportRunEffect[]): boolean {
+    return false;
+  }
+
   /** Undo of a `linked` item; only customers record them. */
   protected revertLinked(
     item: ImportRunItemV2,
@@ -583,6 +604,7 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
 
   private async revertOneV2(
     item: ImportRunItemV2,
+    effects: ImportRunEffect[],
     signal: LaterActivity | undefined,
     ctx: RevertCtx,
   ): Promise<RevertOutcomeV2> {
@@ -603,6 +625,7 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
       return {
         ...v2Outcome(item.id, 'blocked', signal.reason),
         ...(signal.ref ? { ref: signal.ref } : {}),
+        ...(signal.message_key ? { message_key: signal.message_key } : {}),
       };
     }
     const tx = ctx.tx as unknown as Record<string, unknown>;
@@ -619,7 +642,11 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
         ? v2Outcome(item.id, 'reverted')
         : v2Outcome(item.id, 'not_applicable', 'not_found');
     }
-    if (item.action === 'linked') return this.revertLinked(item, ctx);
+    if (item.action === 'linked') {
+      const outcome = await this.revertLinked(item, ctx);
+      // Somebody already removed the link; what the row added is still there.
+      return outcome.reason === 'already_reverted' && this.withdrawsMore(item, effects) ? v2Outcome(item.id, 'reverted') : outcome;
+    }
     const creation =
       item.action === 'created' ||
       (this.party.updatedIsCreation === true && item.action === 'updated');
@@ -638,6 +665,7 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     }
     if (item.action === 'updated') {
       if (this.nothingToRestore(item)) {
+        if (this.withdrawsMore(item, effects)) return v2Outcome(item.id, 'reverted');
         return {
           item_id: item.id,
           status: 'not_applicable',

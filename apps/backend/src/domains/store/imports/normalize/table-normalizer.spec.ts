@@ -877,10 +877,17 @@ describe('TableNormalizer · review 2 fixes', () => {
     expect(values(table, 'Fecha')).toEqual(['2023-03-15', '2023-03-16']);
   });
 
-  it('does not read «$ -5.000» as 5000 (sign after the symbol)', () => {
-    expect(parseNumberCell('$ -5.000')).toBeNull();
+  it('reads negative accounting forms («$ -5.000», «COP -5.000», «5.000-», «−5.000») without flipping sign', () => {
+    expect(parseNumberCell('$ -5.000')).toBe(-5000);
+    expect(parseNumberCell('COP -5.000')).toBe(-5000);
+    expect(parseNumberCell('5.000-')).toBe(-5000);
+    expect(parseNumberCell('−5.000')).toBe(-5000);
     expect(parseNumberCell('-$ 5.000')).toBe(-5000);
     expect(parseNumberCell('$ 5.000')).toBe(5000);
+    expect(parseMoneyCell('$ -5.000')).toBe(-5000);
+    expect(parseMoneyCell('COP -5.000')).toBe(-5000);
+    expect(parseMoneyCell('5.000-')).toBe(-5000);
+    expect(parseMoneyCell('−5.000')).toBe(-5000);
   });
 
   it('does not take catalog words that are also names for people', () => {
@@ -1116,6 +1123,44 @@ describe('TableNormalizer · review 3 fixes', () => {
     ]);
     expect(values(table, 'Precio')).toEqual([25000, 30000]);
     expect(values(table, 'Detalle')).toEqual([null, null]);
+  });
+
+  it('keeps a merged count in its first row: 10 over two sizes are 10, not 20', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Producto', 'Categoría', 'Precio', 'Cantidad'],
+        ['Camisa S', 'Ropa', '25.000', '10'],
+        ['Camisa M', '', '', ''],
+        ['Gorra', 'Ropa', '12.000', '4'],
+      ],
+      merges: [1, 2, 3].map((col) => ({ first_row: 2, last_row: 3, first_col: col, last_col: col })),
+    });
+    expect(values(table, 'Cantidad')).toEqual([10, null, 4]);
+    expect(values(table, 'Precio')).toEqual([25000, 25000, 12000]);
+    expect(values(table, 'Categoría')).toEqual(['Ropa', 'Ropa', 'Ropa']);
+    expect(table.rows.map((row) => row.cells[3].merged)).toEqual([true, true, undefined]);
+  });
+
+  it.each(['Costo Und.', 'Precio x und', 'Precio unidad', 'Valor unidad', 'Vr. und', 'Costo por unidad'])('repeats a merged «%s»: it is what each one costs', (title) => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Producto', title, 'Cantidad'], ['Camisa S', '25.000', '10'], ['Camisa M', '', '4'], ['Gorra', '12.000', '4']],
+      merges: [{ first_row: 2, last_row: 3, first_col: 1, last_col: 1 }],
+    });
+    expect(values(table, title)).toEqual([25000, 25000, 12000]);
+  });
+
+  it.each(['Costo total', 'Costo inventario', 'Valor total unidades', 'Unidades', 'Saldo'])('keeps a merged «%s» in its first row: it is of all of them together', (title) => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Producto', title, 'Categoría'], ['Camisa S', '25.000', 'Ropa'], ['Camisa M', '', 'Ropa'], ['Gorra', '12.000', 'Ropa']],
+      merges: [{ first_row: 2, last_row: 3, first_col: 1, last_col: 1 }],
+    });
+    expect(values(table, title)).toEqual([25000, null, 12000]);
   });
 
   it('validates the DV written in its own column and a DV glued to a NIT', () => {
@@ -1467,5 +1512,83 @@ describe('TableNormalizer · row ledger (u6-21a)', () => {
     expect(
       isWholeLedger({ received: 4, first_row: 2, last_row: 6, discarded: [] }),
     ).toBe(false);
+  });
+});
+
+describe('TableNormalizer · el total que trae el archivo (u6-13, S26b)', () => {
+  const read = (rows: string[][]): NormalizedTable => normalizer.normalize({ table_key: 's1', locator: 'Cartera', rows })[0];
+  const HEADER = ['Factura', 'Documento', 'Cliente', 'Saldo'];
+  const ROWS = [
+    ['FV-1', '900123456', 'Andina', '12.000.000'],
+    ['FV-2', '900123457', 'Norte', '400.000,50'],
+  ];
+  const balance = (table: NormalizedTable) => table.source_totals?.values[String(column(table, 'Saldo').index)];
+
+  it('guarda la cifra de la fila «Total» con su número de fila, y solo cifras', () => {
+    const table = read([HEADER, ...ROWS, ['Total', '900123456', '', '12.400.000,50']]);
+    expect(balance(table)).toBe('12400000.5');
+    expect(table.source_totals?.row_number).toBe(4);
+    expect(Object.keys(table.source_totals?.values ?? {})).toEqual([String(column(table, 'Saldo').index)]);
+    expect(table.rows).toHaveLength(2);
+  });
+
+  it('sin fila «Total», o con un subtotal, no trae total', () => {
+    expect(read([HEADER, ...ROWS])).not.toHaveProperty('source_totals');
+    expect(read([HEADER, ...ROWS, ['Subtotal', '', '', '12.400.000,50']])).not.toHaveProperty('source_totals');
+  });
+
+  it.each(['TOTAL CARTERA', 'Saldo total', 'Total por cobrar', 'Total de la cartera'])('«%s» es el total de la tabla, no una factura más', (label) => {
+    const table = read([HEADER, ...ROWS, [label, '', '', '12.400.000,50']]);
+    expect(table.rows).toHaveLength(2);
+    expect(balance(table)).toBe('12400000.5');
+  });
+
+  it('un cliente o un producto que se llama parecido sigue siendo una fila', () => {
+    for (const name of ['Total Cartera SAS', 'Total de limpieza', 'Saldo totalizado']) expect(isTotalLine([name, '12.000'])).toBe(false);
+  });
+
+  it('guarda el texto de la cifra para leerla con los decimales que se digan después', () => {
+    const table = read([HEADER, ...ROWS, ['Total', '900123456', '', '$ 12.400.000,50']]);
+    expect(table.source_totals?.texts).toEqual({ [column(table, 'Saldo').index]: '12.400.000,50' });
+  });
+
+  it.each([['seguidos', []], ['con una fila vacía', [['', '', '', '']]]])('un total por cliente no es el de la tabla (%s); «Gran total» sí', (_name, gap) => {
+    const groups = [HEADER, ['FV-1', '900123456', 'Andina', '300.000'], ['FV-2', '900123456', 'Andina', '100.000'], ['Total', '', '', '400.000'], ...gap,
+      ['FV-3', '900123457', 'Norte', '12.000.000'], ['Total', '', '', '12.000.000']];
+    expect(read(groups).rows).toHaveLength(3);
+    expect(read(groups)).not.toHaveProperty('source_totals');
+    expect(balance(read([...groups, ['Gran total', '', '', '12.400.000']]))).toBe('12400000');
+  });
+
+  it('«Gran total» manda sobre «Total», y dos totales distintos no son el de toda la tabla', () => {
+    expect(balance(read([HEADER, ...ROWS, ['Total', '', '', '400.000'], ['Gran total', '', '', '12.400.000,50']]))).toBe('12400000.5');
+    expect(read([HEADER, ...ROWS, ['Total', '', '', '400.000'], ['Total', '', '', '12.000.000']])).not.toHaveProperty('source_totals');
+  });
+});
+
+describe('TableNormalizer · errores de la hoja de cálculo (QUI-1471)', () => {
+  const read = (rows: string[][], extra: Partial<NormalizeInput> = {}): NormalizedTable =>
+    normalizer.normalize({ table_key: 's1', locator: 'Productos', rows, ...extra })[0];
+  const HEADER = ['Código', 'Producto', 'Costo', 'Cantidad'];
+
+  it('la celda dice su error y no cambia cómo se leen su columna ni su tabla', () => {
+    const table = read([HEADER, ['A-1', 'Café', '#N/A', '10'], ['A-2', 'Té', '3.500,50', '#¡DIV/0!'], ['A-3', '#N/A', '#N/A', '4']]);
+    expect(table.rows.map((row) => row.cells.map((cell) => cell.raw))).toEqual([
+      ['A-1', 'Café', '#N/A', '10'],
+      ['A-2', 'Té', '3.500,50', '#¡DIV/0!'],
+      ['A-3', '#N/A', '#N/A', '4'],
+    ]);
+    expect(values(table, 'Costo')).toEqual([null, 3500.5, null]);
+    expect(column(table, 'Costo').semantic).toBe('money');
+  });
+
+  it('«Total» con un error al lado sigue siendo el total, no un producto', () => {
+    const table = read([HEADER, ['A-1', 'Café', '100', '10'], ['Total', '', '#N/A', '10']]);
+    expect(table.rows).toHaveLength(1);
+  });
+
+  it('un error combinado en varias filas sale en cada una', () => {
+    const table = read([HEADER, ['A-1', 'Café', '#N/A', '10'], ['A-2', 'Té', '', '5']], { merges: [{ first_row: 2, last_row: 3, first_col: 2, last_col: 2 }] });
+    expect(table.rows.map((row) => row.cells[column(table, 'Costo').index].raw)).toEqual(['#N/A', '#N/A']);
   });
 });

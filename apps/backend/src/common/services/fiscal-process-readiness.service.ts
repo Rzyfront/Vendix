@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../prisma/services/store-prisma.service';
+import { importUndoneEmployeeIds } from '../utils/import-undone-employees.util';
 import { resolveUvt } from './uvt-resolver';
 import { FiscalScopeService } from './fiscal-scope.service';
 
@@ -262,8 +263,10 @@ export class FiscalProcessReadinessService {
   private async payrollSettlement(
     ctx: FiscalProcessContext,
   ): Promise<FiscalProcessMissing[]> {
+    const undone = ctx.store_id ? [] : await importUndoneEmployeeIds(this.client(), ctx.organization_id);
     const employees = await this.client().employees.count({
       where: {
+        ...(undone.length ? { id: { notIn: undone } } : {}),
         organization_id: ctx.organization_id,
         status: 'active',
         base_salary: { gt: 0 },

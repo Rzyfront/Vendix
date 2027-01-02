@@ -34,6 +34,7 @@ import type {
   RevertItemReference,
 } from '../../revert/posterior-activity.probe';
 import { declareReferences } from '../import-adapter.helpers';
+import { ODD_NAME_CODE, oddNameWarning } from '../../../bulk-import/services/surnames-first';
 import { isEmptyValue } from './import-party-document';
 import {
   PartyImportTargetAdapter,
@@ -432,6 +433,8 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
         severity: 'error',
       });
     }
+    const oddName = oddNameWarning(row.data);
+    if (oddName) issues.push({ field: 'full_name', code: ODD_NAME_CODE, message: oddName, severity: 'warning' });
     return issues;
   }
 

@@ -677,17 +677,12 @@ export class VexiRealtimeService {
         const catalogGate = hasClosedToolCatalog(authority.agent_key)
           ? { agentKey: authority.agent_key }
           : undefined;
-        const output = await this.toolRegistry.executeTool(
-          name,
-          args,
-          tool.requiresConfirmation
-            ? {
-                proposalOnly: true,
-                conversationId: authority.conversation_id,
-                ...catalogGate,
-              }
-            : catalogGate,
-        );
+        const output = await this.toolRegistry.executeTool(name, args, {
+          ...(tool.requiresConfirmation ? { proposalOnly: true } : {}),
+          invokingAgentKey: authority.agent_key,
+          conversationId: authority.conversation_id,
+          ...catalogGate,
+        });
         const safe = this.safeProviderOutput(output);
         await this.authority!.recordResult(
           authority,

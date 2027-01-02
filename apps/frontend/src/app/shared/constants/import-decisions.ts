@@ -227,6 +227,25 @@ export const IMPORT_SPLIT_MAX_PARTS = 2;
 /** Rows of a file that can still be split: `IMPORT_SPLIT_MAX_PARTS × IMPORT_MAX_ROWS`. */
 export const IMPORT_SPLIT_MAX_ROWS = IMPORT_SPLIT_MAX_PARTS * IMPORT_MAX_ROWS;
 
+/**
+ * D21, §18.2 · Caps of what is only kept to be consulted, apart from the ones
+ * of what loads into modules (calibrated by u6-12: MEDICION-CARGA.md).
+ */
+export const IMPORT_ARCHIVE_MAX_ROWS = 1_000_000;
+/** A text (CSV): it goes by as it arrives, so its size costs no memory. */
+export const IMPORT_ARCHIVE_MAX_BYTES = 500 * MB;
+/** An Excel is held compressed while it is read by parts. */
+export const IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES = 200 * MB;
+/** XML of an Excel read by parts, and of its shared texts: the only part held whole. */
+export const IMPORT_ARCHIVE_MAX_UNCOMPRESSED_BYTES = 4_096 * MB;
+export const IMPORT_ARCHIVE_MAX_STRINGS_BYTES = 256 * MB;
+
+/**
+ * §18.2 · Imports a file of entries may be shared out in, by year and month
+ * (u6-12). «Dividir en 2» keeps its own cap (`IMPORT_SPLIT_MAX_PARTS`).
+ */
+export const IMPORT_PERIOD_MAX_PARTS = 120;
+
 // ─── D21 · What each delivery switches on (§16.1, §18.4) ────────────────────
 
 /** Delivery phases of the importer (§16.1). */
@@ -234,7 +253,7 @@ export type ImportScopePhase = 'B1' | 'O2' | 'O3' | 'O4' | 'O5' | 'O6';
 
 /**
  * What a person may do with a row that already exists in the store (§18.4.1,
- * §18.4.3). B1 only leaves it as it is.
+ * §18.4.3). B1 only left it as it is; O2 offers the four.
  */
 export const IMPORT_EXISTING_CHOICES = [
   'keep',
@@ -261,6 +280,26 @@ export interface ImportEnabledScope {
   /** Text without columns, read by L. */
   free_text: boolean;
   undo: boolean;
+  /**
+   * Files over the reading cap: kept whole to be consulted, or entries shared
+   * out by year and month (§18.2, u6-12). Switched on with O6.
+   *
+   * Not before these are measured in staging, on the machine of production
+   * (`apps/backend/scripts/imports-e2e/b1/MEDICION-CARGA.md`):
+   * - two big files at once, one of them a workbook near its cap: memory of
+   *   the worker, and how long a small import of another store waits;
+   * - a workbook near 200 MB alone: the same two figures;
+   * - a book of 1.000.000 entry lines shared out by periods: memory and time;
+   * - the big cases of `archive/import-archive-large.postgres.spec.ts`, which
+   *   do not run in CI (`IMPORTS_LARGE_MEASURE`, `IMPORTS_LARGE_CASES`).
+   */
+  large_files: boolean;
+  /**
+   * Report that compares an import with the previous system (§18.2, u6-13).
+   * On since QUI-1471. What it compares is kept by every load, also while it
+   * is off: nobody could work it out later.
+   */
+  reconciliation: boolean;
 }
 
 /**
@@ -268,16 +307,18 @@ export interface ImportEnabledScope {
  * screen only reads it. The other half is `IMPORT_DEFERRED_KINDS`
  * (imports-contract.ts): a target is on when it is not in that list. Each
  * phase changes it with one line (table of §16.1); there are no flags per
- * store. Values of B1.
+ * store. Values of O2.
  */
 export const IMPORT_ENABLED_SCOPE: ImportEnabledScope = {
   formats: ['xlsx', 'xls', 'csv', 'tsv', 'txt'],
   max_rows: 10_000,
-  launch_targets: ['products', 'customers'],
-  existing_choices: ['keep'],
+  launch_targets: ['products', 'customers', 'inventory_adjustments'],
+  existing_choices: IMPORT_EXISTING_CHOICES,
   classifier: false,
   free_text: false,
-  undo: false,
+  undo: true,
+  large_files: false,
+  reconciliation: true,
 };
 
 /**
@@ -387,6 +428,12 @@ export const CLASSIFIER_SAMPLE_ROWS = 5;
  * D9 · Targets loaded with `atomicity = 'table'`: PUC, opening balances,
  * historical entries and opening receivables / payables. A table never loads
  * partially.
+ *
+ * `wallets_opening` and `layaway_opening` are left out on purpose, although
+ * their atomicity is `table` too: here one row with an error blocks «Cargar»,
+ * and a customer with a negative balance must not stop the others (§18.6.1).
+ * What is wrong with the whole table marks every row instead (`planWallets`,
+ * `planLayaways`).
  */
 export const IMPORT_ALL_OR_NOTHING_TARGETS: readonly string[] = [
   'chart_of_accounts',

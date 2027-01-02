@@ -268,7 +268,7 @@ import {
 
           <!-- Actions -->
           @if (
-            d.status !== 'paid' && d.status !== 'written_off'
+            d.status !== 'paid' && d.status !== 'written_off' && d.status !== 'cancelled'
           ) {
             <div class="flex justify-end gap-3 pt-4 border-t border-border">
               <app-button
@@ -367,6 +367,7 @@ export class PayableDetailModalComponent {
       overdue: 'Vencida',
       paid: 'Pagada',
       written_off: 'Castigada',
+      cancelled: 'Cancelada',
     };
     return labels[status] || status;
   }
@@ -378,6 +379,7 @@ export class PayableDetailModalComponent {
       overdue: 'bg-error-light text-error',
       paid: 'bg-success-light text-success',
       written_off: 'bg-[var(--color-surface-secondary)] text-text-secondary',
+      cancelled: 'bg-[var(--color-surface-secondary)] text-text-secondary',
     };
     return classes[status] || 'bg-[var(--color-surface-secondary)] text-text-secondary';
   }

@@ -36,7 +36,7 @@ import type { PageRereadService } from '../extract/document/page-reread.service'
 import { buildImportProgressEvent } from '../progress/import-progress.event';
 import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
-import { ImportRunAccessService } from '../staging/import-run-access.service';
+import { ImportRunAccessService, stagingEditLease } from '../staging/import-run-access.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
@@ -396,8 +396,8 @@ function build() {
     prisma,
     repo as never,
     { tenantOf: (r: { store_id: number; organization_id: number }) => ({ store_id: r.store_id, organization_id: r.organization_id }) } as never,
-    { validateDocuments: jest.fn(async () => undefined) } as never,
-    { obsolete: jest.fn(async () => undefined), ensure: jest.fn(async () => undefined) } as never,
+    { validateDocuments: jest.fn(async () => undefined), revalidateTables: jest.fn(async () => undefined) } as never,
+    { obsolete: jest.fn(async () => undefined), ensure: jest.fn(async () => undefined), find: jest.fn(async () => null), asked: jest.fn(async () => new Set()) } as never,
   );
   const reader = new GenericDocumentExtractor(
     prisma,
@@ -440,6 +440,7 @@ function build() {
     dispatcher,
     estimator,
     poolFake as any,
+    staging,
     topups as any,
     pause,
   );
@@ -2326,6 +2327,27 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
       await read(w, run, { mode: 'range', ranges: [{ source_id: source.id, from: 5, to: 6 }] });
       await drain(w);
       expect(cellsOf(w, run).sort()).toEqual(['A mano', 'Producto pág 1', 'Producto pág 2', 'Producto pág 5', 'Producto pág 6']);
+    });
+
+    it('al devolverla revisa otra vez sin esa página: nadie edita mientras tanto, y si la revisión falla vuelve igual (u5-46)', async () => {
+      for (const fails of [false, true]) {
+        const w = build();
+        const { run } = await halfWritten(w);
+        const seen: unknown[] = [];
+        const pause = w.pause as any;
+        pause.aiTables = {
+          settleRead: async () => void seen.push(['antes', cellsOf(w, run).length, runRow(w, run).status]),
+          recheckStopped: async () => {
+            seen.push(['después', cellsOf(w, run).length, runRow(w, run).status, stagingEditLease(runRow(w, run) as never) !== null]);
+            if (fails) throw new Error('db down');
+          },
+        };
+        pause.access = new ImportRunAccessService(w.prisma);
+        expect(await sweep(w)).toEqual({ ...NOTHING, asked: 1 });
+        expect(seen).toEqual([['antes', 3, 'analyzing'], ['después', 2, 'needs_input', true]]);
+        expect(stagingEditLease(runRow(w, run) as never)).toBeNull();
+        expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      }
     });
 
     it('«Leer todo» otra vez: cada página queda una sola vez', async () => {

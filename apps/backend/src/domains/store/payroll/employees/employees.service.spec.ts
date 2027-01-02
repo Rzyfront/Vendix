@@ -71,7 +71,9 @@ describe('EmployeesService createOrAssociate fiscal scope gate', () => {
             return null;
           }),
         count: jest.fn().mockResolvedValue(1),
+        create: jest.fn().mockResolvedValue({}),
       },
+      import_run_items: { findFirst: jest.fn().mockResolvedValue(null) },
       organizations: {
         findUnique: jest
           .fn()
@@ -132,6 +134,21 @@ describe('EmployeesService createOrAssociate fiscal scope gate', () => {
         errorCode: 'PAYROLL_CROSS_STORE_FISCAL_001',
       });
     });
+  });
+
+  it('QUI-1471 · con facturación por tienda, quien salió de otra al deshacer una importación se puede asignar aquí', async () => {
+    const { prisma, unscoped } = buildPrismaMocks({
+      existing: { id: 500, first_name: 'Ada', last_name: 'Lovelace', document_number: '1010101' },
+      existingRelation: null,
+      fiscalScope: 'STORE',
+    });
+    unscoped.import_run_items.findFirst.mockImplementation(async ({ where }: any) => (where.organization_id === 1 && where.store_id === undefined ? { id: 1 } : null));
+    unscoped.employee_stores.count.mockResolvedValue(0);
+    prisma.employees.update = jest.fn().mockResolvedValue({ id: 500 });
+    await withContext(async () => {
+      await expect(new EmployeesService(prisma).createOrAssociate(baseDto as any)).resolves.toMatchObject({ action: 'updated' });
+    });
+    expect(unscoped.employee_stores.create).toHaveBeenCalledWith({ data: { employee_id: 500, store_id: 2, is_primary: true } });
   });
 
   it('requires explicit flag under fiscal_scope=ORGANIZATION', async () => {
@@ -274,6 +291,22 @@ describe('EmployeesService createOrAssociate fiscal scope gate', () => {
       const result = await service.createOrAssociate(baseDto as any);
       expect(result.action).toBe('updated');
     });
+  });
+
+  it('QUI-1471: an employee an import undo took out of this store is linked back, unless another store has them now', async () => {
+    const existing = { id: 500, first_name: 'Ada', last_name: 'Lovelace', document_number: '1010101' };
+    const { prisma, unscoped } = buildPrismaMocks({ existing, existingRelation: null, fiscalScope: 'STORE' });
+    unscoped.import_run_items.findFirst.mockResolvedValue({ id: 9 });
+    prisma.employees.update = jest.fn().mockResolvedValue({ id: 500 });
+    const service = new EmployeesService(prisma);
+
+    await withContext(async () => {
+      await expect(service.createOrAssociate(baseDto as any)).rejects.toThrow(VendixHttpException);
+      expect(unscoped.employee_stores.create).not.toHaveBeenCalled();
+      unscoped.employee_stores.count.mockResolvedValue(0);
+      expect((await service.createOrAssociate(baseDto as any)).action).toBe('updated');
+    });
+    expect(unscoped.employee_stores.create).toHaveBeenCalledWith({ data: { employee_id: 500, store_id: 2, is_primary: true } });
   });
 
   describe('FV6 fix2 · paridad de centro de costo (P2-2) y edición con centro inactivo (P2-3)', () => {

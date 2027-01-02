@@ -132,6 +132,8 @@ export interface NormalizedColumn {
    * «12,000»), whatever the source and the row they come in.
    */
   decimal_ambiguous?: boolean;
+  /** Its figures say the opposite of the separator the source-system profile declares: the one of the profile never settles the doubt. */
+  decimal_contradicts?: true;
   /**
    * `percent` columns mixing written percents («19%» → 19) with fractions
    * («0,19» → 0.19): values are kept as read, the scale is for the user.
@@ -200,6 +202,8 @@ export interface NormalizedCell {
    * reads and whoever answers how its texts are written.
    */
   native?: number;
+  /** The file has one count merged over this row and others: it stays in the first one. */
+  merged?: true;
   /** `document` cells. */
   document?: NormalizedDocument;
   /** `quantity` cells whose unit differs from the column's. */
@@ -210,6 +214,17 @@ export interface NormalizedRow {
   /** 1-based row number in the source (sheet row, line, record). */
   row_number: number;
   cells: NormalizedCell[];
+}
+
+/**
+ * Figures of the «Total» row of a table, by `NormalizedColumn.index`: numbers
+ * only, never a document nor a name (u6-13, S26b).
+ */
+export interface NormalizedSourceTotals {
+  row_number: number;
+  values: Record<string, string>;
+  /** The digits and separators of the ones written as text: the person may say later which one is the decimal. */
+  texts?: Record<string, string>;
 }
 
 export interface NormalizedTable {
@@ -238,6 +253,8 @@ export interface NormalizedTable {
   columns: NormalizedColumn[];
   rows: NormalizedRow[];
   skipped: NormalizeSkippedRow[];
+  /** The total the file itself says of the whole table; absent without one, or with several that differ. */
+  source_totals?: NormalizedSourceTotals;
 }
 
 /** A merged range of the source (1-based rows, 0-based columns, inclusive). */

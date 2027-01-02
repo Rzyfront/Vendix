@@ -96,6 +96,10 @@ describe('purchase-orders — contrato HTTP (pipe + filtro globales reales)', ()
     prisma = {
       purchase_orders: { findUnique: jest.fn() },
       purchase_order_payments: { aggregate: jest.fn(), create: jest.fn() },
+      // QUI-1421 — el detalle resta lo castigado de la cuenta por pagar.
+      accounts_payable: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { balance: null } }),
+      },
       $transaction: jest.fn(),
     };
 

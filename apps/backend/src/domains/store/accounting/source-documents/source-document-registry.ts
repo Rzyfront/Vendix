@@ -347,6 +347,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   import_opening: doc('Saldos iniciales (importación)', null),
   import_opening_receivable: doc('Cartera de apertura', null),
   import_opening_payable: doc('Cartera de apertura', null),
+  import_opening_wallet: doc('Saldo a favor de apertura', null),
+  import_opening_layaway: doc('Plan separe de apertura', null),
   import_journal: doc('Asiento importado', null),
   // Conciliación bancaria (QUI-1330)
   bank_reconciliation: doc('Ajuste de conciliación bancaria', null),

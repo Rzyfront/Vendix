@@ -13,12 +13,13 @@ import { resolveCatalogInclusiveDefault } from '../../products/dto';
 import type { ProductVariantService } from '../../products/services/product-variant.service';
 import { assertProductSaleValid } from '../../products/services/product-sale.util';
 import { assertProductTaxComboValid } from '../../products/services/product-tax-combination.util';
+import { canApproveTaxesInContext } from '../../products/tax-review/product-tax-approval';
 import { lodgingNightProductMessage, lodgingUnitTypesOf } from '../../products/services/lodging-night-product.util';
 import { USAGE_NATURE_LABELS, effectiveUsageNature } from '../../products/services/product-usage-nature.util';
 import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { resolveBrand, resolveCategory, type CatalogRef } from '../../products/utils/catalog-refs';
-import { movedStock, type ChosenRowsWriter, type ChosenUnitPlan } from '../apply/import-chosen-rows';
-import { IMPORT_STOCK_NOT_LOADED, type ImportApplyRowItem, type ImportApplyRowResult } from '../apply/import-apply.types';
+import { CHOSEN_LOCK_WAIT_MS, isBusy, movedStock, type ChosenRowsWriter, type ChosenUnitPlan } from '../apply/import-chosen-rows';
+import { IMPORT_STOCK_NOT_LOADED, type ImportApplyPageCtx, type ImportApplyRowItem, type ImportApplyRowResult } from '../apply/import-apply.types';
 import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import type { ImportRowIssue } from '../contracts/imports-contract';
 import {
@@ -28,12 +29,25 @@ import {
   type ImportChosenScope,
   type ImportExistingPlan,
   type ImportShownOwner,
+  type ImportShownStock,
 } from '../match/import-existing-choice';
 import { changeOf, nameKey, textKey, type ChangeKind } from '../match/import-existing.core';
 import type { ImportExistingChange } from '../match/import-existing.types';
 import { PROBE_VARIANT_ENTITY } from '../revert/posterior-activity.probe';
 import { computeImportAfterHash } from './bulk-import-target.adapter';
-import { measureOf, measuredData, type RowMeasure } from './products-measure';
+import { measureOf, measuredData, stockBasis, stockedOf, type RowMeasure } from './products-measure';
+import {
+  IVA_EXCLUDED_LABEL,
+  TAX_FIELD,
+  TAX_NOT_APPROVED,
+  VARIANT_PRODUCT_DATA_KEPT,
+  bringsIva,
+  loadChangesTaxes,
+  saysTaxNotApproved,
+  readProductTaxState,
+  recordProductTaxChange,
+} from './products-tax-change';
+import { taxNames, type NamedTax, type TaxReading } from './products-tax-names';
 
 /**
  * «Actualizar» and «Reemplazar» over a product of the store and its variants
@@ -84,7 +98,7 @@ export interface ProductsExistingDeps {
   readVariants(db: Tx, storeId: number, where: { productIds: number[] }): Promise<Map<number, Record<string, unknown> & { product_id: number }>>;
   /** Categories and brands an import undo archived: the load brings them back without asking. */
   undoArchived(db: Tx, storeId: number): Promise<Record<'categories' | 'brands', ReadonlySet<number>>>;
-  taxIds(db: Tx, storeId: number, organizationId: number, names: string[]): Promise<Map<string, number>>;
+  taxReader(db: Tx, storeId: number, organizationId: number, names: string[]): Promise<(name: string) => TaxReading<NamedTax>>;
   services?: ProductsChoiceServices;
 }
 
@@ -107,7 +121,11 @@ const productSelect = {
   is_ingredient: true,
   is_sellable: true,
   brand_id: true,
+  iva_excluded: true,
   stock_uom_id: true,
+  stock_uom: { select: { code: true, dimension: true, factor_to_base: true } },
+  price_unit_quantity: true,
+  pricing_type: true,
   brands: { select: { name: true } },
   product_categories: { select: { category_id: true, categories: { select: { name: true } } }, orderBy: { category_id: 'asc' } },
   product_tax_assignments: {
@@ -147,6 +165,8 @@ interface ProductPatch {
   data: ProductColumns;
   category_ids?: number[];
   taxes?: { tax_category_id: number; is_inclusive: boolean }[];
+  /** Row whose tax stays because the person may not approve it. */
+  tax_kept?: number;
   reactivates: boolean;
   variants: { row_id: number; id: number; data: VariantColumns }[];
   added: NewVariant[];
@@ -155,6 +175,23 @@ interface ProductPatch {
   stockSku: Map<number, string>;
   /** Of one that comes back from the archive: how it is sold and kept, and its cost when it was in another unit (u5-55). */
   units?: Record<string, unknown>;
+}
+
+const CLAIM_SAVEPOINT = 'import_apply_claim';
+
+interface LockableRow {
+  id: number;
+  product_id: number;
+  variant_id?: number | null;
+  location_id?: number;
+}
+
+/** A row the page needs for itself. */
+interface ClaimedRow {
+  table: 'stock_levels' | 'products' | 'product_variants';
+  id: number;
+  product_id: number;
+  strength: 'UPDATE' | 'NO KEY UPDATE';
 }
 
 interface ProductUnitPlan extends ChosenUnitPlan {
@@ -209,6 +246,23 @@ function rowAsVariant(row: ImportChosenRow, product: ProductRecord, parsers: Pro
   return buildVariantItem(parsers, 1, mapped, parent, extractRowAttributes(mapped, new Set()));
 }
 
+/** Its rows were converted to the units the product has now, or it is counted by unit and none was (u5-60). */
+const inItsUnits = (unit: ProductExistingUnit, record: ProductRecord): boolean =>
+  record.state === 'archived' || unit.rows.every((row) => (stockedOf(row.data)?.basis ?? null) === stockBasis(record));
+
+/** The rows with their cells in the units of the product; a quantity nobody could convert to them is not counted. */
+function asStocked(unit: ProductExistingUnit, record: ProductRecord): ProductExistingUnit {
+  if (record.state === 'archived' || (stockBasis(record) === null && inItsUnits(unit, record))) return unit;
+  const known = inItsUnits(unit, record);
+  const converted = (row: ImportChosenRow): ImportChosenRow => {
+    const { stock_quantity, ...rest } = measuredData(row.data);
+    return { ...row, data: known && stock_quantity !== undefined ? { ...rest, stock_quantity } : rest };
+  };
+  const rows = new Map(unit.rows.map((row) => [row.id, converted(row)]));
+  const of = (row: ImportChosenRow): ImportChosenRow => rows.get(row.id) ?? converted(row);
+  return { rows: unit.rows.map(of), head: unit.head && of(unit.head), variants: unit.variants.map((v) => ({ ...v, row: of(v.row) })) };
+}
+
 type References = ReturnType<ProductsExistingWriter['references']>;
 
 export class ProductsExistingWriter {
@@ -239,16 +293,12 @@ export class ProductsExistingWriter {
           const stock = shownChanges(row.raw)?.stock;
           return stock ? [{ row_id: row.id, stock }] : [];
         });
-        // The stock before the product: the order a sale takes them in.
+        // Every row is already of this page (`claim`): nothing here waits for a sale.
         if ((await movedStock(ctx, counts)).size > 0) return null;
-        await ctx.tx.$queryRaw(Prisma.sql`SELECT p."id" FROM "products" p WHERE p."id" = ${id}::int AND p."store_id" = ${ctx.snapshot.store_id} FOR UPDATE`);
-        await ctx.tx.$queryRaw(Prisma.sql`SELECT v."id" FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id"
-          WHERE v."product_id" = ${id}::int AND p."store_id" = ${ctx.snapshot.store_id} ORDER BY v."id" FOR UPDATE OF v`);
         const record = (await this.read([id], ctx)).get(id);
         const unit = units.get(rows[0].id);
-        if (!record || !unit) return null;
-        // One without stock yet had no level to lock; with its product locked, nobody gives it one.
-        if ((await movedStock(ctx, counts.filter(({ stock }) => stock.before === 0))).size > 0) return null;
+        // Nor is it loaded with a quantity converted to a unit the product no longer has.
+        if (!record || !unit || !inItsUnits(unit, record)) return null;
         const patch = await this.patchOf(unit, record, scope, ctx, refs, true);
         const failed = [...patch.byRow].flatMap(([row_id, { issues }]) => issues.filter((i) => i.severity === 'error').map((i) => ({ row_id, ...i })))[0];
         return {
@@ -262,6 +312,113 @@ export class ProductsExistingWriter {
     };
   }
 
+  // ── Locks ──────────────────────────────────────────────────────────────────
+
+  /**
+   * Takes at once every row the page will read or write (the stock of the
+   * counts, the products and their variants) and answers the units whose rows
+   * another operation still holds after a while.
+   *
+   * It never waits with a row in its hand, so it cannot deadlock: a sale
+   * writes its order line first (`FOR KEY SHARE` on the product and the
+   * variant, by the foreign key) and reserves the stock later, one product
+   * after another in the order of the cart. When something is taken, the page
+   * lets go of everything, waits for that one row and starts again.
+   *
+   * - `FOR NO KEY UPDATE` on the product and its variants lives with that
+   *   line: the sale waits only for the stock, and takes its units from the
+   *   counted ones.
+   * - A count of something without stock yet has no level to lock: its product
+   *   goes `FOR UPDATE`, so nobody gives it a level (or sells it) meanwhile.
+   * - A new SKU of a variant is part of a key: that change needs `FOR UPDATE`.
+   */
+  async claim(units: readonly ProductExistingUnit[], ctx: ApplyCtx & Partial<Pick<ImportApplyPageCtx, 'options'>>): Promise<Set<ProductExistingUnit>> {
+    const { tx } = ctx;
+    const wanted = units.flatMap((unit) => {
+      const id = unit.rows[0]?.existing_id;
+      if (!id) return [];
+      const shown = unit.rows.flatMap((row) => shownChanges(row.raw) ?? []);
+      return [{ unit, id, counts: shown.flatMap(({ stock }) => stock ?? []), renames: shown.some(({ changes }) => changes.some((c) => c.field === 'sku')) }];
+    });
+    if (wanted.length === 0) return new Set();
+    const until = Math.min(Date.now() + CHOSEN_LOCK_WAIT_MS, ctx.options?.deadline ?? Infinity);
+    await tx.$executeRawUnsafe(`SAVEPOINT ${CLAIM_SAVEPOINT}`);
+    for (;;) {
+      const busy = await this.take(wanted, ctx);
+      const left = until - Date.now();
+      if (busy.length === 0 || left <= 0) {
+        await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${CLAIM_SAVEPOINT}`);
+        const ids = new Set(busy.map((row) => row.product_id));
+        return new Set(wanted.filter(({ id }) => ids.has(id)).map(({ unit }) => unit));
+      }
+      await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${CLAIM_SAVEPOINT}`);
+      try {
+        await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = ${Math.max(1, Math.floor(left))}`);
+        await this.lock(busy[0].table, [busy[0].id], busy[0].strength, ctx, false);
+      } catch (error) {
+        if (!isBusy(error)) throw error;
+      }
+      await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${CLAIM_SAVEPOINT}`);
+    }
+  }
+
+  /** Locks what is free of `wanted`, without waiting; answers what is not. */
+  private async take(
+    wanted: readonly { id: number; counts: readonly ImportShownStock[]; renames: boolean }[],
+    ctx: ApplyCtx,
+  ): Promise<ClaimedRow[]> {
+    const products = new Map((await this.lockable('products', wanted.map(({ id }) => id), ctx)).map((row) => [row.id, row]));
+    const levels = await this.lockable('stock_levels', wanted.filter(({ counts }) => counts.length > 0).map(({ id }) => id), ctx);
+    const variants = await this.lockable('product_variants', wanted.map(({ id }) => id), ctx);
+    const asked: ClaimedRow[] = [];
+    for (const { id, counts, renames } of wanted) {
+      const own = products.get(id);
+      if (!own) continue;
+      const found = counts.map((stock) =>
+        levels.find((l) => l.product_id === stock.product_id && (l.variant_id ?? null) === (stock.variant_id ?? null) && l.location_id === stock.location_id),
+      );
+      asked.push(...found.flatMap((level) => (level ? [{ table: 'stock_levels' as const, id: level.id, product_id: id, strength: 'UPDATE' as const }] : [])));
+      asked.push({ table: 'products', id, product_id: id, strength: found.every(Boolean) ? 'NO KEY UPDATE' : 'UPDATE' });
+      asked.push(...variants.filter((v) => v.product_id === id).map((v) => ({ table: 'product_variants' as const, id: v.id, product_id: id, strength: renames ? ('UPDATE' as const) : ('NO KEY UPDATE' as const) })));
+    }
+    const busy: ClaimedRow[] = [];
+    for (const table of ['stock_levels', 'products', 'product_variants'] as const) {
+      for (const strength of ['UPDATE', 'NO KEY UPDATE'] as const) {
+        const part = asked.filter((row) => row.table === table && row.strength === strength);
+        if (part.length === 0) continue;
+        const taken = new Set(await this.lock(table, part.map((row) => row.id), strength, ctx, true));
+        busy.push(...part.filter((row) => !taken.has(row.id)));
+      }
+    }
+    return busy;
+  }
+
+  /** Rows of `table` of those products of the store. */
+  private async lockable(table: ClaimedRow['table'], productIds: readonly number[], ctx: ApplyCtx): Promise<LockableRow[]> {
+    if (productIds.length === 0) return [];
+    const own = Prisma.sql`p."id" = ANY(${[...new Set(productIds)]}::int[]) AND p."store_id" = ${ctx.snapshot.store_id}`;
+    if (table === 'products') {
+      return ctx.tx.$queryRaw<LockableRow[]>(Prisma.sql`SELECT p."id"::int AS id, p."id"::int AS product_id FROM "products" p WHERE ${own}`);
+    }
+    if (table === 'product_variants') {
+      return ctx.tx.$queryRaw<LockableRow[]>(
+        Prisma.sql`SELECT v."id"::int AS id, v."product_id"::int AS product_id FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id" WHERE ${own} ORDER BY v."id"`,
+      );
+    }
+    return ctx.tx.$queryRaw<LockableRow[]>(
+      Prisma.sql`SELECT s."id"::int AS id, s."product_id"::int AS product_id, s."product_variant_id"::int AS variant_id, s."location_id"::int AS location_id
+        FROM "stock_levels" s JOIN "products" p ON p."id" = s."product_id" WHERE ${own} ORDER BY s."id"`,
+    );
+  }
+
+  /** Ids it locked; with `skip`, the taken ones are left out instead of waited for. */
+  private async lock(table: ClaimedRow['table'], ids: readonly number[], strength: ClaimedRow['strength'], ctx: ApplyCtx, skip: boolean): Promise<number[]> {
+    const found = await ctx.tx.$queryRaw<{ id: number }[]>(
+      Prisma.sql`SELECT t."id"::int AS id FROM ${Prisma.raw(`"${table}"`)} t WHERE t."id" = ANY(${[...ids]}::int[]) ORDER BY t."id" FOR ${Prisma.raw(strength)}${Prisma.raw(skip ? ' SKIP LOCKED' : '')}`,
+    );
+    return found.map((row) => Number(row.id));
+  }
+
   // ── Write ──────────────────────────────────────────────────────────────────
 
   private async write(rows: ImportChosenRow[], { record, patch }: ProductUnitPlan, ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
@@ -272,6 +429,8 @@ export class ProductsExistingWriter {
     // The cost has no `after`: the stock of this same run moves it.
     if (patch.units && 'cost_price' in patch.units) before.cost_price = record.cost_price === null ? null : String(record.cost_price);
     const variantsBefore = await this.deps.readVariants(tx, store_id, { productIds: [id] });
+    const changesTax = !!patch.taxes || patch.data.iva_excluded !== undefined;
+    const taxBefore = changesTax ? await readProductTaxState(tx, store_id, id) : null;
 
     const data: ProductColumns = { ...patch.data, ...(patch.reactivates ? { state: 'active' } : {}) };
     const touched = Object.keys(data).length > 0 || !!patch.category_ids || !!patch.taxes;
@@ -286,6 +445,10 @@ export class ProductsExistingWriter {
       const { taxes } = patch;
       await tx.product_tax_assignments.deleteMany({ where: { product_id: id, products: { store_id }, tax_category_id: { notIn: taxes.map((t) => t.tax_category_id) } } });
       if (taxes.length > 0) await tx.product_tax_assignments.createMany({ data: taxes.map((tax) => ({ product_id: id, ...tax })), skipDuplicates: true });
+    }
+    const taxAfter = taxBefore ? await readProductTaxState(tx, store_id, id) : null;
+    if (taxBefore && taxAfter) {
+      await recordProductTaxChange(tx, { id, store_id, name: taxAfter.name }, taxBefore, taxAfter, { via: 'excel', batch_id: ctx.run_public_id });
     }
     for (const variant of patch.variants) {
       await tx.product_variants.updateMany({ where: { id: variant.id, product_id: id, products: { store_id } }, data: { ...variant.data, updated_at: new Date() } });
@@ -319,14 +482,17 @@ export class ProductsExistingWriter {
         ...patch.variants.filter((v) => v.row_id === row.id).flatMap((v) => variantItem(v.id)),
         ...(added.get(row.id) ?? []).flatMap(variantItem),
       ];
-      const changes = patch.byRow.get(row.id)?.changes.length ?? 0;
-      if (items.length === 0 && changes === 0 && !shownChanges(row.raw)?.stock) return { row_id: BigInt(row.id), status: 'skipped' };
+      const taxKept = patch.tax_kept === row.id;
+      const changes = (patch.byRow.get(row.id)?.changes ?? []).filter((change) => !taxKept || change.field !== TAX_FIELD).length;
+      const notices = taxKept && !saysTaxNotApproved(row.issues) ? { notices: [TAX_NOT_APPROVED] } : {};
+      if (items.length === 0 && changes === 0 && !shownChanges(row.raw)?.stock) return { row_id: BigInt(row.id), status: 'skipped', ...notices };
       const stock_sku = patch.stockSku.get(row.id);
       return {
         row_id: BigInt(row.id),
         status: 'updated',
         entity_id: items[0]?.entity === 'products' || items.length === 0 ? id : items[0].entity_id,
         items,
+        ...notices,
         ...(stock_sku ? { stock_sku } : {}),
         ...(patch.reactivates ? { reactivated: true as const } : {}),
       };
@@ -365,7 +531,7 @@ export class ProductsExistingWriter {
   }
 
   private async patchOf(
-    unit: ProductExistingUnit,
+    file: ProductExistingUnit,
     record: ProductRecord,
     scope: ImportChosenScope,
     ctx: ApplyCtx,
@@ -373,6 +539,7 @@ export class ProductsExistingWriter {
     /** The catalogue phase already created what the preview announced. */
     loading: boolean,
   ): Promise<ProductPatch> {
+    const unit = asStocked(file, record);
     const patch: ProductPatch = {
       data: {},
       reactivates: record.state === 'archived',
@@ -387,7 +554,7 @@ export class ProductsExistingWriter {
       await this.reactivationIssues(unit, record, patch, ctx);
     }
     if (head) await this.productPatch(head, variants.some((v) => v.row.id === head.id && v.single), record, scope, ctx, refs, loading, patch);
-    await this.variantsPatch(head, variants, record, scope, ctx, patch);
+    await this.variantsPatch(head, variants, record, scope, ctx, refs, patch);
     await this.lodgingIssue(head ?? unit.rows[0], record, refs, patch);
     if (patch.reactivates) {
       const measure = head && variants.length === 0 && record.product_variants.length === 0 ? measureOf(head.data) : null;
@@ -523,7 +690,7 @@ export class ProductsExistingWriter {
 
     await this.brandPatch(cell('brand_name'), record, ctx, refs, loading, plan, patch);
     await this.categoriesPatch(cell('category_names'), record, ctx, refs, loading, plan, patch);
-    await this.taxesPatch(cell('tax_category_names'), record, ctx, plan, patch);
+    await this.taxesPatch(head, cell('tax_category_names'), record, ctx, loading, plan, patch);
     await this.trackingPatch(head, record, scope, ctx, plan, patch);
 
     const type = filled(data, 'product_type') ? parseProductTypeCell(data.product_type) : null;
@@ -604,35 +771,64 @@ export class ProductsExistingWriter {
     );
   }
 
-  private async taxesPatch(value: unknown, record: ProductRecord, ctx: ApplyCtx, plan: ImportExistingPlan, patch: ProductPatch): Promise<void> {
+  /**
+   * A tax changes only when the person may approve it (T37.5): without that
+   * the rest of the row goes on and the row says it. An IVA takes the product
+   * out of «Excluido de IVA», as everywhere else; an empty cell never puts it in.
+   */
+  private async taxesPatch(
+    head: ImportChosenRow,
+    value: unknown,
+    record: ProductRecord,
+    ctx: ApplyCtx & Partial<Pick<ImportApplyPageCtx, 'options'>>,
+    loading: boolean,
+    plan: ImportExistingPlan,
+    patch: ProductPatch,
+  ): Promise<void> {
     if (value === undefined) return;
     const { store_id, organization_id } = ctx.snapshot;
-    const wanted = names(value);
-    const byName = await this.deps.taxIds(ctx.tx, store_id, organization_id, wanted);
-    const missing = wanted.find((name) => !byName.has(headerKey(name)));
-    if (missing) {
-      plan.issues.push(issueOf('tax_category_names', 'tax_not_found', `El impuesto «${missing}» no existe en la tienda: créalo en Impuestos o corrige el nombre.`));
+    const sent = taxNames(value);
+    const read = sent.map(await this.deps.taxReader(ctx.tx, store_id, organization_id, sent));
+    const error = read.find((reading) => reading.error)?.error;
+    if (error) {
+      plan.issues.push(issueOf(TAX_FIELD, 'tax_not_found', error));
       return;
     }
-    const ids = [...new Set(wanted.map((name) => byName.get(headerKey(name)) as number))];
+    const wanted = [...new Map(read.flatMap(({ tax }) => (tax ? [[tax.id, tax.name] as const] : [])))];
+    if (sent.length > 0 && wanted.length === 0) return;
+    const ids = wanted.map(([id]) => id);
     const stored = new Map(record.product_tax_assignments.map((t) => [t.tax_category_id, t.is_inclusive]));
-    if (sameSet(ids, [...stored.keys()])) return;
+    const same = sameSet(ids, [...stored.keys()]);
+    if (same && !record.iva_excluded) return;
     const categories = await ctx.tx.tax_categories.findMany({
       where: { id: { in: ids } },
       select: { id: true, name: true, tax_type: true, is_inclusive: true, tax_rates: { select: { is_inclusive: true, store_id: true }, orderBy: { id: 'asc' } } },
     });
+    const endsExclusion = record.iva_excluded === true && bringsIva(categories);
+    if (same && !endsExclusion) return;
+    const listed = (excluded: boolean, taxes: readonly string[]): string | null => [...(excluded ? [IVA_EXCLUDED_LABEL] : []), ...taxes].join(', ') || null;
+    const change: ImportExistingChange = {
+      field: TAX_FIELD,
+      before: listed(record.iva_excluded === true, record.product_tax_assignments.flatMap((t) => t.tax_categories?.name ?? [])),
+      after: listed(record.iva_excluded === true && !endsExclusion, wanted.map(([, name]) => name)),
+    };
+    if (!(loading ? loadChangesTaxes(ctx, head) : canApproveTaxesInContext())) {
+      patch.tax_kept = head.id;
+      if (!loading) plan.issues.push(TAX_NOT_APPROVED);
+      // Shown to somebody who could approve it: the rest of the row is still what that person saw.
+      else if (!saysTaxNotApproved(head.issues)) plan.changes.push(change);
+      return;
+    }
     try {
       assertProductTaxComboValid(categories, { storeId: store_id, existingTaxCategoryIds: [...stored.keys()] });
       await this.deps.services?.assertProductVatAssignmentAllowed(categories);
     } catch (error) {
-      plan.issues.push(issueOf('tax_category_names', 'tax_not_allowed', refusal(error)));
+      plan.issues.push(issueOf(TAX_FIELD, 'tax_not_allowed', refusal(error)));
       return;
     }
-    plan.changes.push({
-      field: 'tax_category_names',
-      before: record.product_tax_assignments.flatMap((t) => t.tax_categories?.name ?? []).join(', ') || null,
-      after: wanted.join(', ') || null,
-    });
+    plan.changes.push(change);
+    if (endsExclusion) patch.data.iva_excluded = false;
+    if (same) return;
     // A tax the product keeps stays included or added as it was.
     const inclusive = new Map(categories.map((category) => [category.id, resolveCatalogInclusiveDefault(category)]));
     patch.taxes = ids.map((tax_category_id) => ({ tax_category_id, is_inclusive: stored.get(tax_category_id) ?? inclusive.get(tax_category_id) ?? false }));
@@ -680,6 +876,7 @@ export class ProductsExistingWriter {
     record: ProductRecord,
     scope: ImportChosenScope,
     ctx: ApplyCtx,
+    refs: References,
     patch: ProductPatch,
   ): Promise<void> {
     const nextBase = Number(patch.data.base_price ?? record.base_price);
@@ -693,7 +890,36 @@ export class ProductsExistingWriter {
       if (own) await this.variantPatch({ row, item, single, own }, head, record, nextBase, scope, ctx, patch, show);
       else await this.variantAdded({ row, item }, record, nextBase, ctx, patch, show);
     }
+    for (const row of new Set(variants.map((variant) => variant.row))) {
+      if (row.id !== head?.id) await this.productDataNotice(row, head, record, ctx, refs, patch);
+    }
     if (patch.added.length > 0) await this.additionIssues(record, ctx, patch);
+  }
+
+  /** The brand, the categories and the taxes are of the product: what the row of a variant says of them changes nothing. */
+  private async productDataNotice(row: ImportChosenRow, head: ImportChosenRow | null, record: ProductRecord, ctx: ApplyCtx, refs: References, patch: ProductPatch): Promise<void> {
+    const same = (a: unknown, b: unknown): boolean => {
+      const [one, other] = [a, b].map((value) => names(value).map(headerKey).sort());
+      return JSON.stringify(one) === JSON.stringify(other);
+    };
+    /** The row says something else than what the product is left with: what its own row says, or what it has. */
+    const differs = (field: string, stored: readonly string[]): boolean =>
+      filled(row.data, field) && !same(row.data[field], head && filled(head.data, field) ? head.data[field] : stored.join(','));
+    const kept: { field: string; label: string }[] = [];
+    if (differs('brand_name', [record.brands?.name ?? ''])) kept.push({ field: 'brand_name', label: 'la marca' });
+    if (differs('category_names', record.product_categories.flatMap((c) => c.categories?.name ?? []))) {
+      // The same categories, written in another way, are found by their name.
+      const found = await Promise.all(names(row.data.category_names).map((name) => refs.byName('categories', name)));
+      const ids = [...new Set(found.flatMap((ref) => ref?.id ?? []))];
+      const own = !(head && filled(head.data, 'category_names'));
+      if (!(own && found.every(Boolean) && sameSet(ids, record.product_categories.map((c) => c.category_id)))) kept.push({ field: 'category_names', label: 'la categoría' });
+    }
+    if (differs(TAX_FIELD, record.product_tax_assignments.flatMap((t) => t.tax_categories?.name ?? []))) kept.push({ field: TAX_FIELD, label: 'el impuesto' });
+    if (kept.length === 0) return;
+    const what = kept.map(({ label }) => label).join(', ').replace(/, ([^,]*)$/, ' y $1');
+    patch.byRow
+      .get(row.id)
+      ?.issues.push(issueOf(kept[0].field, VARIANT_PRODUCT_DATA_KEPT, `No cambia ${what}: es un dato del producto «${record.name}», no de la variante. Cámbialo en el producto.`, 'warning'));
   }
 
   private async variantPatch(
@@ -933,6 +1159,7 @@ export class ProductsExistingWriter {
     const costOf = (row: ImportChosenRow): number => this.deps.parsers.parseMoney(cellText(cells(row).cost_price)) ?? 0;
     const finalSku = (v: VariantRecord): string => String((patch.variants.find((p) => p.id === v.id)?.data.sku as string | undefined) ?? v.sku);
     const grows = variants.length > 0 || record.product_variants.length > 0;
+    const ofProduct = record.sku ? { product_sku: record.sku } : {};
     for (const [row_id, plan] of patch.byRow) {
       const mine = variants.filter((v) => v.row.id === row_id);
       const row = mine[0]?.row ?? (head?.id === row_id ? head : null);
@@ -947,12 +1174,13 @@ export class ProductsExistingWriter {
           tracks: tracksOf(own),
           cost: costOf(row) || Number(own?.cost_price ?? 0),
           product_cost: productCost,
+          ...ofProduct,
         }));
       if (patch.reactivates && row_id === [...patch.byRow.keys()][0]) {
         // Its other variants come back with it.
         const named = new Set(variants.flatMap(({ own }) => own?.id ?? []));
         const rest = record.product_variants.filter((v) => !named.has(v.id));
-        owners.push(...rest.map((v) => ({ sku: v.sku, name: v.name ?? record.name, tracks: tracksOf(v), cost: Number(v.cost_price ?? 0), product_cost: productCost })));
+        owners.push(...rest.map((v) => ({ sku: v.sku, name: v.name ?? record.name, tracks: tracksOf(v), cost: Number(v.cost_price ?? 0), product_cost: productCost, ...ofProduct })));
         const sku = text(patch.data.sku) ?? record.sku;
         if (sku) {
           owners.push({
