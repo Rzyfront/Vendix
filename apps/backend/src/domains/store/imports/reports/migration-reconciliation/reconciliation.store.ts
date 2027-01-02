@@ -659,6 +659,34 @@ export function retriedFigures(db: Reader, store_id: number, runIds: readonly nu
   );
 }
 
+/**
+ * Modules of `tables` with rows that did not load and that no later import of
+ * the group brought in: one corrected with «Corregir ahora» is solved.
+ */
+export async function unsolvedTargets(db: Reader, store_id: number, runIds: readonly number[], tables: readonly { table_key: string; target_key: string | null }[]): Promise<ImportTargetKey[]> {
+  const targets = [...new Set(tables.flatMap((table) => table.target_key ?? []))];
+  if (runIds.length === 0 || targets.length === 0) return [];
+  const found = await importScopedQueryRaw<{ target_key: ImportTargetKey }[]>(
+    db,
+    // Each row with the last import that loaded it, in one pass: as an `EXISTS` Postgres goes through all of them for each one.
+    importScopedSql`WITH results AS MATERIALIZED (
+        SELECT o."run_id", o."source_id", o."table_key", o."outcome",
+          MAX(o."run_id") FILTER (WHERE o."outcome" = ANY(${[...LOADED, 'existing']}::text[])) OVER (PARTITION BY c."sha256", o."table_key", o."row_number") AS loaded_in
+        FROM "import_row_outcomes" o
+        JOIN "import_sources" c ON c."id" = o."source_id" AND c."run_id" = o."run_id"
+        WHERE o."run_id" = ANY(${[...runIds]}::int[]) AND ${tenantSql({ store_id }, 'o')}
+          AND o."table_key" = ANY(${[...new Set(tables.map((table) => table.table_key))]}::text[])
+      ), failed AS MATERIALIZED (
+        SELECT DISTINCT "run_id", "source_id", "table_key" FROM results
+        WHERE "outcome" IN ('error', 'pending') AND COALESCE(loaded_in, 0) < "run_id"
+      )
+      SELECT DISTINCT t."target_key" FROM failed f
+      JOIN "import_tables" t ON t."run_id" = f."run_id" AND t."source_id" = f."source_id" AND t."table_key" = f."table_key"
+      WHERE t."target_key" = ANY(${targets}::text[]) AND ${tenantSql({ store_id }, 't')}`,
+  );
+  return found.map((row) => row.target_key).sort();
+}
+
 export interface MissingRow {
   run_id: number;
   source_id: number;

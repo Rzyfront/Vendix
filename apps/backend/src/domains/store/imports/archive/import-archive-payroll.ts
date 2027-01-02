@@ -55,6 +55,13 @@ export function keepEmployeesPermission(table: ImportArchiveTable): { is_payroll
   return { is_payroll: true, decided_by: { [IMPORT_ARCHIVE_PERMISSIONS_KEY]: needed } };
 }
 
+/** Read permissions of the payroll module that `granted` does not have. */
+export const missingPayrollPermissions = (
+  granted: readonly string[],
+  table: ImportArchiveTable,
+  cards: readonly ImportArchiveTargetCard[],
+): string[] => importArchivePayrollPermissions([table], cards).filter((permission) => !granted.includes(permission));
+
 /** A `target` card of those tables, obsolete ones too: what each analysis recognized and what the person chose. */
 export interface ImportArchiveTargetCard {
   suggested: unknown;

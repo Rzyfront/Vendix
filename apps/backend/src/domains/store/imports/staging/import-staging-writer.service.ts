@@ -97,6 +97,8 @@ export interface StagingExtractedRow {
   file?: Record<string, string>;
   /** Cells that are numbers of the file (`StagingRaw.native`). */
   native?: string[];
+  /** Cells of a count merged over several rows (`StagingRaw.merged`). */
+  merged?: string[];
   page?: number;
   row_in_page?: number;
   confidence?: number | null;
@@ -202,6 +204,7 @@ export class ImportStagingWriterService {
             cells: r.cells.map((c) => (c == null ? '' : String(c))),
             ...(r.file ? { file: r.file } : {}),
             ...(r.native?.length ? { native: r.native } : {}),
+            ...(r.merged?.length ? { merged: r.merged } : {}),
             ...(r.doubt ? { doubt: { code: r.doubt.code, message: r.doubt.message } } : {}),
             ...(r.uncertain?.length ? { uncertain: r.uncertain } : {}),
             ...(r.unrecovered?.length ? { unrecovered: r.unrecovered } : {}),

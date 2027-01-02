@@ -21,6 +21,8 @@ export interface SourceLine {
   cells: string[];
   /** Cells as the extractor gave them (native numbers of JSON sources). */
   values?: unknown[];
+  /** Columns of a count merged over several rows: it stays in the first one, and nobody knows how much is of each. */
+  merged?: number[];
 }
 
 /** Rows scanned to find the header (same window as the sheet parser). */

@@ -731,6 +731,31 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     );
   });
 
+  it('otra persona sin permiso de Nómina no ve filas, columnas ni tarjetas de Empleados; el autor y quien lo tiene, sí (QUI-1471)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const table = w.db.rows('import_tables', { id: tableId })[0] as any;
+    w.db.insert('import_decisions', { id: 9001n, run_id: run.id, table_id: tableId, kind: 'column', impact: 'low', options: [], suggested: { column: '1' }, chosen: null, status: 'open' } as any);
+    const reads: (() => Promise<unknown>)[] = [
+      () => w.view.rowsPage(run as any, tableId, {}),
+      () => w.view.columns(run as any, tableId),
+      () => w.view.relationPreview(run as any, tableId, { column: '1', to_target: 'products', to_field: 'sku' }),
+    ];
+    const cards = (who: typeof COLLEAGUE) => asUser(who, async () => (await w.view.decisionsOf(run as any)).decisions.map((d) => d.id));
+    await asUser(COLLEAGUE, reads[0]);
+    expect(await cards(COLLEAGUE)).toContain('9001');
+
+    table.target_key = 'employees';
+    for (const read of reads) await expectHttp(asUser(COLLEAGUE, read), 403, 'SYS_FORBIDDEN_001');
+    expect(await cards(COLLEAGUE)).not.toContain('9001');
+    expect((await asUser(COLLEAGUE, () => w.view.view(run as any))).decisions.map((d) => d.id)).not.toContain('9001');
+    const PAYROLL = { ...COLLEAGUE, permissions: [...COLLEAGUE.permissions, 'store:payroll:employees:read'] };
+    for (const who of [AUTHOR, PAYROLL]) {
+      expect((await asUser(who as typeof COLLEAGUE, reads[0])) as any).toMatchObject({ total: 1 });
+      expect(await cards(who as typeof COLLEAGUE)).toContain('9001');
+    }
+  });
+
   it('una tabla de líneas de documento sale con delivery = assistant y el enlace que arma el servidor (u3-16)', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);

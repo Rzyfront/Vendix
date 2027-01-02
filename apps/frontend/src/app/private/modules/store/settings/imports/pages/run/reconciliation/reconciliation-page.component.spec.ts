@@ -246,6 +246,25 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     await paint();
   });
 
+  it('el total de productos es un número entero, sin signo', async () => {
+    await open(report({ lines: [silent({ key: 'products', label: 'Productos', money: false })], status: 'no_data' }));
+    button('Escribir el total de Productos').click();
+    await paint();
+    const modal = harness.fixture.debugElement.query(By.directive(ReconciliationTotalModalComponent)).componentInstance as ReconciliationTotalModalComponent;
+    for (const wrong of ['-5', '10,5']) {
+      modal.write(wrong);
+      modal.save();
+      await paint();
+      expect(text(dialog())).toContain('número entero mayor o igual a cero');
+    }
+    modal.write('105');
+    modal.save();
+    const request = http.expectOne(`${BASE}/source-totals`);
+    expect(request.request.body).toEqual({ line: 'products', amount: '105' });
+    request.flush({ data: report() });
+    await paint();
+  });
+
   it('suma otras importaciones de la misma migración', async () => {
     await open();
     button('Sumar otras importaciones').click();

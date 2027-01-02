@@ -20,7 +20,7 @@ import { buildReconciliationPdf } from './reconciliation.pdf';
 import { RepeatedCache } from './reconciliation.cache';
 import { MAX_REPEATED, NO_REPEATED, repeatedRecords, type RepeatedRecords } from './reconciliation.records';
 import { figureText, lineLabel, missingReasonText, overallStatus, reconcile, shareRows, type CountedRun } from './reconciliation.rules';
-import { consultGroups, fixableRuns, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration, sharedRecords } from './reconciliation.store';
+import { consultGroups, fixableRuns, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration, sharedRecords, unsolvedTargets } from './reconciliation.store';
 import {
   RECONCILIATION_TARGETS,
   baseOf,
@@ -400,6 +400,10 @@ export class ReconciliationService {
       const names = listed(uncompared.map((target) => IMPORT_TARGET_LABELS[target]));
       notices.push(`Este informe no compara ${names}: mira cuántos se cargaron en el detalle de cada importación.`);
     }
+    const unsolved = await unsolvedTargets(this.prisma, store_id, run_ids, tables.filter((table) => UNCOMPARED_TARGETS.includes(table.target_key as ImportTargetKey)));
+    if (unsolved.length > 0) {
+      notices.push(`Hay filas de ${listed(unsolved.map((target) => IMPORT_TARGET_LABELS[target]))} que no se cargaron: por eso el informe dice «Revisar». Corrígelas o míralas en el detalle de cada importación.`);
+    }
 
     const files = new Map<number, string>(sources.map((source) => [source.id, source.file_name]));
     type Table = (typeof tables)[number];
@@ -424,19 +428,12 @@ export class ReconciliationService {
         })),
       };
     });
-    const uncomparedFailed = counted.some((r) => {
-      const tally = r.tally as unknown as ImportRunTally | null;
-      return (tally?.tables ?? []).some((table) => {
-        const target = byId.get(table.table_id)?.target_key;
-        return !!target && UNCOMPARED_TARGETS.includes(target as ImportTargetKey) && ((table.outcomes?.error ?? 0) > 0 || (table.outcomes?.pending ?? 0) > 0);
-      });
-    });
     const baseStatus = overallStatus(all);
     // Its totals are the ones of the load: nobody can say they are still there.
     const undoneInPart = counted.some((r) => r.status === 'partially_reverted');
     const hasUnreadableRuns = found.length > open.length;
     const status: ReconciliationStatus =
-      uncomparedFailed || (undoneInPart && baseStatus === 'match')
+      unsolved.length > 0 || (undoneInPart && baseStatus === 'match')
         ? 'review'
         : lines.length === 0
           ? 'no_data'

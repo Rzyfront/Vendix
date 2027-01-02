@@ -915,7 +915,9 @@ interface RereadAsk {
                 }
               </div>
 
-              @if (review.rowsFailed()) {
+              @if (review.rowsRefused(); as reason) {
+                <app-alert-banner class="mx-3 md:mx-4" tone="token" variant="info" icon="lock">{{ reason }}</app-alert-banner>
+              } @else if (review.rowsFailed()) {
                 <app-alert-banner class="mx-3 md:mx-4" tone="token" variant="danger" icon="alert-circle">
                   {{ copy.loadError }}
                   <div bannerActions class="mt-2">

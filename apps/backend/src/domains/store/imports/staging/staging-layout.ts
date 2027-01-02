@@ -13,6 +13,7 @@ import {
   parseNumberCell,
   parseQuantityCell,
   parseRenderedNumber,
+  unitOf,
 } from '../normalize/value-parsers';
 import type {
   LayoutInvalidDetail,
@@ -852,23 +853,62 @@ function figureText(text: string, field: FieldReading): string {
   return plain ? figure : canonicalNumberText(value);
 }
 
+/** Kilograms in one of each unit a weight column may be in. */
+const KILOS: Readonly<Record<string, number>> = { kg: 1, g: 0.001, mg: 0.000001, lb: 0.45359237, oz: 0.028349523125 };
+const ENGLISH_WEIGHTS: Readonly<Record<string, string>> = { gram: 'g', grams: 'g', pound: 'lb', pounds: 'lb', ounce: 'oz', ounces: 'oz' };
+
+/** Unit of weight the title of a column says («Peso (g)», «Peso en libras»); `kg` when it says none or several. */
+function weightUnitOf(header: string): string {
+  const units = new Set(headerKey(header).split(' ').map((word) => ENGLISH_WEIGHTS[word] ?? unitOf(word)).filter((unit): unit is string => !!unit && unit in KILOS));
+  return units.size === 1 ? [...units][0] : 'kg';
+}
+
+/**
+ * A weight in kilograms, as Vendix keeps it, from a column in another unit:
+ * 1500 under «Peso (g)» is 1.5. A cell that says another unit than its title
+ * stays as it is: the handler reports it.
+ */
+function kilosText(text: string, unit: string, field: FieldReading): string {
+  const own = parseQuantityCell(text)?.unit;
+  if (own && own !== unit) return figureText(text, field);
+  const figure = figureText(own ? text.replace(/[^\d]+$/, '') : text, field);
+  const value = figure.trim() === '' ? NaN : Number(figure);
+  return Number.isFinite(value) ? canonicalNumberText(Number((value * KILOS[unit]).toFixed(6))) : figure;
+}
+
+/**
+ * «-» is zero in a new record, but over what the store already has it may be
+ * «no contado» or «sin dato»: in a count, or in the prices of «Actualizar»,
+ * the row asks for the figure instead of leaving it in 0.
+ */
+function dashIsUnknown(field: string, type: FieldSpecType, movement: string | null | undefined): boolean {
+  if (movement === 'stock_count') return field === 'quantity' || field === 'stock_quantity';
+  return type === 'money' && (movement === 'update' || movement === 'price_update');
+}
+
 /**
  * Field-keyed data of a row: what `validateRows` checks and the load writes.
  * `fields`: what each field expects (`fieldReadings`). `written`: see
- * `writtenTexts`.
+ * `writtenTexts`. `movement`: the one of the table, for {@link dashIsUnknown}.
  */
 export function rowData(
   values: Record<string, string>,
-  columns: readonly Pick<StagingColumn, 'ref' | 'field'>[],
+  columns: readonly (Pick<StagingColumn, 'ref' | 'field'> & Partial<Pick<StagingColumn, 'header' | 'movement'>>)[],
   fields: ReadonlyMap<string, FieldReading> = new Map(),
   written: Readonly<Record<string, string>> = {},
+  movement?: string | null,
 ): Record<string, unknown> {
   const data: Record<string, unknown> = {};
-  for (const { ref, field } of columns) {
+  for (const { ref, field, header, movement: own } of columns) {
     if (!field || !values[ref] || data[field] !== undefined) continue;
     const reading = fields.get(field);
     const text = cellForField(values[ref], reading, written[ref]);
-    data[field] = reading && FIGURE_TYPES.includes(reading.type) ? figureText(text, reading) : text;
+    if (!reading || !FIGURE_TYPES.includes(reading.type) || (isDashZero(text) && dashIsUnknown(field, reading.type, own ?? movement))) {
+      data[field] = text;
+      continue;
+    }
+    const unit = reading.unit === 'kg' && header ? weightUnitOf(header) : 'kg';
+    data[field] = unit === 'kg' ? figureText(text, reading) : kilosText(text, unit, reading);
   }
   return data;
 }
@@ -882,27 +922,44 @@ const SAME_MONEY = 0.005;
 /**
  * Figures of a row that load another number than the one the sheet shows: the
  * format of the cell hides its decimals or its sign, or a text says «-» for zero.
+ * Also a count merged over several rows, which stays in the first one.
  */
 export function shownNumberNotices(
   raw: StagingRaw,
   layout: CompiledLayout,
-  columns: readonly (Pick<StagingColumn, 'ref' | 'field'> & { header?: string })[],
+  columns: readonly (Pick<StagingColumn, 'ref' | 'field'> & Partial<Pick<StagingColumn, 'header' | 'movement'>>)[],
   fields: ReadonlyMap<string, FieldReading>,
+  movement?: string | null,
 ): ImportRowIssue[] {
   if (layout.merges.length) return [];
   const out: ImportRowIssue[] = [];
   const seen = new Set<string>();
-  for (const { ref, field, header } of columns) {
+  for (const { ref, field, header, movement: own } of columns) {
     const type = field ? fields.get(field)?.type : undefined;
     const stored = raw.cells[Number(ref)];
-    if (!field || !stored || !type || !FIGURE_TYPES.includes(type) || seen.has(field)) continue;
+    const merged = !!raw.merged?.includes(ref);
+    if (!field || (!stored && !merged) || !type || !FIGURE_TYPES.includes(type) || seen.has(field)) continue;
     seen.add(field);
     if (raw.edits?.[ref] !== undefined || layout.splits.some((op) => columnRef(op.col) === ref)) continue;
     const shown = raw.file?.[ref] ?? stored;
     const notice = (message: string) => out.push({ field, code: SHOWN_NUMBER_CODE, message, severity: 'warning' });
     const where = header ? `«${header}»` : 'La celda';
+    if (merged) {
+      notice(
+        stored
+          ? `${where} es una celda combinada con las filas de abajo: «${shown}» se carga solo en esta. Si se reparte, escribe cuánto es de cada una.`
+          : `${where} es una celda combinada y su cifra quedó en la primera fila. Escribe aquí cuánto es de esta.`,
+      );
+    }
+    if (!stored) continue;
     if (!raw.native?.includes(ref)) {
-      if (isDashZero(shown)) notice(`${where} dice «${shown}»: se carga como 0. Si no es cero, corrígelo.`);
+      if (isDashZero(shown)) {
+        notice(
+          dashIsUnknown(field, type, own ?? movement)
+            ? `${where} dice «${shown}» y no sabemos si es cero o si no hay dato. Escribe la cifra (0 si es cero) o excluye la fila.`
+            : `${where} dice «${shown}»: se carga como 0. Si no es cero, corrígelo.`,
+        );
+      }
       continue;
     }
     const value = parseNumberCell(figureAndUnit(stored)[0]);

@@ -68,6 +68,7 @@ const PLAIN_NUMBER = /^-?\d+(\.(\d{1,2}|\d{4,}))?$/;
       @case ('money') {
         <app-input
           [currency]="true"
+          [currencyDecimals]="decimals()"
           [label]="label()"
           [helperText]="helper()"
           [error]="error() || undefined"
@@ -132,6 +133,9 @@ export class ImportFieldInputComponent {
     if (field.type === 'date') return !value || /^\d{4}-\d{2}-\d{2}$/.test(value) ? 'date' : 'text';
     return 'text';
   });
+
+  /** The decimals of the file show even when the currency of the store has none: «12,5» is not «13». */
+  readonly decimals = computed<number | undefined>(() => /\.(\d+)$/.exec(this.found())?.[1].length);
 
   constructor() {
     effect(() => {

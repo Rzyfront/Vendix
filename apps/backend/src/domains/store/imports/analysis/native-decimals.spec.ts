@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { TabularChunk } from '../extract/tabular/tabular-extract.types';
 import { XlsxWorkerExtractor } from '../extract/tabular/xlsx.extractor';
 import { collect } from '../extract/tabular/tabular.fixtures-spec';
@@ -191,5 +192,39 @@ describe('cifras con decimales de Excel', () => {
     expect(columnOf(table, 'Costo').decimal_ambiguous).toBeUndefined();
     expect(Number(dataOf(table, LATE, '.').quantity)).toBe(12.375);
     expect(Number(dataOf(table, LATE, ',').quantity)).toBe(12375);
+  });
+});
+
+describe('cifras que cambian según el título o la celda (QUI-1471)', () => {
+  const weight = (header: string, text: string) => rowData({ '0': text }, [{ ref: '0', field: 'weight', header }], FIELDS).weight;
+
+  it.each([
+    ['Peso (g)', '1500', 1.5],
+    ['Peso en gramos', '1.500', 1.5],
+    ['Peso (g)', '500 g', 0.5],
+    ['Peso (lb)', '2,5', 1.133981],
+    ['Peso (kg)', '1500', 1500],
+    ['Peso', '2,5', 2.5],
+  ])('«%s» con %s son %s kg', (header, text, kilos) => expect(parseMoneyCell(weight(header, text))).toBe(kilos));
+
+  it('un peso con una unidad distinta a la del título queda como está, para que la fila lo diga', () => {
+    expect(weight('Peso (g)', '2 lb')).toBe('2 lb');
+  });
+
+  const COUNT = [{ ref: '0', field: 'quantity', header: 'Cantidad' }];
+  const notices = (raw: object, movement?: string) => shownNumberNotices({ cells: [''], ...raw }, compileLayout([]), COUNT, FIELDS, movement).map((n) => n.message);
+
+  it('un guion es 0 al crear; en un conteo o al actualizar precios se pide la cifra', () => {
+    expect(rowData({ '0': '-' }, COUNT, FIELDS, {}, 'initial_stock').quantity).toBe('0');
+    expect(rowData({ '0': '-' }, COUNT, FIELDS, {}, 'stock_count').quantity).toBe('-');
+    expect(rowData({ '0': '-' }, [{ ref: '0', field: 'cost' }], FIELDS, {}, 'price_update').cost).toBe('-');
+    expect(notices({ cells: ['-'] }, 'initial_stock')[0]).toContain('se carga como 0');
+    expect(notices({ cells: ['-'] }, 'stock_count')[0]).toContain('no sabemos si es cero');
+  });
+
+  it('una cantidad en celda combinada se dice en cada fila, hasta que la persona la escribe', () => {
+    expect(notices({ cells: ['10'], merged: ['0'] })[0]).toContain('«10» se carga solo en esta');
+    expect(notices({ merged: ['0'] })[0]).toContain('quedó en la primera fila');
+    expect(notices({ merged: ['0'], edits: { '0': '4' } })).toEqual([]);
   });
 });

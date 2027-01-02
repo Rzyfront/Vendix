@@ -32,6 +32,13 @@ describe('ImportFieldInput (u5-03, §14.4 «Errores»)', () => {
     expect(await control(null)).toBe('text');
   });
 
+  it('un costo de 12,5 conserva su decimal aunque la moneda no los tenga; uno entero usa los de la tienda', async () => {
+    await control({ type: 'money' }, '12.5');
+    expect(fixture.componentInstance.decimals()).toBe(1);
+    await control({ type: 'money' }, '45000');
+    expect(fixture.componentInstance.decimals()).toBeUndefined();
+  });
+
   it('lo que el archivo trae y el control no entiende se corrige como texto, sin perderlo', async () => {
     expect(await control({ type: 'money' }, 'cuarenta mil')).toBe('text');
     expect(await control({ type: 'money' }, '45.000')).toBe('text');

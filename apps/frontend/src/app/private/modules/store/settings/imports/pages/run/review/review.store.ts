@@ -126,7 +126,13 @@ export class ReviewStore {
     return rows && rows.table_id === this.table()?.table_id ? rows : null;
   });
   readonly rowsLoading = signal(false);
-  readonly rowsFailed = signal(false);
+  private readonly pageFailed = signal(false);
+  /** By table: its columns could not be read, open or not at that moment. */
+  private readonly columnsFailed = signal<Readonly<Record<string, boolean>>>({});
+  readonly rowsFailed = computed(() => this.pageFailed() || !!this.columnsFailed()[this.table()?.table_id ?? '']);
+  /** Why this person may not see the open table («…necesitas permiso para ver Nómina»): trying again changes nothing. */
+  private readonly refusedTables = signal<Readonly<Record<string, string>>>({});
+  readonly rowsRefused = computed(() => this.refusedTables()[this.table()?.table_id ?? ''] ?? '');
 
   private readonly columnsSig = signal<Readonly<Record<string, ImportReviewColumns>>>({});
   readonly allColumns = this.columnsSig.asReadonly();
@@ -675,7 +681,7 @@ export class ReviewStore {
         }),
       );
       if (request !== this.rowsRequest) return;
-      this.rowsFailed.set(false);
+      this.pageFailed.set(false);
       const last = Math.max(1, Math.ceil(page.total / IMPORT_ROWS_PAGE_SIZE));
       // The last rows of the page left with their filter.
       if (this.page() > last) this.pageSig.set(last);
@@ -683,11 +689,17 @@ export class ReviewStore {
         this.rowsReadKey.set(key);
         this.rowsSig.set(page);
       }
-    } catch {
-      if (request === this.rowsRequest) this.rowsFailed.set(true);
+    } catch (error) {
+      if (request === this.rowsRequest) this.pageFailed.set(true);
+      this.noteRefused(table.table_id, error);
     } finally {
       if (request === this.rowsRequest) this.rowsLoading.set(false);
     }
+  }
+
+  private noteRefused(tableId: string, error: unknown): void {
+    const { errorCode, devMessage } = parseApiError(error);
+    if (errorCode === 'SYS_FORBIDDEN_001' && devMessage) this.refusedTables.update((all) => ({ ...all, [tableId]: devMessage }));
   }
 
   private async readColumns(): Promise<void> {
@@ -712,13 +724,15 @@ export class ReviewStore {
             if (this.columnsRead.get(table_id) === mark) {
               this.columnsLoaded.set(table_id, stamp);
               this.columnsSig.update((all) => ({ ...all, [table_id]: columns }));
+              this.columnsFailed.update((all) => ({ ...all, [table_id]: false }));
               // An edit saved while they were on their way may have taken the last value.
               this.checkEmptyColumns(table_id, [], []);
             }
-          } catch {
+          } catch (error) {
             // Without its columns the table cannot be read: the rows say so and offer to retry.
             this.columnsRead.delete(table_id);
-            if (this.table()?.table_id === table_id) this.rowsFailed.set(true);
+            this.columnsFailed.update((all) => ({ ...all, [table_id]: true }));
+            this.noteRefused(table_id, error);
           }
         }),
     );

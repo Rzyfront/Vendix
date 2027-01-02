@@ -1125,6 +1125,24 @@ describe('TableNormalizer · review 3 fixes', () => {
     expect(values(table, 'Detalle')).toEqual([null, null]);
   });
 
+  it('keeps a merged count in its first row: 10 over two sizes are 10, not 20', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Producto', 'Categoría', 'Precio', 'Cantidad'],
+        ['Camisa S', 'Ropa', '25.000', '10'],
+        ['Camisa M', '', '', ''],
+        ['Gorra', 'Ropa', '12.000', '4'],
+      ],
+      merges: [1, 2, 3].map((col) => ({ first_row: 2, last_row: 3, first_col: col, last_col: col })),
+    });
+    expect(values(table, 'Cantidad')).toEqual([10, null, 4]);
+    expect(values(table, 'Precio')).toEqual([25000, 25000, 12000]);
+    expect(values(table, 'Categoría')).toEqual(['Ropa', 'Ropa', 'Ropa']);
+    expect(table.rows.map((row) => row.cells[3].merged)).toEqual([true, true, undefined]);
+  });
+
   it('validates the DV written in its own column and a DV glued to a NIT', () => {
     const [table] = normalizer.normalize({
       table_key: 's1',

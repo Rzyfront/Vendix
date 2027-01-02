@@ -202,6 +202,27 @@ describe('mapColumnsBySynonyms: prioridad y exclusión', () => {
     expect(map(['Precio mayorista'], last)).toEqual({ 'Precio mayorista': 'price' });
   });
 
+  it.each([
+    ['Costo mano de obra', 'cost_price', 'products', 'other'],
+    ['Costo fijo', 'cost_price', 'products', 'other'],
+    ['Costo adicional', 'cost_price', 'products', 'other'],
+    ['Precio antes', 'base_price', 'products', 'other'],
+    ['Precio antes de IVA', 'base_price', 'products', 'tax'],
+    ['Precio millar', 'base_price', 'products', 'pack'],
+    ['Precio (miles)', 'base_price', 'products', 'other'],
+    ['Costo en millones', 'unit_cost', 'inventory_adjustments', 'other'],
+    ['Precio fijo', 'base_price', 'products', null],
+    ['Costo promedio', 'cost_price', 'products', null],
+    ['Unidades por caja', 'quantity', 'inventory_adjustments', 'other'],
+    ['Cantidad dañada', 'quantity', 'inventory_adjustments', 'other'],
+    ['Stock mínimo', 'stock_quantity', 'products', 'other'],
+    ['Cantidad contada', 'quantity', 'inventory_adjustments', null],
+    ['Cantidad pedida', 'quantity', 'document_lines', null],
+  ] as const)('«%s» como %s de %s: %s', (title, key, target, doubt) => {
+    const type = key === 'quantity' || key === 'stock_quantity' ? 'integer' : 'money';
+    expect(priceTitleDoubt(title, { key, type }, target)).toBe(doubt);
+  });
+
   it('priceTitleDoubt también pregunta en membresías (M7)', () => {
     expect(priceTitleDoubt('Precio IVA 19%', { key: 'price', type: 'money' }, 'memberships')).toBe('tax');
     expect(priceTitleDoubt('Valor total', { key: 'price', type: 'money' }, 'memberships')).toBe('total');

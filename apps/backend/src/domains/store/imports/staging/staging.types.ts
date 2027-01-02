@@ -152,6 +152,8 @@ export interface StagingRaw {
    * separator the person chooses is for the texts of the column, never for it.
    */
   native?: string[];
+  /** Column indexes of a count the file has merged over this row and others: only the first one has it. */
+  merged?: string[];
   /** Row added by hand that came from the replaced version of the file: its `row_ref` there. */
   added_from?: string;
   /** Row of {@link isAdvancesTable}: `row_ref` of the booking that brought the money. */

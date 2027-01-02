@@ -7,7 +7,8 @@
  *   above it is joined to the header («Datos del cliente · Nombre»).
  * - Merged cells: inside the data, a range spanning several rows repeats
  *   its value down its first column only (a description merged over B:D
- *   never fills the price column). One-row ranges (titles, section labels, a
+ *   never fills the price column). A count («Cantidad», «Saldo», a total)
+ *   stays in the first row: repeated, it would be added once per row. One-row ranges (titles, section labels, a
  *   header band) and rows above the header are never filled, so a merged
  *   title is never taken for the header.
  * - Several tables in one sheet: after a gap, a new row of labels followed
@@ -66,7 +67,7 @@ import {
   readsFigure,
   separatorUsesOf,
 } from './semantic-types';
-import { cellText, isCompanyText, isPersonNameText } from './value-parsers';
+import { cellText, isCompanyText, isPersonNameText, parseNumberCell, parseQuantityCell } from './value-parsers';
 
 export const NORMALIZER_DEFAULT_LOCALE = 'es-CO';
 /** Data rows sampled per table to decide the column types. */
@@ -83,6 +84,9 @@ const FOOTER_MIN_COLUMNS = 3;
 const MAX_KEPT_TOTALS = 20;
 /** Columns whose total is a figure: a document or a phone never is. */
 const FIGURE_TYPES = new Set<NormalizedColumn['semantic']>(['money', 'number', 'integer', 'quantity']);
+
+/** Titles whose figure is added up: merged over several rows it is of all of them together. */
+const ADDED_UP = /\b(cant(idad(es)?)?|stock|existencias?|inventario|unidades|unds?|uds?|qty|quantity|conteo|saldos?|total(es)?)\b/;
 
 interface Segment {
   table_key: string;
@@ -322,12 +326,17 @@ export class TableNormalizerSession {
     if (!fills.length) return line;
     const cells = [...line.cells];
     const values = [...(line.values ?? [])];
+    const merged: number[] = [];
     for (const fill of fills) {
+      if (isAddedUp(segment, fill)) {
+        merged.push(fill.column);
+        continue;
+      }
       while (cells.length <= fill.column) cells.push('');
       cells[fill.column] = fill.text;
       values[fill.column] = fill.value;
     }
-    return { row_number: line.row_number, cells, values };
+    return { row_number: line.row_number, cells, values, ...(merged.length ? { merged } : {}) };
   }
 
   private acceptLine(line: SourceLine): void {
@@ -785,6 +794,9 @@ export class TableNormalizerSession {
         ),
       ),
     };
+    columns.forEach((c, i) => {
+      if (line.merged?.includes(c.source_index)) row.cells[i].merged = true;
+    });
     checkSeparateDv(columns, row.cells);
     const last = this.out[this.out.length - 1];
     if (last && last.table_key === segment.table_key) last.rows.push(row);
@@ -796,6 +808,12 @@ export class TableNormalizerSession {
     this.out = [];
     return batches;
   }
+}
+
+/** A figure under a title that is added up («Precio unitario» or «Peso» are of each row). */
+function isAddedUp(segment: Segment, fill: MergeFill): boolean {
+  const title = segment.base_names[fill.column] || segment.names[fill.column] || '';
+  return ADDED_UP.test(headerKey(title)) && (typeof fill.value === 'number' || parseNumberCell(fill.text) !== null || parseQuantityCell(fill.text) !== null);
 }
 
 const VALUE_CHECKED_TYPES = new Set<NormalizedColumn['semantic']>([

@@ -914,6 +914,12 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(line(seen, 'receivables')).toMatchObject({ missing_rows: 10_000, vendix: '0' });
     expect(page.total).toBe(10_000);
     expect(Math.max(first.ms, again.ms, read)).toBeLessThan(15_000);
+
+    // The same rows as suppliers, which have no line: what failed is looked for apart.
+    await db().import_tables.updateMany({ where: { run_id: { in: [first.job.run_id, again.job.run_id] } }, data: { target_key: 'suppliers' } });
+    const since = Date.now();
+    expect((await view(store, again.job)).notices.join(' ')).toContain('Proveedores que no se cargaron');
+    expect(Date.now() - since).toBeLessThan(15_000);
   });
 
   it('un catálogo de 20.000 filas con variantes y existencias se guarda dentro del mismo tope', async () => {
@@ -997,5 +1003,13 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     const supplierErr = await view(store2, job2);
     expect(line(supplierErr, 'products').status).toBe('match');
     expect(supplierErr.status).toBe('review');
+    expect(supplierErr.notices.join(' ')).toContain('Proveedores que no se cargaron');
+
+    // «Corregir ahora» of that supplier, loaded: nothing is left to review.
+    const { sha256 } = await db().import_sources.findFirstOrThrow({ where: { run_id: job2.run_id } });
+    await settle(store2, [{ key: 's2', target: 'suppliers', movement: 'create', rows: [{ name: 'Prov Bueno' }] }], { 's2:1': 'applied' }, { sha: sha256, retry: true, parent_run_id: job2.run_id });
+    const fixed = await view(store2, job2);
+    expect(fixed.status).toBe('match');
+    expect(fixed.notices.join(' ')).not.toContain('que no se cargaron');
   });
 });

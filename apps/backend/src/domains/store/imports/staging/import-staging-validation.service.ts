@@ -1704,7 +1704,7 @@ export class ImportStagingValidationService {
     const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
     if (nextRaw) delete nextRaw.layout_dropped;
     const written = writtenTexts(raw, ctx.layout);
-    const read = withPersonRead(rowData(values, ctx.columns, ctx.fields, written), ctx.columns);
+    const read = withPersonRead(rowData(values, ctx.columns, ctx.fields, written, ctx.table.movement), ctx.columns);
     // A missing SKU or supplier code comes from another cell of the row
     // before anything compares it (R21-4).
     const { data: keyed, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
@@ -2228,7 +2228,7 @@ export class ImportStagingValidationService {
       : validations.filter((v) => !byId.has(v.row_id)).map((v) => BigInt(v.row_id));
     const shownOf = new Map<number, ImportRowIssue[]>();
     for (const row of [...live, ...others.values(), ...(beside.length ? await this.rowsByIds(ctx.run.id, ctx.table.id, beside) : [])]) {
-      shownOf.set(Number(row.id), shownNumberNotices(readRaw(row.raw), ctx.layout, ctx.columns, ctx.fields));
+      shownOf.set(Number(row.id), shownNumberNotices(readRaw(row.raw), ctx.layout, ctx.columns, ctx.fields, ctx.table.movement));
     }
     const answered = validations.filter((v) => {
       const other = others.get(v.row_id);
@@ -2341,7 +2341,7 @@ export class ImportStagingValidationService {
     const plans = await existing.planExisting(asPlanned, { mapped }, importReadCtx(this.prisma, ctx.run, RequestContextService.getContext() ?? {}));
     const updates = chosen.map((row): StagingRowUpdate => {
       const plan = plans.get(row.id);
-      const found = [...(issues.get(row.id) ?? []), ...(plan?.issues ?? []), ...shownNumberNotices(readRaw(row.record.raw), ctx.layout, ctx.columns, ctx.fields)];
+      const found = [...(issues.get(row.id) ?? []), ...(plan?.issues ?? []), ...shownNumberNotices(readRaw(row.record.raw), ctx.layout, ctx.columns, ctx.fields, ctx.table.movement)];
       const prior = Array.isArray(row.record.errors) ? (row.record.errors as ImportRowIssue[]) : [];
       const failed = found.some((i) => i.severity === 'error');
       const { issues: _issues, ...shown } = plan ?? { changes: [], issues: [] };

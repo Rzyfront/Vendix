@@ -78,18 +78,21 @@ export function stagedCells(row: NormalizedRow, columns: readonly NormalizedColu
 export function stagedRow(
   row: NormalizedRow,
   columns: readonly NormalizedColumn[],
-): { cells: string[]; file?: Record<string, string>; native?: string[] } {
+): { cells: string[]; file?: Record<string, string>; native?: string[]; merged?: string[] } {
   const cells = stagedCells(row, columns);
   const file: Record<string, string> = {};
   const native: string[] = [];
+  const merged: string[] = [];
   columns.forEach((column, i) => {
     const raw = cellText(row.cells[column.index]?.raw);
     if (raw !== cellText(cells[i])) file[i] = raw;
     if (row.cells[column.index]?.native !== undefined) native.push(String(i));
+    if (row.cells[column.index]?.merged) merged.push(String(i));
   });
   return {
     cells,
     ...(Object.keys(file).length ? { file } : {}),
     ...(native.length ? { native } : {}),
+    ...(merged.length ? { merged } : {}),
   };
 }

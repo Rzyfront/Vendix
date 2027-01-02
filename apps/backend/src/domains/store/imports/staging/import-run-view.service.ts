@@ -4,7 +4,7 @@ import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
 import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseBooleanCell } from '../../products/services/product-type-cell.util';
-import { isPayrollArchiveKind } from '../archive/import-archive-payroll';
+import { isPayrollArchiveKind, missingPayrollPermissions, type ImportArchiveTargetCard } from '../archive/import-archive-payroll';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { importWaitingTable } from '../apply/import-apply-approvals';
 import { importLoadModules, importPagesDone, readApplyCursor, type ImportPagesDb } from '../apply/import-apply-pages';
@@ -575,6 +575,7 @@ export class ImportRunViewService {
       is_super_admin: !!viewerCtx.is_super_admin,
     };
     const openDecisions = decisions.filter((d) => d.status === 'open');
+    const payroll = await this.hiddenPayroll(run, tables);
     // Every document registered and the import still open: its original could not be kept (u3-18).
     const xmlUnclosed = status === 'ready' && onlyReceivedXmlLeft(tables, sources, openDecisions);
     const unwritten = await this.unwrittenTables(run.id, tables);
@@ -583,6 +584,10 @@ export class ImportRunViewService {
     const tableViews = tables.map((t) => {
       const view = this.tableView(this.access.isEditable(run), t, sourceById.get(t.source_id), countsByTable, existingByTable, readsEntries);
       const received_rows = received.get(t.id.toString());
+      if (payroll.has(t.id)) {
+        delete view.document_header;
+        delete view.document_check;
+      }
       return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...(accesses.has(t.id) ? { new_accesses: accesses.get(t.id) } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
     });
     const accepting = new Set(decisions.flatMap((d) => (acceptsStockDifference(d) ? [String(d.table_id)] : [])));
@@ -678,10 +683,10 @@ export class ImportRunViewService {
       decisions_open: openDecisions.length,
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
-      decisions: await this.decisionViews(run, decisions.filter((d) => d.status !== 'obsolete'), tables),
+      decisions: await this.decisionViews(run, decisions.filter((d) => d.status !== 'obsolete' && !(d.table_id !== null && payroll.has(d.table_id))), tables),
       sources: this.sourceViews(run, sources, tables, this.loadRowLimit(tables, countsByTable), duplicates),
       tables: tableViews,
-      relations: await this.relations(run, tenant, tables, decisions),
+      relations: (await this.relations(run, tenant, tables, decisions)).map((r) => (payroll.has(BigInt(r.from_table_id)) ? { ...r, derived_preview: [] } : r)),
       stock_entry: stockEntry,
       ...(isAuthor ? await this.reconciled(run, tables, stockEntry) : {}),
       ...this.loadModules(run, status, tables),
@@ -857,15 +862,43 @@ export class ImportRunViewService {
   }
 
   async decisionsOf(run: StagingRunRecord): Promise<{ revision: number; decisions: ImportDecisionView[] }> {
-    const rows = await this.decisions.list(run.id);
-    const tables = rows.some((d) => d.kind === 'document_total') ? await this.tables(run.id) : [];
+    const tables = await this.tables(run.id);
+    const payroll = await this.hiddenPayroll(run, tables);
+    const rows = (await this.decisions.list(run.id)).filter((d) => d.table_id === null || !payroll.has(d.table_id));
     return { revision: run.revision, decisions: await this.decisionViews(run, rows, tables) };
+  }
+
+  /**
+   * Tables with employees or payroll whoever asks may not see (§18.2): the
+   * same rule as the original of the file. Its author wrote those figures and
+   * has to be able to correct them.
+   */
+  private async hiddenPayroll(run: StagingRunRecord, tables: readonly StagingTableRecord[]): Promise<ReadonlySet<bigint>> {
+    const ctx = this.access.context();
+    if (this.access.isAuthor(run) || ctx.is_super_admin || tables.length === 0) return new Set();
+    // Every card, obsolete too: «Cambiar de módulo» erases from the table what it was.
+    const cards = (await this.prisma.import_decisions.findMany({
+      where: { run_id: run.id, kind: 'target', table_id: { in: tables.map((t) => t.id) } },
+      select: { table_id: true, suggested: true, chosen: true },
+    })) as (ImportArchiveTargetCard & { table_id: bigint })[];
+    const granted = ctx.permissions ?? [];
+    return new Set(tables.filter((t) => missingPayrollPermissions(granted, t, cards.filter((card) => card.table_id === t.id)).length > 0).map((t) => t.id));
+  }
+
+  /** The table whose cells somebody asks for; 403 when they are of Nómina and may not see them. */
+  private async readableTable(run: StagingRunRecord, tableId: bigint): Promise<StagingTableRecord> {
+    const table = await this.table(run.id, tableId);
+    if ((await this.hiddenPayroll(run, [table])).size === 0) return table;
+    throw new VendixHttpException(
+      ErrorCodes.SYS_FORBIDDEN_001,
+      'Esta hoja tiene datos de empleados o de nómina. Para verla necesitas permiso para ver Nómina.',
+    );
   }
 
   // ─── Rows of a table (200 per page) ────────────────────────────────────
 
   async rowsPage(run: StagingRunRecord, tableId: bigint, query: StagingRowsQuery): Promise<StagingRowsPageView> {
-    const table = await this.table(run.id, tableId);
+    const table = await this.readableTable(run, tableId);
     const pageSize = Math.min(
       Math.max(1, Math.floor(query.page_size ?? IMPORT_LIMITS.stagingPageSize)),
       IMPORT_LIMITS.stagingPageSize,
@@ -976,7 +1009,7 @@ export class ImportRunViewService {
   // ─── Columns with 3 samples ─────────────────────────────────────────────
 
   async columns(run: StagingRunRecord, tableId: bigint): Promise<StagingColumnsView> {
-    const table = await this.table(run.id, tableId);
+    const table = await this.readableTable(run, tableId);
     const columns = await this.columnsOf(run, table);
     const samples = await this.samplesOf(run, table, columns);
     const fields = this.fieldsOf(table);
@@ -2104,7 +2137,7 @@ export class ImportRunViewService {
     tableId: bigint,
     query: { column: string; to_target: string; to_field: string },
   ): Promise<{ matched_count: number; new_count: number }> {
-    const table = await this.table(run.id, tableId);
+    const table = await this.readableTable(run, tableId);
     const column = (await this.columnsOf(run, table)).find((c) => c.ref === query.column);
     const target = isImportTargetKey(query.to_target) ? this.registry.get(query.to_target) : undefined;
     // What a product names without a module of its own: found by name, like the load does.

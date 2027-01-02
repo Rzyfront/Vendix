@@ -202,6 +202,8 @@ export interface NormalizedCell {
    * reads and whoever answers how its texts are written.
    */
   native?: number;
+  /** The file has one count merged over this row and others: it stays in the first one. */
+  merged?: true;
   /** `document` cells. */
   document?: NormalizedDocument;
   /** `quantity` cells whose unit differs from the column's. */

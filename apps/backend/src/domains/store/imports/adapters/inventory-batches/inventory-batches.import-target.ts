@@ -277,7 +277,7 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
       if (result.action === 'create' && without.has(sku)) return { ...result, action: 'skip', status: 'warning', issues: [NOT_CHOSEN_ISSUE] };
       if (result.action === 'error' && only.has(sku)) return { ...result, issues: [...result.issues, BATCHES_ONLY_ISSUE] };
       // A list of batches has the ones that ran out too. Another problem of the row still counts.
-      if (result.action === 'error' && empty.has(found.row_id) && result.issues.every(({ field, severity }) => field === 'quantity' || severity !== 'error')) {
+      if ((result.action === 'error' || result.action === 'create') && empty.has(found.row_id) && result.issues.every(({ field, severity }) => field === 'quantity' || severity !== 'error')) {
         return { ...result, action: 'skip', status: 'warning', issues: [EMPTY_ISSUE] };
       }
       return result;

@@ -65,7 +65,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let wide: WritableSignal<boolean>;
   /** Lo que el servidor de mentira responde a cada lectura. */
-  let server: { view: ImportReviewView; rows: Record<string, ImportReviewRow[]>; columns: Record<string, ImportReviewColumns> };
+  let server: { view: ImportReviewView; rows: Record<string, ImportReviewRow[]>; columns: Record<string, ImportReviewColumns>; failed?: Record<string, { status: number; error: object }> };
 
   beforeEach(() => {
     wide = signal(true);
@@ -108,7 +108,10 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
         const { url, params } = request.request;
         const table = /tables\/(\w+)\//.exec(url)?.[1] ?? '';
         if (url === RUN) request.flush(ok(server.view));
-        else if (url.endsWith('/columns')) {
+        else if (url.endsWith('/columns') && server.failed?.[table]) {
+          const { status, error } = server.failed[table];
+          request.flush(error, { status, statusText: 'error' });
+        } else if (url.endsWith('/columns')) {
           request.flush(ok(server.columns[table] ?? importColumnsFixture({ table_id: table })));
         } else {
           lastRowsQuery.value = params.toString();
@@ -237,6 +240,28 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(el().querySelector('#import-decisions-title')).toBeNull();
     expect(text('[data-testid="saved"]')).toContain('Guardado: Columna «Cantidad»: Stock inicial');
     expect((document.activeElement as HTMLElement).getAttribute('aria-label')).toBe('Cambiar Columna «Cantidad»');
+  });
+
+  it('fallan las columnas de una hoja que no está abierta: al abrirla lo dice y deja reintentar; sin permiso de Nómina dice por qué', async () => {
+    server.failed = { '11': { status: 500, error: {} } };
+    await open({ tables: [importTableFixture(), importTableFixture({ table_id: '11' })] });
+    const review = fixture.componentInstance.review;
+    expect(review.rowsFailed()).toBeFalse();
+    fixture.componentInstance['openRows']('11');
+    await answerReads();
+    expect(review.rowsFailed()).toBeTrue();
+    expect(byText('Reintentar')).toBeTruthy();
+    server.failed = undefined;
+    byText('Reintentar')!.click();
+    await answerReads();
+    expect(review.rowsFailed()).toBeFalse();
+
+    const message = 'Esta hoja tiene datos de empleados o de nómina. Para verla necesitas permiso para ver Nómina.';
+    server.failed = { '11': { status: 403, error: { success: false, message, error_code: 'SYS_FORBIDDEN_001' } } };
+    review['columnsStamp'].update((stamp) => stamp + 1);
+    await answerReads();
+    expect(el().textContent).toContain(message);
+    expect(byText('Reintentar')).toBeUndefined();
   });
 
   it('una hoja desconocida se mapea a mano, sin IA: módulo, columnas y listo', async () => {
