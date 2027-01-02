@@ -1330,10 +1330,10 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
   ): Promise<number[]> {
     const unique = [...new Set(docs.map(employeeDocumentNumber))].filter(Boolean);
     if (unique.length === 0) return [];
-    const rows = await tx.$queryRaw<{ id: number }[]>`
+    const rows = await tx.$queryRaw<{ id: number }[]>(Prisma.sql`
       SELECT u."id" FROM "users" u
       WHERE u."organization_id" = ${organizationId}
-        AND regexp_replace(lower(coalesce(u."document_number", '')), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ANY(${unique}::text[])`;
+        AND regexp_replace(lower(coalesce(u."document_number", '')), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ANY(${unique}::text[])`);
     return rows.map((r) => r.id);
   }
 

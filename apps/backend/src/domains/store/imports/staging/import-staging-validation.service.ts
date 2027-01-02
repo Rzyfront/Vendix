@@ -2039,7 +2039,7 @@ export class ImportStagingValidationService {
             select: { id: true, file_name: true },
           })
         : [];
-    const fileNames = new Map(sources.map((s) => [s.id, s.file_name]));
+    const fileNames = new Map<number, string>(sources.map((s) => [s.id, s.file_name]));
     const byId = new Map(
       tables.map((table) => [
         table.id,

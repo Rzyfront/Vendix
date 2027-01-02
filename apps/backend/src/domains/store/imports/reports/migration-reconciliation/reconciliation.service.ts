@@ -428,17 +428,21 @@ export class ReconciliationService {
       const tally = r.tally as unknown as ImportRunTally | null;
       return (tally?.tables ?? []).some((table) => {
         const target = byId.get(table.table_id)?.target_key;
-        return !!target && UNCOMPARED_TARGETS.includes(target as ImportTargetKey) && ((table.outcomes.error ?? 0) > 0 || (table.outcomes.pending ?? 0) > 0);
+        return !!target && UNCOMPARED_TARGETS.includes(target as ImportTargetKey) && ((table.outcomes?.error ?? 0) > 0 || (table.outcomes?.pending ?? 0) > 0);
       });
     });
     const baseStatus = overallStatus(all);
     const hasUnreadableRuns = found.length > open.length;
     const status: ReconciliationStatus =
-      baseStatus === 'review' || uncomparedFailed
+      uncomparedFailed
         ? 'review'
-        : baseStatus === 'match' && (rest.length > 0 || hasUnreadableRuns || lines.length === 0)
+        : lines.length === 0
           ? 'no_data'
-          : baseStatus;
+          : baseStatus === 'review'
+            ? 'review'
+            : baseStatus === 'match' && (rest.length > 0 || hasUnreadableRuns)
+              ? 'no_data'
+              : baseStatus;
     return {
       ...scope,
       solved: repeated.solved,

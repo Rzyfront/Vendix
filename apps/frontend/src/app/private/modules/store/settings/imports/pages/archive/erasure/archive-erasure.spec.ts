@@ -158,6 +158,7 @@ describe('Adjuntos y borrado del archivo (u6-14, §18.2)', () => {
       await look(impact({ rows: 1, by_index: 1, names: ['Laura Gómez'] }), impact({ rows: 3, same_name: 2 }));
       expect(text()).toContain('Borrar también 2 filas con el mismo nombre y sin documento');
       el().querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+      await give(preview(), impact({ rows: 3, by_index: 1, same_name: 2 }));
       await type('ELIMINAR');
       button('Borrar sus datos')!.click();
       const request = erasure();

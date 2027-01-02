@@ -805,14 +805,36 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect((await all()).slice(1)).toEqual(['create', 'skip:name', 'skip:name']);
   });
 
-  it('un archivo distinto de la misma importación no se compara con este', async () => {
+  it('dos archivos de la misma importación también comparan repetidos y homónimos entre sí (M11)', async () => {
     const a = await createStore('A');
+    // Customers: homonym across two files names the first file.
     const p = await preview(a, 'customers', ['first_name', 'phone'], [['María', '3001112233']]);
     const other = await db().import_sources.create({
       data: { store_id: a.store_id, organization_id: a.organization_id, run_id: p.run.id, file_name: 'otra.xlsx', sha256: 'b'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
     const q = await addSheet(a, p.run, other.id, 'customers', ['first_name', 'phone'], [['María', '3001112233']], 1);
-    expect(states(await rowsOf(a, q))).toEqual(['create']);
+    const qRows = await rowsOf(a, q);
+    expect(states(qRows)).toEqual(['skip:name']);
+    expect(qRows[0].issues[0].message).toContain('del archivo «lista.xlsx»');
+
+    // Products: duplicate SKU across two files is flagged on the second file.
+    const prodA = await preview(a, 'products', ['name', 'sku', 'base_price'], [['Café', 'CAF-X1', 1000]]);
+    const otherProd = await db().import_sources.create({
+      data: { store_id: a.store_id, organization_id: a.organization_id, run_id: prodA.run.id, file_name: 'sede_sur.xlsx', sha256: 'c'.repeat(64), size_bytes: 1, storage_status: 'stored' },
+    });
+    const prodB = await addSheet(a, prodA.run, otherProd.id, 'products', ['name', 'sku', 'base_price'], [['Café sur', 'CAF-X1', 1200]], 1);
+    const prodBRows = await rowsOf(a, prodB);
+    expect(codes(prodBRows[0])).toContain('sku_repeated_in_file');
+
+    // Suppliers: duplicate NIT across two files is flagged on the second file.
+    const supNit = nit();
+    const supA = await preview(a, 'suppliers', ['name', 'tax_id'], [['Prov Norte', supNit]]);
+    const otherSup = await db().import_sources.create({
+      data: { store_id: a.store_id, organization_id: a.organization_id, run_id: supA.run.id, file_name: 'prov_sur.xlsx', sha256: 'd'.repeat(64), size_bytes: 1, storage_status: 'stored' },
+    });
+    const supB = await addSheet(a, supA.run, otherSup.id, 'suppliers', ['name', 'tax_id'], [['Prov Sur', supNit]], 1);
+    const supBRows = await rowsOf(a, supB);
+    expect(codes(supBRows[0])).toContain('tax_id_repeated_in_file');
   });
 
   // ─── Tiendas y organizaciones ───────────────────────────────────────────

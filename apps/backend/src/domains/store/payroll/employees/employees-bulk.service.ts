@@ -1599,7 +1599,7 @@ export class EmployeesBulkService {
     const [near] = await this.prisma.withoutScope().$queryRaw<{ id: number }[]>`
       SELECT u."id" FROM "users" u
       WHERE u."organization_id" = ${organizationId}
-        AND upper(coalesce(u."document_type", '')) = ${docType}
+        AND upper(coalesce(u."document_type"::text, '')) = ${docType}
         AND regexp_replace(lower(coalesce(u."document_number", '')), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ${normalized}
       ORDER BY u."id" LIMIT 1`;
     if (!near?.id) return null;
