@@ -472,12 +472,34 @@ export class PayrollCalculationService {
       }),
     };
 
-    const employees = await this.prisma.employees.findMany({ where });
+    const found = await this.prisma.employees.findMany({
+      where,
+      include: { employee_stores: { where: { status: 'active' }, select: { id: true } } },
+    });
+    const withdrawn = await this.withdrawnByImportUndo(found);
+    const employees = found.filter(({ id }) => !withdrawn.has(id));
 
     if (employees.length === 0) {
       throw new VendixHttpException(ErrorCodes.PAYROLL_CALC_001);
     }
     return employees;
+  }
+
+  /**
+   * People an import created and its undo took out of their store: their record
+   * stays active in the organization, but no store has them, so the payroll of
+   * the whole organization does not pay them either.
+   */
+  private async withdrawnByImportUndo(
+    employees: readonly { id: number; employee_stores?: readonly { id: number }[] }[],
+  ): Promise<Set<number>> {
+    const loose = employees.filter(({ employee_stores }) => employee_stores?.length === 0).map(({ id }) => id);
+    if (loose.length === 0) return new Set();
+    const undone = await this.prisma.withoutScope().import_run_items.findMany({
+      where: { entity: 'employees', entity_id: { in: loose }, action: { in: ['created', 'provisioned'] }, revert_status: 'reverted' },
+      select: { entity_id: true },
+    });
+    return new Set(undone.flatMap(({ entity_id }) => entity_id ?? []));
   }
 
   private async loadAdvanceDeductions(

@@ -41,7 +41,7 @@ import type { ImportTargetRegistry } from '../registry/import-target-registry';
 import type { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from './import-revert-interrupted';
 import { importRevertRecordRows, importRevertRecords } from './import-revert-records';
-import { IMPORT_REVERT_REASONS, importRevertMessageText, importRevertTargetText } from './import-revert-words';
+import { IMPORT_REVERT_REASONS, USED_IN_OTHER_STORE_KEY, importRevertMessageText, importRevertTargetText } from './import-revert-words';
 import { ImportRevertsController } from './import-reverts.controller';
 import type { RevertItemReference } from './posterior-activity.probe';
 import {
@@ -2214,6 +2214,21 @@ describe('job: transactions, retries and pages', () => {
     await h.undo({ scope: 'all' });
     expect(h.statuses([1, 2])).toEqual(['1:blocked/period_closed', '2:blocked/period_closed']);
     expect(h.store.state.items.get(2)).toMatchObject({ revert_message: 'imports.revert.entry.own_month_closed', revert_ref: ref });
+  });
+
+  it('QUI-1471 · a row another store uses stays and says in which one, on screen and in the file; the rest is undone', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    h.addItem(customers, 1, 'customers', 600);
+    h.addItem(customers, 2, 'customers', 601);
+    h.handler('customers').blocked.set(1, { reason: 'used_downstream', message_key: USED_IN_OTHER_STORE_KEY, ref: { ref_table: 'stores', ref_id: 22 } });
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    const text = 'No se puede deshacer: se usa en otra tienda «Tienda 22»';
+    expect([preview.to_revert, preview.blocked_records!.map((b) => b.message)]).toEqual([1, [text]]);
+    const book = new Workbook();
+    await book.xlsx.load((await h.admin(() => h.service.blockedFile(RUN_UUID, { scope: 'all' }))).buffer as never);
+    expect(book.worksheets[0].getRow(2).getCell(6).value).toBe(text);
   });
 
   it('the number, the month and the value of an entry, only for who can read the entries: on screen, in the file and in the notices (PERLA-U311 Q5)', async () => {

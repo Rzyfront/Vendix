@@ -8,6 +8,11 @@ export function importRevertLayawayText(number: string | null): string {
   return `Está apartado en ${number ? `el plan separe ${number}` : 'un plan separe'}: deshaz también ese plan o cancélalo desde Planes separe`;
 }
 
+/** Another store of the organization uses the record: its `ref` is that store. */
+export const USED_IN_OTHER_STORE_KEY = 'imports.revert.used_in_other_store';
+export const importRevertOtherStoreText = (name: string | null): string =>
+  `No se puede deshacer: se usa en otra tienda${name ? ` «${name}»` : ''}`;
+
 /**
  * Words of the undo that leave the server (§14.9): the file of what stays and
  * the messages the adapters store as a key. Same texts as the screen
@@ -103,6 +108,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   'imports.revert.stock.entry_without_entity': 'Su asiento no se puede anular desde aquí; revísalo en Contabilidad',
   'imports.revert.stock.effect_incomplete': 'Falta información de la carga para devolver este inventario; ajústalo desde Inventario',
   [LAYAWAY_RESERVED_KEY]: importRevertLayawayText(null),
+  [USED_IN_OTHER_STORE_KEY]: importRevertOtherStoreText(null),
   'imports.revert.stock.cost_changed': 'El costo cambió después de la carga',
   [IMPORT_REVERT_ENTRY_KEYS.own_month]: 'Mueve inventario y su mes está cerrado: reábrelo en Contabilidad y vuelve a deshacer',
   [IMPORT_REVERT_ENTRY_KEYS.displaced]: 'Mueve inventario y se anuló en Contabilidad con fecha de otro mes: reabre su mes si está cerrado, anula esa anulación y vuelve a deshacer este mismo mes',

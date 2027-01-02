@@ -501,6 +501,10 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     return out;
   }
 
+  protected override undoUses(): CreatedDependentsSpec {
+    return SUPPLIER_PROBE_DEPENDENTS;
+  }
+
   protected override extraLaterActivity(probe: PosteriorActivityProbe, items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
     return changedAddresses(probe, items, supplierAddressOf, ctx);
   }

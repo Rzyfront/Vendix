@@ -32,6 +32,7 @@ import {
   type MovementKind,
   type RevertOutcome as RevertOutcomeV2,
 } from '../../contracts/imports-contract';
+import { usedInOtherStore, usesSinceLoad } from '../../revert/undo-guard';
 import { takenKeys, type ImportReturnedKey } from '../../match/import-taken-keys';
 import {
   PosteriorActivityProbe,
@@ -334,14 +335,21 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     if (own.length > 0) {
       const probed = this.asProbedItems(own);
       const table = this.party.probe.entity_table;
+      const uses = this.undoUses();
+      const back = await this.reactivations(probe, own, ctx);
+      signals.push(await probe.notFound(probed, table));
+      if (uses) {
+        signals.push(
+          await usedInOtherStore(probe, probed.filter((item) => item.action === 'created'), uses),
+          // The store whose undo archived it may keep a link of that time.
+          await usedInOtherStore(probe, [...back.byUndo, ...back.byPerson], usesSinceLoad(probe, this.key, uses)),
+        );
+      }
       signals.push(
-        await probe.notFound(probed, table),
         await this.extraLaterActivity(probe, probed, ctx),
         await probe.createdDependents(probed, this.party.probe),
-        await probe.createdDependents(
-          await this.reactivationsOfUndoArchive(probe, own, ctx),
-          this.party.probe,
-        ),
+        await probe.createdDependents(back.byUndo, this.party.probe),
+        await probe.createdDependents(back.byPerson, usesSinceLoad(probe, this.key, this.party.probe)),
         await probe.changedAfterImport(
           probed.filter((item) => !this.nothingToRestore(item)),
           table,
@@ -382,36 +390,44 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     return Promise.resolve([]);
   }
 
+  /** What makes a record of the organization used in another store; `null`: the records are of one store. */
+  protected undoUses(): CreatedDependentsSpec | null {
+    return null;
+  }
+
   /**
-   * Reactivation items (`applyReactivations`) whose record an undo of the
-   * importer had archived, as `created` items for `createdDependents`: that
-   * undo only archived it with no use outside its run, so any use now is
-   * later activity and the record is not archived again (§9.3, D2). A
-   * record a person archived keeps the hash check only: its older uses
-   * predate the import.
+   * Reactivation items (`applyReactivations`), as `created` items for
+   * `createdDependents`. `byUndo`: an undo of the importer had archived the
+   * record, with no use outside its run, so any use now is later activity and
+   * the record is not archived again (§9.3, D2). `byPerson`: a person archived
+   * it, so only its uses since this load count; of a linked one (its link goes
+   * anyway) `revertLinked` looks at them.
    */
-  private async reactivationsOfUndoArchive(
+  private async reactivations(
     probe: PosteriorActivityProbe,
     items: ImportRunItemV2[],
     ctx: RevertCtx,
-  ): Promise<ImportRunItemV2[]> {
+  ): Promise<{ byUndo: ImportRunItemV2[]; byPerson: ImportRunItemV2[] }> {
     const config = this.party.reactivation;
-    if (!config) return [];
+    if (!config) return { byUndo: [], byPerson: [] };
     const reactivations = items.filter(
       (item) =>
         (item.action === 'updated' || item.action === 'linked') &&
         item.entity_id !== null &&
-        isReactivationBefore(item.before, config.archivedState),
+        config.inactiveStates.some((state) => isReactivationBefore(item.before, state)),
     );
-    if (reactivations.length === 0) return [];
+    if (reactivations.length === 0) return { byUndo: [], byPerson: [] };
     const byUndo = await this.archivedByImportUndo(
       [...new Set(reactivations.map((item) => item.entity_id as number))],
       ctx.tx as unknown as RawClient,
       probe.run.organization_id,
     );
-    return reactivations
-      .filter((item) => byUndo.has(item.entity_id as number))
-      .map((item) => ({ ...item, action: 'created' }));
+    const ofUndo = (item: ImportRunItemV2) => byUndo.has(item.entity_id as number) && isReactivationBefore(item.before, config.archivedState);
+    const asCreated = (items: ImportRunItemV2[]) => probe.probed(items).map((item) => ({ ...item, action: 'created' as const }));
+    return {
+      byUndo: asCreated(reactivations.filter(ofUndo)),
+      byPerson: asCreated(reactivations.filter((item) => item.action === 'updated' && !ofUndo(item))),
+    };
   }
 
   /** Collateral items without `after_hash` whose record was edited later. */
@@ -609,6 +625,7 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
       return {
         ...v2Outcome(item.id, 'blocked', signal.reason),
         ...(signal.ref ? { ref: signal.ref } : {}),
+        ...(signal.message_key ? { message_key: signal.message_key } : {}),
       };
     }
     const tx = ctx.tx as unknown as Record<string, unknown>;

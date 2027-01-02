@@ -31,11 +31,12 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
   async function reasonOf(
     errors: object[] | null,
     code: string,
-    { outcome = 'error', permissions = ['store:products:read'], table = {}, raw = { cells: CELLS }, context = true }: {
-      outcome?: string; permissions?: string[]; table?: object; raw?: object; context?: boolean;
+    { outcome = 'error', permissions = ['store:products:read'], table = {}, raw = { cells: CELLS }, context = true, cards = [], author }: {
+      outcome?: string; permissions?: string[]; table?: object; raw?: object; context?: boolean; cards?: object[]; author?: number;
     } = {},
   ) {
     const prisma = {
+      import_decisions: { findMany: jest.fn(async () => cards) },
       import_tables: { findMany: jest.fn(async () => [{ ...TABLE, ...table }]) },
       import_sources: { findMany: jest.fn(async () => [{ id: 1, file_name: 'lista.xlsx' }]) },
       import_row_outcomes: {
@@ -45,7 +46,7 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
       import_staging_rows: { findMany: jest.fn(async (_q: unknown) => (errors ? [{ table_id: 5n, row_number: 7, row_ref: '1:s1:7', raw, data: {}, errors }] : [])) },
     };
     const service = new ImportRowOutcomesService(prisma as any, registry as any);
-    const read = () => service.page({ id: 1 }, {} as any);
+    const read = () => service.page({ id: 1, user_id: author }, {} as any);
     const page = await (context
       ? RequestContextService.runIsolated({ store_id: 1, organization_id: 1, user_id: 1, permissions, is_super_admin: false } as any, read)
       : read());
@@ -60,6 +61,13 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
     ['texto propio del módulo', failed('raro', { field: 'base_price', message: 'El precio de lista no puede ser texto' }), '«Vr. venta» dice «doce mil». El precio de lista no puede ser texto. Corrige el dato y vuelve a cargar la fila.'],
   ])('%s: columna del archivo, valor y qué hacer', async (_what, issue, text) => {
     expect((await reasonOf([issue], issue.code)).reason).toBe(text);
+  });
+
+  it('QUI-1471 · una hoja de empleados movida a otro módulo pide el permiso de Nómina; quien subió el archivo lee sus cifras', async () => {
+    const issue = failed('invalid_type', { field: 'base_price' });
+    const cards = [{ table_id: 5n, suggested: { value: 'employees' }, chosen: { value: 'products' } }];
+    const asks = async (permissions: string[], author?: number) => (await reasonOf([issue], 'invalid_type', { cards, permissions, author })).reason.includes('doce mil');
+    expect([await asks(['store:products:read']), await asks(['store:products:read', 'store:payroll:employees:read']), await asks(['store:products:read'], 1)]).toEqual([false, true, true]);
   });
 
   it('una celda vacía obligatoria, también sin columna en el archivo', async () => {

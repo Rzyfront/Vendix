@@ -33,6 +33,7 @@ import {
   PARTY_REACTIVATION_KEEPS_DATA_CODE,
 } from './party-import-target.adapter';
 import { SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
+import { USED_IN_OTHER_STORE_KEY } from '../../revert/import-revert-words';
 import {
   closeTwoStoreHarness,
   describeTwoStores,
@@ -495,15 +496,12 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
         const soldInC = await w.customer();
         const linkedToC = await w.customer();
         const free = await w.customer();
-        const orderId = (await h.insert('orders', {
+        await h.insert('orders', {
           store_id: h.c.store_id,
           customer_id: soldInC,
           order_number: `O-${uid()}`.slice(0, 50),
-        })) as number;
-        const linkId = (await h.insert('store_users', {
-          store_id: h.c.store_id,
-          user_id: linkedToC,
-        })) as number;
+        });
+        await h.insert('store_users', { store_id: h.c.store_id, user_id: linkedToC });
         // A row of another organization pointing at the id proves nothing.
         await h.insert('orders', {
           store_id: h.b.store_id,
@@ -521,12 +519,14 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           {
             item_id: sold.id,
             reason: 'used_downstream',
-            ref: { ref_table: 'orders', ref_id: orderId },
+            message_key: USED_IN_OTHER_STORE_KEY,
+            ref: { ref_table: 'stores', ref_id: h.c.store_id },
           },
           {
             item_id: linked.id,
             reason: 'used_downstream',
-            ref: { ref_table: 'store_users', ref_id: linkId },
+            message_key: USED_IN_OTHER_STORE_KEY,
+            ref: { ref_table: 'stores', ref_id: h.c.store_id },
           },
         ]);
       });
@@ -545,12 +545,12 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           organization_id: h.a.organization_id,
           customer_id: emptyWallet,
         });
-        const balanceWallet = (await h.insert('wallets', {
+        await h.insert('wallets', {
           store_id: h.c.store_id,
           organization_id: h.a.organization_id,
           customer_id: withBalance,
           balance: '15000.00',
-        })) as number;
+        });
         const movementWallet = (await h.insert('wallets', {
           store_id: h.a.store_id,
           organization_id: h.a.organization_id,
@@ -581,7 +581,7 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           w.customers.laterActivity(items, w.revertCtx()),
         );
         expect(found).toEqual([
-          { item_id: items[1].id, reason: 'used_downstream', ref: { ref_table: 'wallets', ref_id: balanceWallet } },
+          { item_id: items[1].id, reason: 'used_downstream', message_key: USED_IN_OTHER_STORE_KEY, ref: { ref_table: 'stores', ref_id: h.c.store_id } },
           { item_id: items[2].id, reason: 'used_downstream', ref: { ref_table: 'wallets', ref_id: movementWallet } },
           { item_id: items[3].id, reason: 'used_downstream', ref: { ref_table: 'crm_notes', ref_id: noteId } },
           { item_id: items[4].id, reason: 'used_downstream', ref: { ref_table: 'crm_segment_members', ref_id: segmentId } },
@@ -937,12 +937,12 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           name: 'Bodega C',
           code: `B-${uid()}`.slice(0, 50),
         })) as number;
-        const purchaseId = (await h.insert('purchase_orders', {
+        await h.insert('purchase_orders', {
           organization_id: h.a.organization_id,
           supplier_id: bought,
           location_id: locationId,
           order_number: `OC-${uid()}`.slice(0, 50),
-        })) as number;
+        });
         const items = [
           await w.item({ entity: 'suppliers', entity_id: bought, ...captured({ state: 'active' }) }),
           await w.item({
@@ -961,7 +961,8 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           expect.objectContaining({
             status: 'blocked',
             reason: 'used_downstream',
-            ref: { ref_table: 'purchase_orders', ref_id: purchaseId },
+            message_key: USED_IN_OTHER_STORE_KEY,
+            ref: { ref_table: 'stores', ref_id: h.c.store_id },
           }),
           expect.objectContaining({ status: 'reverted' }),
           expect.objectContaining({ status: 'not_applicable', reason: 'not_found' }),
@@ -1146,7 +1147,7 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
       });
     });
 
-    it('the undo of a reactivation of what an import undo archived is blocked by a later sale; one a person archived keeps only the hash check', async () => {
+    it('the undo of a reactivation of what an import undo archived is blocked by a later sale; the older sales of one a person archived are not', async () => {
       await withTwoStores(async (h) => {
         const w = await world(h);
         const byUndo = await w.customer({ state: 'active' });
@@ -1206,6 +1207,62 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
         ]);
         expect(await w.state('users', byUndo)).toBe('active');
         expect(await w.state('users', byPerson)).toBe('archived');
+      });
+    });
+
+    /**
+     * QUI-1471 · Como dueño de dos tiendas, quiero que al deshacer en una no se
+     * archive el cliente que la otra volvió a usar, ni uno al que ya le vendí.
+     */
+    it('a customer a person archived and the run brought back stays when any store used them since; older uses do not count', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const loaded = new Date(Date.now() - 2 * 3600_000);
+        const older = new Date(Date.now() - 48 * 3600_000);
+        const order = (store: HarnessStore, customer_id: number, created_at: Date) =>
+          h.insert('orders', { store_id: store.store_id, customer_id, order_number: `O-${uid()}`.slice(0, 50), created_at });
+        const back = async (action: 'updated' | 'linked', state = 'archived') => {
+          const id = await w.customer({}, action === 'linked' ? h.c : h.a);
+          const item = await w.item({
+            entity: 'customers', entity_id: id, action, applied_at: loaded, before: { state }, after: { state: 'active' },
+            after_hash: computeImportAfterHash({ state: 'active' }, ['state']),
+          });
+          return { id, item };
+        };
+        const [soldHere, deactivated, soldThere, joined, old] = [
+          await back('updated'), await back('updated', 'inactive'), await back('updated'), await back('updated'), await back('updated'),
+        ];
+        const orderId = await order(h.a, soldHere.id, new Date());
+        await order(h.a, deactivated.id, new Date());
+        await order(h.c, soldThere.id, new Date());
+        await h.insert('store_users', { store_id: h.c.store_id, user_id: joined.id, createdAt: new Date() });
+        await h.insert('store_users', { store_id: h.c.store_id, user_id: old.id, createdAt: older });
+        await order(h.c, old.id, older);
+        // Linked here by the run: only the link goes when its own store used them again.
+        const [usedAgain, asBefore] = [await back('linked'), await back('linked')];
+        await h.tx.store_users.updateMany({ where: { store_id: h.c.store_id, user_id: { in: [usedAgain.id, asBefore.id] } }, data: { createdAt: older } });
+        for (const { id } of [usedAgain, asBefore]) await h.insert('store_users', { store_id: h.a.store_id, user_id: id, createdAt: loaded });
+        await order(h.c, usedAgain.id, new Date());
+        await order(h.c, asBefore.id, older);
+
+        const all = [soldHere, deactivated, soldThere, joined, old, usedAgain, asBefore];
+        const outcomes = await w.as(REVERT_ALL, () => w.customers.revertItems(all.map(({ item }) => item), [], w.revertCtx()));
+
+        const inC = { status: 'blocked', message_key: USED_IN_OTHER_STORE_KEY, ref: { ref_table: 'stores', ref_id: h.c.store_id } };
+        expect(outcomes).toEqual([
+          expect.objectContaining({ status: 'blocked', reason: 'used_downstream', ref: { ref_table: 'orders', ref_id: orderId } }),
+          expect.objectContaining({ status: 'blocked', reason: 'used_downstream' }),
+          expect.objectContaining(inC),
+          expect.objectContaining(inC),
+          expect.objectContaining({ status: 'reverted' }),
+          expect.objectContaining({ status: 'reverted' }),
+          expect.objectContaining({ status: 'reverted' }),
+        ]);
+        const states: unknown[] = [];
+        for (const { id } of all) states.push(await w.state('users', id));
+        expect(states).toEqual(['active', 'active', 'active', 'active', 'archived', 'active', 'archived']);
+        const here = await h.tx.store_users.count({ where: { store_id: h.a.store_id, user_id: { in: [usedAgain.id, asBefore.id] } } });
+        expect(here).toBe(0);
       });
     });
 

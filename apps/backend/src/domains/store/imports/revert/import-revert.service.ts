@@ -111,9 +111,11 @@ import {
 import {
   IMPORT_REVERT_NODE_LABELS,
   LAYAWAY_RESERVED_KEY,
+  USED_IN_OTHER_STORE_KEY,
   importRevertEntryText,
   importRevertLayawayText,
   importRevertMessageText,
+  importRevertOtherStoreText,
   importRevertNamesEntry,
   type ImportRevertEntryFacts,
   importRevertReasonText,
@@ -2798,6 +2800,12 @@ export class ImportRevertService {
     const plans = canRead('layaway_opening', caller)
       ? await this.store.layawayNumbers(db, run, [...new Set(records.flatMap((r) => planOf(r) ?? []))])
       : new Map<number, string>();
+    const storeOf = (record: ImportRevertRecord): number | null => {
+      const ref = record.block?.ref ?? holderOf(record).revert_ref;
+      return keyOf(record) === USED_IN_OTHER_STORE_KEY && ref?.ref_table === 'stores' ? ref.ref_id : null;
+    };
+    const storeIds = [...new Set(records.flatMap((r) => storeOf(r) ?? []))];
+    const stores = storeIds.length > 0 ? await this.store.storeNames(db, run, storeIds) : new Map<number, string>();
     return records.map((record, index) => {
       const { item, block } = record;
       const row = full.get(item.id) ?? item;
@@ -2810,6 +2818,7 @@ export class ImportRevertService {
       const message = block?.rejected
         ? importRevertRejectedText(block.rejected)
         : (plans.has(planOf(record) ?? 0) && importRevertLayawayText(plans.get(planOf(record) ?? 0) as string)) ||
+          (stores.has(storeOf(record) ?? 0) && importRevertOtherStoreText(stores.get(storeOf(record) ?? 0) as string)) ||
           (facts && importRevertEntryText(key as string, facts)) ||
           (importRevertMessageText(key, size) ?? (block ? importRevertTargetText(record.target, block.reason) : undefined));
       return {

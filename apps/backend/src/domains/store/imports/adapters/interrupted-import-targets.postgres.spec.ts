@@ -68,7 +68,8 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       expect((await w.codes(run)).flat()).not.toContain('account_access_unknown');
 
       expect(await w.undo(a, run)).toBe('reverted');
-      expect((await saved()).every((e: any) => e.status !== 'active')).toBe(true);
+      // Salen de la tienda; la ficha es de la organización y no se desactiva.
+      expect(await w.db().employee_stores.count({ where: { store_id: a.store_id, employee_id: { in: (await saved()).map((e: any) => e.id) } } })).toBe(0);
       expect(await w.db().store_users.count({ where: { store_id: a.store_id, user_id } })).toBe(0);
     });
 
@@ -533,7 +534,7 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
     });
     await w.cut(a, run, 'employees', 'after');
     spy.mockRestore();
-    const saved = () => w.db().employees.count({ where: { document_number: { in: rows.map((row) => row.document_number) }, status: 'active' } });
+    const saved = () => w.db().employees.count({ where: { document_number: { in: rows.map((row) => row.document_number) }, employee_stores: { some: { store_id: a.store_id, status: 'active' } } } });
     expect(await saved()).toBe(1);
     expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 3, errors: 0 } });
     expect(await saved()).toBe(3);

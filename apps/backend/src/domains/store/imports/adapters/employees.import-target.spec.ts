@@ -9,6 +9,9 @@ import {
   type TwoStoreHarness,
 } from '../../../../../test/imports/two-store.harness';
 import { EmployeesBulkService } from '../../payroll/employees/employees-bulk.service';
+import { PayrollCalculationService } from '../../payroll/calculation/payroll-calculation.service';
+import { USED_IN_OTHER_STORE_KEY } from '../revert/import-revert-words';
+import { withPersonRead } from '../staging/staged-person';
 import { computeImportAfterHash } from './bulk-import-target.adapter';
 import {
   IMPORT_TARGET_PERMISSIONS,
@@ -35,7 +38,7 @@ import {
  *
  * Pasos en pantalla (cuando exista la UI de O5): Importar → planilla de
  * empleados (con «Acceso al sistema» y correo) → Cargar → Historial →
- * «Deshacer». Lo que se ve: el empleado importado queda inactivo y su usuario
+ * «Deshacer». Lo que se ve: el empleado importado sale de la tienda y su usuario
  * nuevo ya no puede entrar; un usuario que ya existía sigue entrando como
  * antes; si ya se liquidó una nómina con ese empleado o su usuario ya inició
  * sesión (o creó su contraseña), la fila queda «bloqueada» con el motivo.
@@ -192,6 +195,57 @@ describe('EmployeesImportTarget · validateRows', () => {
         expect.objectContaining({ field: 'last_name', code: 'defaulted', severity: 'warning' }),
       ]);
     }
+  });
+
+  /**
+   * QUI-1471 · Como dueño que trae sus empleados, quiero que «Nombre: Ana Ruiz»
+   * quede como nombre y apellido, y que la fila me avise si en mi archivo la
+   * persona ya no trabaja, para no pagarle a quien se retiró.
+   */
+  it('QUI-1471 · one column «Nombre» is split like «Nombre completo» and says how; a blank last name is not invented', async () => {
+    const existing = {
+      id: 9, document_type: 'CC', document_number: '1023', first_name: 'Ana', last_name: 'Ruiz', hire_date: new Date('2026-01-01'), contract_type: 'indefinite',
+      base_salary: 2000000, payment_frequency: 'monthly', arl_risk_level: 1, in_store: true, inactive_in_store: false, undone: false,
+    };
+    const named = (document_number: string, first_name: string, columns = [{ field: 'first_name' }]) => {
+      const { last_name: _none, ...row } = employeeRow({ document_number, first_name });
+      return withPersonRead(row, columns as never);
+    };
+    const target = build([existing]);
+    const rows = [
+      staging(1, named('1020', 'Ana Ruiz')),
+      staging(2, named('1021', 'Ana María Pérez Gómez')),
+      staging(3, named('1022', 'Ana María', [{ field: 'first_name' }, { field: 'last_name' }])),
+      staging(4, named('1023', 'ANA RUIZ')),
+    ];
+    const out = await withContext(() => target.validateRows(rows, { table_id: '1' }));
+    expect(out.map(({ issues }) => issues.map(({ code }) => code))).toEqual([['name_split_doubtful'], ['name_split_doubtful'], ['defaulted'], []]);
+    expect(out[1].issues[0].message).toBe('Se guardará con nombres «Ana María» y apellidos «Pérez Gómez»; corrígelos si no es así');
+    const parse = (row: ImportStagingRow, current: unknown) =>
+      (target as unknown as { parse(data: unknown, existing: unknown, today: string): { dto: Record<string, unknown> } }).parse(row.data, current, '2026-06-01').dto;
+    expect(parse(rows[0], null)).toMatchObject({ first_name: 'Ana', last_name: 'Ruiz' });
+    expect(parse(rows[3], existing)).toMatchObject({ first_name: 'Ana', last_name: 'Ruiz' });
+  });
+
+  it('QUI-1471 · who already left in the file warns that they stay active and enter the payroll', async () => {
+    const base = {
+      id: 9, document_type: 'CC', first_name: 'Ana', last_name: 'Ruiz', hire_date: new Date('2026-01-01'), contract_type: 'indefinite',
+      base_salary: 2000000, payment_frequency: 'monthly', arl_risk_level: 1, in_store: true, undone: false,
+    };
+    const target = build([{ ...base, document_number: '30', inactive_in_store: false }, { ...base, id: 10, document_number: '31', inactive_in_store: true }]);
+    const said = async (document_number: string, more: Record<string, unknown>) => {
+      const [{ issues, status }] = await withContext(() => target.validateRows([staging(1, employeeRow({ document_number, ...more }))], { table_id: '1' }));
+      return [status, ...issues.map(({ message }) => message)];
+    };
+    const fresh = 'Quedará activa en Vendix y entrará en la nómina: si ya no trabaja contigo, quita la fila';
+    expect(await said('1', { employment_status: 'Retirado' })).toEqual(['warning', `Tu archivo dice que esta persona está en «Retirado». ${fresh}`]);
+    expect(await said('1', { employment_status: 'Activo', termination_date: '31/05/2025' })).toEqual(['warning', `Tu archivo dice que esta persona se retiró el 2025-05-31. ${fresh}`]);
+    expect(await said('1', { termination_date: '2999-12-31' })).toEqual(['warning', expect.stringContaining('se retira el 2999-12-31, y esa fecha no se guarda')]);
+    expect(await said('1', { termination_date: 'pronto' })).toEqual(['warning', expect.stringContaining('No se entiende la fecha de retiro «pronto»')]);
+    expect(await said('1', { employment_status: 'En trámite' })).toEqual(['warning', expect.stringContaining('No se sabe si «En trámite»')]);
+    expect(await said('30', { employment_status: 'Inactivo' })).toEqual(['warning', expect.stringContaining('retírala desde Nómina')]);
+    expect(await said('31', { employment_status: 'Inactivo' })).toEqual(['warning', expect.stringContaining('no lo vuelve a activar')]);
+    for (const none of [{ employment_status: 'ACTIVA' }, { employment_status: 'Sí', termination_date: '-' }, { termination_date: '00/00/0000' }]) expect(await said('1', none)).toEqual(['valid']);
   });
 
   it('the same document twice in the file marks both rows', async () => {
@@ -602,7 +656,7 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
 
   const state = async (h: TwoStoreHarness, access: Access) => ({
     employee: (await one<{ status: string }>(h, Prisma.sql`SELECT status::text AS status FROM employees WHERE id = ${access.employee_id}`)).status,
-    link: (await one<{ status: string }>(h, Prisma.sql`SELECT status::text AS status FROM employee_stores WHERE employee_id = ${access.employee_id} AND store_id = ${h.a.store_id}`)).status,
+    link: (await one<{ status: string } | undefined>(h, Prisma.sql`SELECT status::text AS status FROM employee_stores WHERE employee_id = ${access.employee_id} AND store_id = ${h.a.store_id}`))?.status ?? 'none',
     user: (await one<{ state: string }>(h, Prisma.sql`SELECT state::text AS state FROM users WHERE id = ${access.user_id}`)).state,
     store_users: Number((await one<{ n: bigint }>(h, Prisma.sql`SELECT count(*) AS n FROM store_users WHERE user_id = ${access.user_id}`)).n),
     roles: (await h.tx.$queryRaw<{ role_id: number; store_id: number | null }[]>(Prisma.sql`SELECT role_id, store_id FROM user_roles WHERE user_id = ${access.user_id} ORDER BY id`)),
@@ -624,7 +678,7 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
 
       expect(outcome).toMatchObject({ item_id: it.id, status: 'reverted' });
       expect(await state(h, access)).toEqual({
-        employee: 'inactive', link: 'inactive', user: 'inactive', store_users: 0, roles: [], open_tokens: 0,
+        employee: 'active', link: 'none', user: 'inactive', store_users: 0, roles: [], open_tokens: 0,
       });
     });
   });
@@ -648,7 +702,7 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
 
       expect(outcome.status).toBe('reverted');
       expect(await state(h, access)).toEqual({
-        employee: 'inactive', link: 'inactive', user: 'active', store_users: 1,
+        employee: 'active', link: 'none', user: 'active', store_users: 1,
         roles: [{ role_id: roleId, store_id: h.a.store_id }], open_tokens: 0,
       });
       const password = await one<{ password: string }>(h, Prisma.sql`SELECT password FROM users WHERE id = ${userId}`);
@@ -768,10 +822,10 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
         receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
       });
       // An admin gave the new user access to store C after the import.
-      const later = (await h.insert('store_users', { store_id: h.c.store_id, user_id: access.user_id })) as number;
+      await h.insert('store_users', { store_id: h.c.store_id, user_id: access.user_id });
 
       expect(await target.laterActivity([it], ctx(h))).toEqual([
-        { item_id: it.id, reason: 'used_downstream', ref: { ref_table: 'store_users', ref_id: later } },
+        { item_id: it.id, reason: 'used_downstream', message_key: USED_IN_OTHER_STORE_KEY, ref: { ref_table: 'stores', ref_id: h.c.store_id } },
       ]);
       const [outcome] = await target.revert([it], [], ctx(h));
 
@@ -936,7 +990,7 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
     });
   });
 
-  it('QUI-1471 · deshecho, vuelto a cargar y deshecho otra vez: inactivo, activo e inactivo', async () => {
+  it('QUI-1471 · deshecho, vuelto a cargar y deshecho otra vez: sale de la tienda, vuelve y sale', async () => {
     await withTwoStores(async (h) => {
       const number = `${2_000_000_000 + (process.pid % 1_000_000)}`;
       const id = await employee(h, h.a, null);
@@ -951,6 +1005,8 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
       // Inactivo por otra razón: no lo revive una carga.
       expect((await review())[0].issues[0]).toMatchObject({ code: 'exists_in_store' });
       await h.tx.$executeRaw(Prisma.sql`UPDATE import_run_items SET revert_status = 'reverted' WHERE id = ${first.id}`);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employees SET status = 'active' WHERE id = ${id}`);
+      await h.tx.$executeRaw(Prisma.sql`DELETE FROM employee_stores WHERE employee_id = ${id}`);
       expect((await review())[0]).toMatchObject({ action: 'update', existing_id: id, status: 'warning' });
 
       const run = await h.createRun(h.a);
@@ -967,7 +1023,60 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
       const back = await item(h, run, { entity_id: id, action: 'updated', before: written.before, after: written.after, after_hash: written.after_hash });
       expect(await again.laterActivity([back], ctx(h))).toEqual([]);
       expect((await again.revert([back], [], ctx(h)))[0].status).toBe('reverted');
-      expect(await state()).toEqual({ e: 'inactive', s: 'inactive' });
+      expect(await state()).toBeUndefined();
+      expect((await one<{ status: string }>(h, Prisma.sql`SELECT status::text AS status FROM employees WHERE id = ${id}`)).status).toBe('active');
+      // Una fila que el guardado rechaza no la deja a medias en la tienda.
+      writes.uploadEmployees.mockResolvedValueOnce({ results: [{ status: 'error', action: 'updated', employee: { id } }] });
+      const [failed] = await inA(() => again.applyPage([staging(1, employeeRow({ document_number: number }), { action: 'update', existing_id: id })], applyCtx));
+      expect([failed.status, await state()]).toEqual(['error', undefined]);
+      // Si entre tanto la vincula otra tienda, ya es de ella.
+      await h.insert('employee_stores', { employee_id: id, store_id: h.c.store_id });
+      expect((await review())[0].issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'other_store' })]));
+    });
+  });
+
+  /** Empleados que entran en la nómina de una tienda, o de toda la organización. */
+  const payrollOf = async (h: TwoStoreHarness, storeId: number | null): Promise<number[]> => {
+    const prisma = { employees: h.tx.employees, withoutScope: () => h.tx };
+    const service = new (PayrollCalculationService as unknown as new (prisma: unknown) => PayrollCalculationService)(prisma);
+    const found = await (service as unknown as { loadRunEmployees(end: Date, store: number | null): Promise<{ id: number }[]> }).loadRunEmployees(new Date(), storeId);
+    return found.map(({ id }) => id);
+  };
+
+  it('QUI-1471 · A importa a Ana, B la vincula y A deshace: Ana sigue activa en B y la nómina de B la incluye', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const provisioned = async () => {
+        const id = await employee(h, h.a, null);
+        return item(h, run, { entity_id: id, action: 'provisioned', receipt: { employee_id: id, user_id: null, user_created: false, store_user_created: false, role_ids_added: [] } });
+      };
+      const [ana, luis] = [await provisioned(), await provisioned()];
+      const [anaId, luisId] = [ana.entity_id as number, luis.entity_id as number];
+      await h.insert('employee_stores', { employee_id: anaId, store_id: h.c.store_id });
+
+      const outcomes = await target.revert([ana, luis], [], ctx(h));
+
+      expect(outcomes[0]).toEqual({
+        item_id: ana.id, status: 'blocked', reason: 'used_downstream', message_key: USED_IN_OTHER_STORE_KEY, ref: { ref_table: 'stores', ref_id: h.c.store_id },
+      });
+      expect(outcomes[1].status).toBe('reverted');
+      await h.tx.$executeRaw(Prisma.sql`UPDATE import_run_items SET revert_status = 'reverted' WHERE id = ${luis.id}`);
+      const statuses = await h.tx.employees.findMany({ where: { id: { in: [anaId, luisId] } }, select: { status: true } });
+      expect(statuses).toEqual([{ status: 'active' }, { status: 'active' }]);
+      expect(await payrollOf(h, h.c.store_id)).toEqual([anaId]);
+      // Luis salió de la única tienda que lo tenía: no lo paga ni esa tienda ni la nómina de toda la organización.
+      expect(await payrollOf(h, h.a.store_id)).not.toContain(luisId);
+      const everyone = await payrollOf(h, null);
+      expect([everyone.includes(anaId), everyone.includes(luisId)]).toEqual([true, false]);
+    });
+  });
+
+  it('QUI-1471 · un vínculo ya retirado en la otra tienda no impide deshacer', async () => {
+    await withTwoStores(async (h) => {
+      const id = await employee(h, h.a, null);
+      const it = await item(h, await h.createRun(h.a), { entity_id: id, action: 'provisioned', receipt: { employee_id: id, user_id: null, user_created: false, store_user_created: false, role_ids_added: [] } });
+      await h.insert('employee_stores', { employee_id: id, store_id: h.c.store_id, status: 'inactive' });
+      expect((await target.revert([it], [], ctx(h)))[0].status).toBe('reverted');
     });
   });
 

@@ -158,6 +158,23 @@ export class EmployeesService {
     };
   }
 
+  /**
+   * Undoing an import takes the person out of this store and leaves the record
+   * of the organization without any: nobody else has them, so writing them
+   * again here links them back instead of answering that another store does.
+   */
+  private async backAfterImportUndo(employee_id: number, store_id?: number): Promise<boolean> {
+    if (!store_id) return false;
+    const unscoped = this.prisma.withoutScope();
+    const undone = await unscoped.import_run_items.findFirst({
+      where: { store_id, entity: 'employees', entity_id: employee_id, action: { in: ['created', 'provisioned'] }, revert_status: 'reverted' },
+      select: { id: true },
+    });
+    if (!undone || (await unscoped.employee_stores.count({ where: { employee_id, status: 'active' } })) > 0) return false;
+    await unscoped.employee_stores.create({ data: { employee_id, store_id, is_primary: true } });
+    return true;
+  }
+
   async createOrAssociate(
     dto: CreateEmployeeDto,
   ): Promise<CreateOrAssociateResult> {
@@ -327,7 +344,7 @@ export class EmployeesService {
       },
     });
 
-    if (existingRelation) {
+    if (existingRelation || (await this.backAfterImportUndo(existing.id, context.store_id))) {
       // --- UPDATE existing employee ---
       const update_data: any = {};
 

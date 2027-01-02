@@ -1,3 +1,4 @@
+import { USED_IN_OTHER_STORE_KEY } from '../revert/import-revert-words';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -898,6 +899,31 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       await h.insert('product_categories', { product_id: other, category_id: category.entity_id as number });
       const outcomes = await w.revert(loaded.items);
       expect(outcomeOf(outcomes, category)).toEqual(expect.objectContaining({ status: 'blocked', reason: 'used_downstream' }));
+    }));
+
+  it('QUI-1471 · a created product another store sold, moved or bought stays and says in which one; the rest is undone', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const loaded = await w.load('create', ['VEN', 'MOV', 'COM', 'LIB'].map((code) => ({ name: `${code} ${uid()}`, sku: `${code}-${uid()}`, base_price: '9000' })));
+      const [sold, moved, bought, free] = loaded.items.filter((i) => i.entity === 'products') as ImportRunItem[];
+      const order = (await h.insert('orders', { store_id: h.c.store_id, order_number: `O-${uid()}` })) as number;
+      await h.insert('order_items', { order_id: order, product_id: sold.entity_id as number, product_name: 'x', quantity: 1, unit_price: '9000', total_price: '9000' });
+      await h.insert('inventory_movements', {
+        organization_id: h.c.organization_id, product_id: moved.entity_id as number, to_location_id: h.c.location_id, quantity: 2, movement_type: 'adjustment',
+      });
+      const supplier = (await h.insert('suppliers', { organization_id: h.c.organization_id, name: `Prov ${uid()}` })) as number;
+      const po = (await h.insert('purchase_orders', { organization_id: h.c.organization_id, supplier_id: supplier, location_id: h.c.location_id, order_number: `OC-${uid()}` })) as number;
+      await h.insert('purchase_order_items', { purchase_order_id: po, product_id: bought.entity_id as number, quantity_ordered: 1 });
+
+      const outcomes = await w.revert([sold, moved, bought, free]);
+
+      for (const item of [sold, moved, bought]) {
+        expect(outcomeOf(outcomes, item)).toEqual(
+          expect.objectContaining({ status: 'blocked', reason: 'used_downstream', message_key: USED_IN_OTHER_STORE_KEY, ref: { ref_table: 'stores', ref_id: h.c.store_id } }),
+        );
+        expect((await productOf(w, item.entity_id as number)).state).toBe('active');
+      }
+      expect(outcomeOf(outcomes, free).status).toBe('reverted');
     }));
 
   // ── Variant added to a foreign product ───────────────────────────────────

@@ -112,6 +112,8 @@ import {
   type ProbeDependent,
   type ProbeEntityTable,
 } from '../revert/posterior-activity.probe';
+import { USED_IN_OTHER_STORE_KEY } from '../revert/import-revert-words';
+import { usedInOtherStore } from '../revert/undo-guard';
 import {
   VARIANT_REFERENCING_TABLES,
   type VariantReference,
@@ -3279,6 +3281,8 @@ export class ProductsImportTargetAdapter
       await probe.notFound(of('categories'), CATEGORIES_ENTITY_TABLE),
       await probe.notFound(of('brands'), BRANDS_ENTITY_TABLE),
       variantGone,
+      await usedInOtherStore(probe, of('products', 'created'), { entity_table: PRODUCTS_ENTITY_TABLE, dependents: PRODUCT_DEPENDENTS }),
+      await usedInOtherStore(probe, asCreated(of('products', 'updated')), { entity_table: PRODUCTS_ENTITY_TABLE, dependents: REACTIVATED_PRODUCT_DEPENDENTS }),
       // Variant on a foreign product: any row outside the run, its own stock included (§5.3.1 rule 1-2).
       await probe.variantReferences(targets(onForeign)),
       // Variant of a product the run created: falls with the tree; only foreign uses block.
@@ -3314,7 +3318,7 @@ export class ProductsImportTargetAdapter
     const treeBlocks: LaterActivity[] = [];
     for (const item of inCreatedTree) {
       const block = parentBlock.get(facts.variants.get(item.entity_id as number)!.product_id);
-      if (block) treeBlocks.push({ item_id: item.id, reason: block.reason, ...(block.ref ? { ref: block.ref } : {}) });
+      if (block) treeBlocks.push({ item_id: item.id, reason: block.reason, ...(block.ref ? { ref: block.ref } : {}), ...(block.message_key ? { message_key: block.message_key } : {}) });
     }
     return { probe, blocks: mergeLaterActivity(blocks, refBlocks, treeBlocks), facts };
   }
@@ -3499,7 +3503,9 @@ export class ProductsImportTargetAdapter
       reason,
       ...(block?.ref ? { ref: block.ref } : {}),
       message_key:
-        reason === 'changed_after_import'
+        block?.message_key === USED_IN_OTHER_STORE_KEY
+          ? USED_IN_OTHER_STORE_KEY
+          : reason === 'changed_after_import'
           ? PRODUCTS_REVERT_MESSAGE_KEYS.changed_after_import
           : variant && reason !== 'key_taken' && reason !== 'tax_not_approved'
             ? PRODUCTS_REVERT_MESSAGE_KEYS.variant_used

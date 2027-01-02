@@ -130,6 +130,8 @@ export interface ProbeDependent {
   column: string;
   /** Column reported as `ref.ref_id`; default `id`. */
   ref_column?: string;
+  /** Static SQL over alias `d` (code constant) reported as `ref.ref_id` instead of a column. */
+  ref_sql?: string;
   /**
    * Tenant column of the dependent table: `store_id` → a store of the run's
    * organization (a use in another store of the same organization blocks);
@@ -1181,7 +1183,7 @@ export class PosteriorActivityProbe {
     if (ids.length === 0 || dependents.length === 0) return new Map();
     const branches = dependents.map((dependent, at) => {
       const column = ident(dependent.column, 'd');
-      const refColumn = ident(dependent.ref_column ?? 'id', 'd');
+      const refColumn = dependent.ref_sql ? Prisma.raw(dependent.ref_sql) : ident(dependent.ref_column ?? 'id', 'd');
       return Prisma.sql`(
         SELECT DISTINCT ON (${column}) ${at}::int AS at, ${column}::int AS entity_id, ${refColumn}::int AS ref_id
         FROM ${ident(dependent.table)} d

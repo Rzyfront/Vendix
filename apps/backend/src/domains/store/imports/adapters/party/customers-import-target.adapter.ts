@@ -61,10 +61,11 @@ import type {
 } from '../../match/import-existing.types';
 import { givesBack, type ImportReturnedKey } from '../../match/import-taken-keys';
 import { fileRowOf, fileRowsWith, sameDocumentRows, type ImportFileRepeatHooks, type ImportFileRow, type ImportFileScope } from '../../match/import-file-repeats';
-import type {
-  CreatedDependentsSpec,
+import {
   PosteriorActivityProbe,
+  type CreatedDependentsSpec,
 } from '../../revert/posterior-activity.probe';
+import { usesSinceLoad } from '../../revert/undo-guard';
 import { COLLATERAL_EFFECT_KIND } from '../import-adapter.helpers';
 import { CONSENT_TABLE, withdrawConsents } from './customers-existing.writer';
 import {
@@ -154,8 +155,8 @@ const CREDIT_STILL_TO_FALL = `wi."revert_status" = 'pending' AND EXISTS (SELECT 
  * `CUSTOMER_PROBE_EXCLUSIONS` (drift spec over `pg_constraint`). Rows of live items of
  * the same run never block: its memberships (members' customers, created by
  * the memberships writer) and its opening receivables are undone first in
- * reverse order (§5.4, §9.5). The link to another store is checked apart
- * (`extraLaterActivity`): it needs the run's store.
+ * reverse order (§5.4, §9.5). The link to another store is a use apart
+ * (`CUSTOMER_USES`).
  */
 export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
   entity_table: { table: 'users', tenant: 'organization_id' },
@@ -250,6 +251,12 @@ export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
       where: `d."deleted_at" IS NULL AND d."status"::text NOT IN ('cancelled', 'expired')`,
     },
   ],
+};
+
+/** Another store of the organization has the customer: by their link with it, or by what it did with them. */
+const CUSTOMER_USES: CreatedDependentsSpec = {
+  entity_table: CUSTOMER_PROBE_DEPENDENTS.entity_table,
+  dependents: [{ table: 'store_users', column: 'user_id', tenant: 'store_id' }, ...CUSTOMER_PROBE_DEPENDENTS.dependents],
 };
 
 /**
@@ -1178,13 +1185,16 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return here.length === 1 ? here[0].id : null;
   }
 
+  protected override undoUses(): CreatedDependentsSpec {
+    return CUSTOMER_USES;
+  }
+
   protected override async extraLaterActivity(
     probe: PosteriorActivityProbe,
     items: ImportRunItemV2[],
     ctx: RevertCtx,
   ): Promise<LaterActivity[]> {
     return [
-      ...(await this.linkedElsewhere(probe, items, ctx)),
       ...(await this.linkActivity(probe, items, ctx)),
       ...(await this.linkOfOthers(probe, items, ctx)),
       ...(await changedAddresses(probe, items, customerAddressOf, ctx)),
@@ -1311,7 +1321,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
   /**
    * Removes the link the run created. The customer is not touched, unless the
    * run also brought it back from the archive: it returns there while nobody
-   * deactivated it since nor another store added it.
+   * deactivated it since nor another store added it or did anything with it.
    */
   protected override async revertLinked(
     item: ImportRunItemV2,
@@ -1326,8 +1336,9 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     });
     const state = item.before?.state;
     if (count > 0 && state !== undefined && CUSTOMER_INACTIVE_STATES.includes(String(state))) {
-      const added = await ctx.tx.store_users.count({ where: { user_id: item.entity_id as number, createdAt: { gt: new Date(item.applied_at) } } });
-      if (added === 0) {
+      const probe = await PosteriorActivityProbe.open([item], ctx);
+      const used = probe ? await probe.createdDependents([{ ...item, action: 'created' }], usesSinceLoad(probe, this.key, CUSTOMER_USES)) : null;
+      if (used?.length === 0) {
         await ctx.tx.users.updateMany({
           where: { id: item.entity_id as number, state: 'active', ...(customerTenantWhere() as Prisma.usersWhereInput) },
           data: { state: String(state) as Prisma.usersUpdateManyMutationInput['state'] },
@@ -1337,44 +1348,6 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return count > 0
       ? v2Outcome(item.id, 'reverted')
       : v2Outcome(item.id, 'reverted', 'already_reverted');
-  }
-
-  /**
-   * §9.3: a customer created by the run that another store of the
-   * organization already links (`store_users`) is in use there.
-   */
-  private async linkedElsewhere(
-    probe: PosteriorActivityProbe,
-    items: ImportRunItemV2[],
-    ctx: RevertCtx,
-  ): Promise<LaterActivity[]> {
-    const created = probe
-      .probed(items)
-      .filter((item) => item.action === 'created' && item.entity_id !== null);
-    if (created.length === 0) return [];
-    const ids = [...new Set(created.map((item) => item.entity_id as number))];
-    const rows = await importScopedQueryRaw<{ user_id: number; id: number }[]>(
-      ctx.tx as unknown as { $queryRaw<T>(q: Prisma.Sql): Promise<T> },
-      importScopedSql`
-        SELECT DISTINCT ON (su."user_id") su."user_id"::int AS user_id, su."id"::int AS id
-        FROM "store_users" su
-        JOIN "stores" s ON s."id" = su."store_id"
-        WHERE su."user_id" = ANY(${ids}::int[])
-          AND su."store_id" <> ${probe.run.store_id}
-          AND ${tenantSql({ organization_id: probe.run.organization_id }, 's')}
-        ORDER BY su."user_id", su."id"`,
-    );
-    const linked = new Map(rows.map((row) => [Number(row.user_id), Number(row.id)]));
-    return created
-      .filter((item) => linked.has(item.entity_id as number))
-      .map((item) => ({
-        item_id: item.id,
-        reason: 'used_downstream' as const,
-        ref: {
-          ref_table: 'store_users',
-          ref_id: linked.get(item.entity_id as number) as number,
-        },
-      }));
   }
 
   /**

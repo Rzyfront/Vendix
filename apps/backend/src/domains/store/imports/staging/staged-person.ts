@@ -11,5 +11,8 @@ export function withPersonRead(data: Record<string, unknown>, columns: readonly 
   const type = typeof data.document_type === 'string' ? documentTypeFromText(data.document_type) : null;
   const read = type === null ? data : { ...data, document_type: type };
   const title = columns.find((column) => column.field === 'full_name')?.header;
-  return title !== undefined && surnamesFirst(title) ? withSplitName(read) : read;
+  if (title !== undefined) return surnamesFirst(title) ? withSplitName(read) : read;
+  // The file has a column of last names and this row leaves it empty: «Ana María» is not «Ana» «María».
+  const blank = read.last_name === undefined && typeof read.first_name === 'string' && /\S\s+\S/.test(read.first_name);
+  return blank && columns.some((column) => column.field === 'last_name') ? { ...read, last_name: '' } : read;
 }
