@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
 import { firstValueFrom, timeout } from 'rxjs';
 
 import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
@@ -58,6 +58,7 @@ const SECOND_CONFIRM_MS = 400;
             size="sm"
             variant="danger"
             data-testid="discard-all-prints"
+            [disabled]="discarding() !== null"
             [loading]="discarding() === 'working'"
             [showTextWhileLoading]="true"
             (clicked)="discardAll()"
@@ -123,6 +124,7 @@ const SECOND_CONFIRM_MS = 400;
 })
 export class PrintIssuesNoticeComponent {
   private readonly api = inject(VendixPrintApiService);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
   protected readonly live = inject(VendixPrintLiveService);
@@ -132,6 +134,8 @@ export class PrintIssuesNoticeComponent {
   protected readonly loaded = signal(false);
   protected readonly error = signal<string | null>(null);
   private request = 0;
+  private loadedChanges = -1;
+  private destroyed = false;
 
   /** Las que fallaron y las que esperan a un equipo desconectado. */
   protected readonly jobs = computed(() =>
@@ -143,6 +147,7 @@ export class PrintIssuesNoticeComponent {
     () => this.kitchen.issues().length + (this.error() ? 0 : this.jobs().length),
   );
   protected readonly discarding = signal<'asking' | 'working' | null>(null);
+  private readonly working = computed(() => this.discarding() === 'working');
 
   protected readonly text = computed(() => {
     const summary = this.live.summary();
@@ -162,10 +167,22 @@ export class PrintIssuesNoticeComponent {
   });
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+    });
     effect(() => {
       const open = this.live.issuesOpen();
-      this.live.changes();
-      untracked(() => (open ? void this.load() : this.loaded.set(false)));
+      const changes = this.live.changes();
+      const working = this.working();
+      untracked(() => {
+        if (!open) {
+          this.loaded.set(false);
+          this.loadedChanges = -1;
+          return;
+        }
+        if (working || (this.loaded() && changes === this.loadedChanges)) return;
+        void this.load();
+      });
     });
   }
 
@@ -176,18 +193,21 @@ export class PrintIssuesNoticeComponent {
     const jobs = this.error() ? [] : this.jobs().map(({ id }) => id);
     this.discarding.set('asking');
     try {
-      if (!(await this.confirmTwice(tickets.length, jobs.length))) return;
+      if (!(await this.confirmTwice(tickets.length, jobs.length)) || this.destroyed) return;
       this.discarding.set('working');
       const failedTickets = await this.discardEach(tickets, (id) => this.kitchen.discard(id));
       const failedJobs = await this.discardEach(jobs, (id) =>
         firstValueFrom(this.api.cancel(id).pipe(timeout(DISCARD_TIMEOUT_MS))),
       );
-      await Promise.all([this.live.refresh(), this.kitchen.refresh()]);
+      await Promise.all([
+        this.live.refresh(),
+        tickets.length || this.kitchen.status() ? this.kitchen.refresh() : Promise.resolve(),
+      ]);
       await this.load();
       // Una que falló y ya no está en la lista salió o la resolvió otra persona.
       const left =
         this.kitchen.issues().filter(({ id }) => failedTickets.has(id)).length +
-        this.fetched().filter(({ id }) => failedJobs.has(id)).length;
+        this.jobs().filter(({ id }) => failedJobs.has(id)).length;
       const failed = failedTickets.size + failedJobs.size;
       this.announceDiscarded(tickets.length + jobs.length - failed, failed - left, left);
     } finally {
@@ -210,8 +230,9 @@ export class PrintIssuesNoticeComponent {
           : `Vas a descartar ${what}. No se van a imprimir.`,
       confirmText: 'Descartar todo',
     });
-    if (!first) return false;
+    if (!first || !this.live.issuesOpen() || this.destroyed) return false;
     await new Promise((resolve) => setTimeout(resolve, SECOND_CONFIRM_MS));
+    if (!this.live.issuesOpen() || this.destroyed) return false;
     return this.confirm({
       title: '¿Seguro?',
       message: `Esto no se puede deshacer: ${what} sin imprimir.`,
@@ -263,6 +284,7 @@ export class PrintIssuesNoticeComponent {
 
   protected async load(): Promise<void> {
     const request = ++this.request;
+    const changes = untracked(() => this.live.changes());
     try {
       const jobs = await firstValueFrom(
         this.api.jobs(MAX_JOBS, ['failed', 'needs_review', 'pending']),
@@ -273,6 +295,9 @@ export class PrintIssuesNoticeComponent {
     } catch (error) {
       if (request === this.request) this.error.set(extractApiErrorMessage(error));
     }
-    if (request === this.request) this.loaded.set(true);
+    if (request === this.request && untracked(() => this.live.issuesOpen())) {
+      this.loadedChanges = changes;
+      this.loaded.set(true);
+    }
   }
 }
