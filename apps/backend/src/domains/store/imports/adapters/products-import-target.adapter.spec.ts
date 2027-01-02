@@ -923,7 +923,7 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
         );
         expect((await productOf(w, item.entity_id as number)).state).toBe('active');
       }
-      expect(outcomeOf(outcomes, free).status).toBe('reverted');
+      expect(outcomeOf(outcomes, free)).toEqual(expect.objectContaining({ status: 'reverted' }));
     }));
 
   // ── Variant added to a foreign product ───────────────────────────────────
