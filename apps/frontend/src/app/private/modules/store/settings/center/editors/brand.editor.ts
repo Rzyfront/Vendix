@@ -10,6 +10,7 @@ import { dataUrlToFile } from '../../../../../../shared/utils/data-url.util';
 import { SettingRowComponent } from '../components/setting-row.component';
 import { SettingsEditorComponent } from '../components/settings-editor.component';
 import { type BrandImage, SettingsEditorStore } from '../settings-editor.store';
+import { VENDIX_BRAND_COLORS } from '../../../../../../core/constants/vendix-brand-colors';
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
 const MB = 1024 * 1024;
@@ -20,9 +21,9 @@ const IMAGES = [
 ] as const;
 
 const COLORS = [
-  { key: 'primary_color', name: 'Color principal', hint: 'Botones y enlaces', fallback: '#7ED7A5' },
-  { key: 'secondary_color', name: 'Color secundario', hint: 'Acciones de apoyo', fallback: '#2F6F4E' },
-  { key: 'accent_color', name: 'Color de acento', hint: 'Detalles y realces', fallback: '#FFFFFF' },
+  { key: 'primary_color', name: 'Color principal', hint: 'Botones y enlaces', fallback: VENDIX_BRAND_COLORS.primary },
+  { key: 'secondary_color', name: 'Color secundario', hint: 'Acciones de apoyo', fallback: VENDIX_BRAND_COLORS.secondary },
+  { key: 'accent_color', name: 'Color de acento', hint: 'Detalles y realces', fallback: VENDIX_BRAND_COLORS.accent },
 ] as const;
 
 type ColorKey = (typeof COLORS)[number]['key'];

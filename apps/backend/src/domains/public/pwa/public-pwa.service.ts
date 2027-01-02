@@ -13,6 +13,7 @@ import {
   pwaManifestCacheKey,
 } from '@common/config/pwa-cache-keys';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
+import { VENDIX_BRAND_COLORS } from '@common/constants/vendix-brand-colors';
 import {
   VENDIX_APPLE_TOUCH_180_BASE64,
   VENDIX_ICON_192_BASE64,
@@ -20,11 +21,16 @@ import {
 } from './assets/vendix-brand-icons';
 
 /**
- * Vendix brand green. Used as `theme_color` / `background_color` and as the
+ * Vendix executive green. Used as `theme_color` / `background_color` and as the
  * opaque canvas behind a derived tenant icon when the tenant has no branding
  * color configured.
  */
-const DEFAULT_THEME_COLOR = '#2F6F4E';
+const DEFAULT_THEME_COLOR = VENDIX_BRAND_COLORS.secondary;
+
+/** vendix.online (marketing site) brand palette; tenants keep their own color. */
+const MARKETING_APP_TYPE = 'VENDIX_LANDING';
+const MARKETING_THEME_COLOR = '#29EC71';
+const MARKETING_BACKGROUND_COLOR = '#092D20';
 
 /** Cache TTL, in ms, for both the manifest and the resolved icon binaries. */
 const PWA_CACHE_TTL_MS = 300_000;
@@ -212,7 +218,10 @@ export class PublicPwaService {
       scope: `https://${host}/`,
       display: 'standalone',
       theme_color: themeColor,
-      background_color: themeColor,
+      background_color:
+        context.app_type === MARKETING_APP_TYPE
+          ? MARKETING_BACKGROUND_COLOR
+          : themeColor,
       icons: MANIFEST_ICONS.map(({ file, ...icon }) => ({
         src: `/pwa/v/${version}/${file}`,
         ...icon,
@@ -529,6 +538,7 @@ export class PublicPwaService {
   }
 
   private resolveThemeColor(context: PwaDomainContext): string {
+    if (context.app_type === MARKETING_APP_TYPE) return MARKETING_THEME_COLOR;
     const color = context.primary_color?.trim();
     return color && /^#[0-9a-fA-F]{3,8}$/.test(color)
       ? color

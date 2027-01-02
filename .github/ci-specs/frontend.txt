@@ -55,6 +55,7 @@
 **/core/services/browser-speech.service.spec.ts
 **/core/services/environment-switch.service.spec.ts
 **/core/services/fiscal-activation-wizard.service.spec.ts
+**/core/services/manifest.service.spec.ts
 **/core/services/menu-compact.service.spec.ts
 **/core/services/menu-filter.service.spec.ts
 **/core/services/organization-store-fiscal-status.service.spec.ts
@@ -1048,6 +1049,8 @@
 **/stores/components/store-edit-modal/store-edit-modal.component.spec.ts
 **/stores/utils/store-update-payload.util.spec.ts
 **/subscription/components/ai-usage-detail/ai-usage-detail.component.spec.ts
+**/subscription/components/gift-notice/gift-notice.component.spec.ts
+**/subscription/components/plan-gifts/plan-gifts.component.spec.ts
 **/subscription/pages/checkout/checkout.billing-profile.spec.ts
 **/subscription/pages/my-subscription/my-subscription.topup-return.spec.ts
 **/subscription/pages/plans/plan-catalog.preselect.spec.ts
@@ -1137,6 +1140,7 @@
 **/workflows/editor/components/trigger-whatsapp-config.component.spec.ts
 **/workflows/editor/components/variable-picker/variable-picker.utils.spec.ts
 **/workflows/editor/components/vex-flow-chat-panel.component.spec.ts
+**/workflows/editor/editor-panels.spec.ts
 **/workflows/editor/workflow-editor-triggers.utils.spec.ts
 **/workflows/editor/workflow-editor.store.spec.ts
 **/workflows/editor/workflow-editor.utils.spec.ts

@@ -370,6 +370,17 @@ main {
   flex-shrink: 0;
 }
 
+.gift-plan-label {
+  display: block;
+  font-size: 0.5625rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pending-plan-label {
   font-size: 0.5rem;
   color: var(--dark-ink-warning, #d97706);

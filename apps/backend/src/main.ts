@@ -565,8 +565,8 @@ async function bootstrapApi(role: VendixProcessRole) {
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        theme_color: '#2F6F4E',
-        background_color: '#2F6F4E',
+        theme_color: '#092D20',
+        background_color: '#092D20',
         icons: [
           {
             src: '/pwa/icon-192.png',

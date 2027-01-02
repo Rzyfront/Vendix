@@ -50,6 +50,7 @@ import { PwaCacheService } from '@common/services/pwa-cache.service';
 import { ensureDefaultStoreHomeApp } from '../../store/apps/store-home/store-home-default';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
 import { keepStoredPanelOrder } from '@common/utils/panel-order.util';
+import { VENDIX_BRAND_COLORS } from '@common/constants/vendix-brand-colors';
 
 // Aggregated store dashboards tolerate 1-2 min of staleness → short TTL (ms).
 const STORE_DASHBOARD_CACHE_TTL_MS = 120_000;
@@ -667,10 +668,12 @@ export class StoresService {
     const branding = domainConfig?.branding || {};
 
     // Mapear colores del dominio a la estructura de AppSettings
-    const primaryColor = branding.primary_color || '#7ED7A5';
+    const primaryColor = branding.primary_color || VENDIX_BRAND_COLORS.primary;
     const secondaryColor =
-      branding.secondary_color || branding.surface_color || '#2F6F4E';
-    const accentColor = branding.accent_color || '#FFFFFF';
+      branding.secondary_color ||
+      branding.surface_color ||
+      VENDIX_BRAND_COLORS.secondary;
+    const accentColor = branding.accent_color || VENDIX_BRAND_COLORS.accent;
     const theme =
       branding.theme === 'light' ? 'default' : branding.theme || 'default';
 

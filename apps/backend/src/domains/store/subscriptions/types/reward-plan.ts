@@ -42,6 +42,13 @@ export function rewardPlanInForce<T extends RankedPlan>(
   return monthlyPlanPrice(plan) > monthlyPlanPrice(paid) ? plan : null;
 }
 
+/** Time (ms) left of the better plan given to the store; 0 without one in force. */
+export const rewardTimeLeft = (
+  sub: Parameters<typeof rewardPlanInForce>[0],
+  now: Date = new Date(),
+): number =>
+  rewardPlanInForce(sub, now) ? sub.reward_plan_until!.getTime() - now.getTime() : 0;
+
 /** The only way the super admin has to settle an open subscription invoice. */
 export const OPEN_INVOICE_HELP =
   'La tienda tiene una factura de suscripción por pagar. Usa «Vender, renovar o cambiar plan» en su ficha: anula esa factura y registra el pago del plan.';
@@ -59,7 +66,7 @@ export interface GivenTime {
   /** Where it left the end of the period. */
   valid_until: Date | null;
   created_at: Date;
-  /** Days of its own plan, given as a reward. */
+  /** Days given as a reward: of its own plan, or of a better one meanwhile. */
   days?: number | null;
   /** The period a coupon replaced. */
   previous?: Period;
@@ -67,7 +74,8 @@ export interface GivenTime {
 
 /**
  * QUI-1531 — what the store really paid. Given time is not money: it never
- * counts as balance in favour. Each reward or coupon ends exactly where it left
+ * counts as balance in favour, but it is used first: while it lasts, what was
+ * paid waits and keeps its value. Each reward or coupon ends exactly where it left
  * the period, so going back from the current end finds the ones still in it; a
  * period charged or rebuilt later ends elsewhere and keeps none. A coupon can
  * also have cut what was paid: never more than the days the store has left.
@@ -83,7 +91,7 @@ export function paidPeriod(
 ): Period | null {
   if (!sub.current_period_end) return null;
   const { current_period_end: end, prepaid = 0 } = sub;
-  const paid = withoutGivenTime(
+  const { gifts: _gifts, ...paid } = withoutGivenTime(
     { start: sub.current_period_start ?? null, end, prepaid },
     given,
     now,
@@ -92,7 +100,40 @@ export function paidPeriod(
   return paid.end > until ? { ...paid, end: until } : paid;
 }
 
-function withoutGivenTime(from: Period, given: GivenTime[], now: Date): Period {
+interface Gift {
+  days: number;
+  created_at: Date;
+}
+
+/** How much (ms) of the given days was used at `at`, one gift after another. */
+function giftTimeUsed(gifts: Gift[], at: Date): number {
+  let given = 0;
+  let unused = 0;
+  let clock = 0;
+  const moveTo = (time: number) => {
+    unused = Math.max(0, unused - (time - clock));
+    clock = time;
+  };
+  for (const { days, created_at } of [...gifts].sort(
+    (a, b) => a.created_at.getTime() - b.created_at.getTime(),
+  )) {
+    if (created_at > at) break;
+    moveTo(created_at.getTime());
+    given += days * 86_400_000;
+    unused += days * 86_400_000;
+  }
+  moveTo(at.getTime());
+  return given - unused;
+}
+
+/** What was paid as it stands at `now`, and the gifts that made it wait. */
+function withoutGivenTime(
+  from: Period,
+  given: GivenTime[],
+  now: Date,
+): Period & { gifts: Gift[] } {
+  let gifts: Gift[] = [];
+  let waited = 0;
   let period: Period = { start: from.start, end: from.end };
   const left = given
     .filter(({ days, previous }) => previous || days)
@@ -106,15 +147,26 @@ function withoutGivenTime(from: Period, given: GivenTime[], now: Date): Period {
     if (last < 0) break;
     const [{ days, previous, created_at }] = left.splice(last, 1);
     if (previous) {
-      period = withoutGivenTime(previous, left, created_at);
+      const before = withoutGivenTime(previous, left, created_at);
+      gifts = [...before.gifts, ...gifts];
+      // Until the coupon it is already counted.
+      waited = giftTimeUsed(gifts, created_at);
+      period = { start: before.start, end: before.end, prepaid: before.prepaid };
       break;
     }
+    gifts.push({ days: days!, created_at });
     period = {
       start: period.start,
-      end: new Date(period.end.getTime() - days! * 86_400_000),
+      end: new Date(period.end.getTime() - Math.round(days! * 86_400_000)),
     };
   }
-  if (!from.prepaid) return period;
+  const wait = giftTimeUsed(gifts, now) - waited;
+  period = {
+    ...period,
+    start: period.start && new Date(period.start.getTime() + wait),
+    end: new Date(period.end.getTime() + wait),
+  };
+  if (!from.prepaid) return { ...period, gifts };
   // The renewal paid ahead is whole until the current period ends, even if what
   // is left of the current one was given.
   const usedUntil = Math.min(
@@ -125,6 +177,7 @@ function withoutGivenTime(from: Period, given: GivenTime[], now: Date): Period {
     start: period.start,
     end: new Date(usedUntil + from.prepaid),
     prepaid: from.prepaid,
+    gifts,
   };
 }
 
@@ -179,6 +232,30 @@ export const couponExtensionPayload = (
   },
 });
 
+/**
+ * Payload of the `renewed` event when the store buys a period while it uses a
+ * better plan given by Vendix: the new period ends `ms` later, and nobody paid
+ * for that time.
+ */
+export const keptGiftPayload = (ms: number, until: Date) => ({
+  kept_gift: { ms, to_end: until.toISOString() },
+});
+
+function keptGift(event: CouponEvent): GivenTime[] {
+  const kept = (
+    event.payload as { kept_gift?: { ms: number; to_end: string } } | null
+  )?.kept_gift;
+  return kept
+    ? [
+        {
+          valid_until: new Date(kept.to_end),
+          created_at: event.created_at,
+          days: kept.ms / 86_400_000,
+        },
+      ]
+    : [];
+}
+
 interface CouponEvent {
   payload: Prisma.JsonValue;
   created_at: Date;
@@ -226,19 +303,32 @@ export async function readPaidPeriod(
     current_period_end: Date | null;
     next_billing_at?: Date | null;
   },
+  now: Date = new Date(),
 ): Promise<Period | null> {
-  const [prepaid, rewards, coupons] = await Promise.all([
+  const [prepaid, rewards, events] = await Promise.all([
     prepaidRenewal(db, sub),
     db.store_subscription_rewards.findMany({
-      where: { store_subscription_id: sub.id, kind: 'plan_days' },
-      select: { days: true, valid_until: true, created_at: true },
+      where: {
+        store_subscription_id: sub.id,
+        kind: { in: ['plan_days', 'plan_upgrade'] },
+      },
+      select: {
+        kind: true,
+        days: true,
+        valid_until: true,
+        period_end: true,
+        created_at: true,
+      },
     }),
     db.subscription_events.findMany({
-      where: { store_subscription_id: sub.id, type: 'promotional_applied' },
+      where: {
+        store_subscription_id: sub.id,
+        type: { in: ['promotional_applied', 'renewed'] },
+      },
       select: { payload: true, created_at: true },
     }),
   ]);
-  const owed = coupons.flatMap(
+  const owed = events.flatMap(
     (event) => extendedPeriod(event)?.open_invoice_ids ?? [],
   );
   const paid = owed.length
@@ -252,8 +342,20 @@ export async function readPaidPeriod(
       })
     : [];
   const paidInvoices = new Set(paid.map(({ id }) => id));
-  return paidPeriod({ ...sub, prepaid }, [
-    ...rewards,
-    ...coupons.flatMap((event) => couponExtension(event, paidInvoices)),
-  ]);
+  return paidPeriod(
+    { ...sub, prepaid },
+    [
+      // A better plan makes the own days wait: it also moved the period.
+      ...rewards.map(({ kind, days, valid_until, period_end, created_at }) => ({
+        days,
+        created_at,
+        valid_until: kind === 'plan_upgrade' ? period_end : valid_until,
+      })),
+      ...events.flatMap((event) => [
+        ...couponExtension(event, paidInvoices),
+        ...keptGift(event),
+      ]),
+    ],
+    now,
+  );
 }

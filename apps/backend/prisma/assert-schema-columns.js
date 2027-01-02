@@ -43,6 +43,9 @@ const REQUIRED_COLUMNS = [
   // Prisma las nombra en cada lectura de la suscripción: sin ellas no abre ninguna tienda.
   'store_subscriptions.reward_plan_id',
   'store_subscriptions.reward_plan_until',
+  // --- Recompensas: aviso visto y días propios en pausa (20270708100000) ---
+  'store_subscription_rewards.seen_at',
+  'store_subscription_rewards.period_end',
   // --- QUI-1517 mensajes de WhatsApp editados (20270629110000) ---
   // Prisma las nombra en cada lectura de mensajes: sin la migración, la Bandeja da 500.
   'crm_messages.edited_at',

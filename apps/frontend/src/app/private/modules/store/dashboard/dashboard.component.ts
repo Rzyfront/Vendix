@@ -52,6 +52,7 @@ import { ChannelsLogCardComponent } from './components/channels-log-card/channel
 import { IncompleteCostNoticeComponent } from './components/incomplete-cost-notice/incomplete-cost-notice.component';
 import { FiscalSetupBannerComponent } from './components/fiscal-setup-banner/fiscal-setup-banner.component';
 import { rememberInHomePanel } from './home-panels/home-panel-memory.service';
+import { VENDIX_BRAND_COLORS } from '../../../../core/constants/vendix-brand-colors';
 
 // Channel → CSS variable mapping for the pie chart
 const CHANNEL_COLOR_VAR: Record<string, string> = {
@@ -800,7 +801,7 @@ export class DashboardComponent {
     if (!trends?.length) return;
 
     const style = getComputedStyle(document.documentElement);
-    const primaryColor = style.getPropertyValue('--color-primary').trim() || '#2ecc71';
+    const primaryColor = style.getPropertyValue('--color-primary').trim() || VENDIX_BRAND_COLORS.primary;
     const accentColor = style.getPropertyValue('--color-accent').trim() || '#06b6d4';
     const mutedColor = style.getPropertyValue('--color-muted-foreground').trim() || '#6b7280';
     const borderColor = style.getPropertyValue('--color-border').trim() || '#e5e7eb';

@@ -109,7 +109,7 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
   /* Rótulo sobre el color de la tienda: blanco si alcanza 4.5:1; si no, el
      extremo que mejor se lee. Lo calcula ThemeService; aquí solo se aplica.
      `!important` porque los presets escriben estos tokens inline en <html>. */
-  --color-text-on-primary: var(--readable-on-primary, #ffffff) !important;
+  --color-text-on-primary: var(--readable-on-primary, #092d20) !important;
   --color-text-on-secondary: var(--readable-on-secondary, #ffffff) !important;
 
   /* Borde de producción, para devolverlo dentro de una división sin línea. */

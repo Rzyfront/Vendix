@@ -47,6 +47,7 @@ import { isApiPlan, resolveIntendedPlan } from '../../../core/services/plan-inte
 import { PublicPlan, PublicPlansService } from '../../../public/pricing/services/public-plans.service';
 import { parseApiError } from '../../../core/utils/parse-api-error';
 import { OnboardingFiscalValue } from './components/onboarding-fiscal-section/onboarding-fiscal-section.component';
+import { VENDIX_BRAND_COLORS } from '../../../core/constants/vendix-brand-colors';
 
 interface WizardStep {
   id: number;
@@ -746,9 +747,9 @@ export class OnboardingModalComponent {
     // App Config Form
     this.appConfigForm = this.fb.group({
       app_type: ['ORG_ADMIN', Validators.required],
-      primary_color: ['#3B82F6', Validators.required],
-      secondary_color: ['#10B981', Validators.required],
-      accent_color: ['#F59E0B'], // Optional accent/tertiary color
+      primary_color: [VENDIX_BRAND_COLORS.primary, Validators.required],
+      secondary_color: [VENDIX_BRAND_COLORS.secondary, Validators.required],
+      accent_color: [VENDIX_BRAND_COLORS.accent], // Optional accent/tertiary color
       use_custom_domain: [false],
       custom_domain: [''],
       subdomain: [''],

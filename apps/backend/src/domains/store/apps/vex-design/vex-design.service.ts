@@ -43,7 +43,7 @@ import {
   validateLandingFieldValue,
 } from './vex-design.landing';
 import { findPresetForApp, listPresetsForApp } from './vex-design.presets';
-import { getDefaultStoreSettings } from '../../settings/defaults/default-store-settings';
+import { isFactoryBrandingColor } from '../../settings/defaults/default-store-settings';
 import {
   DesignChatAppKind,
   PageDesignKind,
@@ -505,15 +505,10 @@ export class VexDesignService {
       // QUI-1091: los colores de fábrica (`default-store-settings.ts`) no son
       // la marca de la tienda: una tienda que nunca la configuró cuenta como
       // «sin colores configurados».
-      const factoryBranding = getDefaultStoreSettings().branding as unknown as Record<string, unknown>;
       const color = (key: string): string | null => {
         const value = branding[key];
         if (typeof value !== 'string' || !HEX_COLOR_RE.test(value.trim())) return null;
-        const factory = factoryBranding[key];
-        if (typeof factory === 'string' && factory.trim().toLowerCase() === value.trim().toLowerCase()) {
-          return null;
-        }
-        return value.trim();
+        return isFactoryBrandingColor(key, value) ? null : value.trim();
       };
 
       const catalogSelect = {

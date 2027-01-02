@@ -4,6 +4,7 @@ import { isPlatformBrowser } from '@angular/common';
 import { BrandingConfig, ThemeConfig, ThemeMode, ThemePreset } from '../models/tenant-config.interface';
 import { AppConfig } from './app-config.service';
 import { ColorUtils } from '../utils/color.utils';
+import { VENDIX_BRAND_COLORS } from '../constants/vendix-brand-colors';
 
 export type { ThemeMode, ThemePreset };
 
@@ -280,7 +281,7 @@ export class ThemeService {
     //    crudo, para no perder la adaptación de luminosidad en oscuro.
     const computed = getComputedStyle(root);
     const basePrimary =
-      this.asHex(computed.getPropertyValue('--color-primary')) || '#2ecc71';
+      this.asHex(computed.getPropertyValue('--color-primary')) || VENDIX_BRAND_COLORS.primary;
 
     let overrides: { [key: string]: string | undefined } = {};
 
@@ -535,7 +536,7 @@ export class ThemeService {
     const brand =
       this.currentBranding?.colors?.primary ||
       getComputedStyle(root).getPropertyValue('--color-primary').trim() ||
-      '#2ecc71';
+      VENDIX_BRAND_COLORS.primary;
     // En oscuro, la misma marca aclarada de la que sale la superficie: con una marca
     // muy oscura los grises quedaban en 3.3:1 y no se leían (QUI-1414).
     const primary = isDark ? this.adaptPrimaryForDark(brand) : brand;

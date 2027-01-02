@@ -25,6 +25,7 @@ import {
   CancellationFlowModalComponent,
   CancellationConfirmedPayload,
 } from '../../components/cancellation-flow-modal/cancellation-flow-modal.component';
+import { PlanGiftsComponent } from '../../components/plan-gifts/plan-gifts.component';
 import { AiTopupModalComponent } from '../../components/ai-topup';
 
 @Component({
@@ -41,6 +42,7 @@ import { AiTopupModalComponent } from '../../components/ai-topup';
     DatePipe,
     CurrencyPipe,
     AiUsageDetailComponent,
+    PlanGiftsComponent,
   ],
   template: `
     <div class="w-full min-h-full">
@@ -376,6 +378,8 @@ import { AiTopupModalComponent } from '../../components/ai-topup';
               </div>
             </div>
           </div>
+
+          <app-plan-gifts class="block" />
 
           <!-- Quick stats row (mobile horizontal scroll, desktop grid) -->
           <div class="flex gap-3 overflow-x-auto pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-2 snap-x snap-mandatory">

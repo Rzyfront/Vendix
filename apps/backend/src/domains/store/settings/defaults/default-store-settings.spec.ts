@@ -1,9 +1,25 @@
 import {
+  isFactoryBrandingColor,
   getPersistableDefaultStoreSettings,
   mergeStoreSettingsWithDefaults,
 } from './default-store-settings';
 
 describe('store settings defaults', () => {
+  it('los colores de fábrica actuales y los anteriores no cuentan como marca propia', () => {
+    expect(isFactoryBrandingColor('primary_color', '#29ec71')).toBe(true);
+    expect(isFactoryBrandingColor('primary_color', '#7ED7A5')).toBe(true);
+    expect(isFactoryBrandingColor('secondary_color', '#092D20')).toBe(true);
+    expect(isFactoryBrandingColor('primary_color', '#AA0000')).toBe(false);
+  });
+
+  it('una tienda que ya guardó sus colores los conserva', () => {
+    const merged = mergeStoreSettingsWithDefaults({
+      branding: { primary_color: '#7ED7A5', secondary_color: '#2F6F4E' },
+    });
+    expect(merged.branding.primary_color).toBe('#7ED7A5');
+    expect(merged.branding.secondary_color).toBe('#2F6F4E');
+  });
+
   it('does not persist the legacy app projection by default', () => {
     const defaults = getPersistableDefaultStoreSettings();
 

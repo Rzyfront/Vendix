@@ -310,6 +310,7 @@ export class StorePlanActivationService {
           triggeredByUserId: actorUserId,
           periodEnd,
           ...(dto.starts_at ? { periodStart } : {}),
+          giftFirst: true,
           planId: plan.id,
           payload: { ...extraMetadata, reference: dto.reference ?? null },
         });

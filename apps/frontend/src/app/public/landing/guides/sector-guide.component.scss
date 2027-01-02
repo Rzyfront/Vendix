@@ -1,7 +1,10 @@
+@use '../brand-palette' as brand;
+
 :host {
+  @include brand.brand-tokens;
   display: block;
-  color: var(--color-text-primary, #0f172a);
-  background: var(--color-background, #f8f9ff);
+  color: var(--color-text-primary);
+  background: var(--color-background);
   min-height: 100vh;
 }
 .guide-header {
@@ -11,8 +14,8 @@
   justify-content: space-between;
   gap: 1rem;
   padding: 1rem max(1rem, calc((100vw - 72rem) / 2));
-  border-bottom: 1px solid var(--color-border, #dbe8e1);
-  background: var(--color-surface, #fff);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
 }
 .guide-brand {
   display: flex;
@@ -27,7 +30,7 @@
   gap: 1rem;
 }
 a {
-  color: var(--color-primary, #15803d);
+  color: var(--color-secondary);
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
@@ -43,7 +46,7 @@ a {
   min-height: 44px;
 }
 a:focus-visible {
-  outline: 3px solid var(--color-primary, #15803d);
+  outline: 3px solid var(--color-secondary);
   outline-offset: 4px;
 }
 .guide-content {
@@ -67,7 +70,7 @@ h2 {
 p,
 li {
   line-height: 1.8;
-  color: var(--color-text-secondary, #475569);
+  color: var(--color-text-secondary);
 }
 p {
   margin: 0 0 1rem;
@@ -83,7 +86,12 @@ li {
   font-size: 1.15rem;
 }
 .guide-category {
-  color: var(--color-primary, #15803d);
+  align-self: flex-start;
+  width: fit-content;
+  padding: 0.25rem 0.75rem;
+  border-radius: 9999px;
+  background: var(--color-primary);
+  color: var(--color-secondary);
   font-weight: 700;
 }
 .preview-label {
@@ -93,8 +101,8 @@ li {
 .guide-checklist,
 .guide-video,
 .related-guides {
-  background: var(--color-surface, #fff);
-  border: 1px solid var(--color-border, #dbe8e1);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
   padding: 1.5rem;
   border-radius: 1rem;
   margin: 2rem 0;
@@ -115,7 +123,7 @@ section {
   top: 0;
   left: 1rem;
   transform: translateY(-110%);
-  background: var(--color-surface, #fff);
+  background: var(--color-surface);
   padding: 1rem;
   z-index: 10;
 }
@@ -146,8 +154,8 @@ section {
   min-height: 44px;
   padding: 0.6rem 1.1rem;
   border-radius: 0.6rem;
-  background: #006c49;
-  color: #fff;
+  background: var(--color-primary);
+  color: var(--color-secondary);
   font-weight: 600;
   text-decoration: none;
 }

@@ -30,6 +30,8 @@ export interface Reward {
   admin_email_status: RewardNoticeStatus;
   store_email_status: RewardNoticeStatus;
   whatsapp_status: RewardNoticeStatus;
+  /** When the owner closed the notice in the panel of the store. */
+  seen_at: string | null;
 }
 
 export interface RewardStore {
@@ -46,6 +48,8 @@ export interface RewardOptions {
   days: number[];
   /** Why days cannot be given today; `null` when they can. */
   days_blocked_reason: string | null;
+  /** The same for a better plan. */
+  plans_blocked_reason: string | null;
   plans: { id: number; name: string }[];
   reward_plan: { id: number; name: string; until: string } | null;
 }

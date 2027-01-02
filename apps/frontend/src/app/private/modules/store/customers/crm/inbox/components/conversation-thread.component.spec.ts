@@ -170,6 +170,34 @@ describe('ConversationThreadComponent email card', () => {
     expect(host.textContent).not.toContain('Nota interna');
   });
 
+  it('QUI-1558: the AI handoff summary renders as a note-like box with its title and line breaks', async () => {
+    const summary = 'Cliente pide factura.\nPrefiere que le escriban en la tarde.';
+    await render([
+      message({
+        channel: 'internal_note',
+        is_automatic: true,
+        body: `La IA pasó el chat al equipo. Resumen:\n${summary}`,
+      }),
+    ]);
+    const notice = host.querySelector('[data-testid="system-message"]');
+    expect(notice?.querySelector('.rounded-full')).toBeNull();
+    expect(notice?.querySelector('.rounded-2xl.border-dashed.max-w-xl')).not.toBeNull();
+    expect(notice?.querySelector('[data-testid="system-label"]')?.textContent).toBe('Aviso automático');
+    expect(notice?.querySelector('[data-testid="system-title"]')?.textContent).toBe('La IA pasó el chat al equipo');
+    const text = notice?.querySelector('[data-testid="system-text"]');
+    expect(text?.textContent).toBe(summary);
+    expect(text?.classList).toContain('whitespace-pre-wrap');
+    expect(host.textContent).not.toContain('Nota interna');
+  });
+
+  it('QUI-1558: a short automatic notice keeps its whole text and has no title', async () => {
+    await render([
+      message({ channel: 'internal_note', is_automatic: true, body: 'La IA pasó el chat a Ana Ruiz.' }),
+    ]);
+    expect(host.querySelector('[data-testid="system-title"]')).toBeNull();
+    expect(host.querySelector('[data-testid="system-text"]')?.textContent).toBe('La IA pasó el chat a Ana Ruiz.');
+  });
+
   it('an email without subject, origin or sender stays a plain bubble', async () => {
     await render([message({ subject: null, origin: null, from_address: null, body: 'Correo antiguo' })]);
     expect(cards().length).toBe(0);
@@ -275,11 +303,20 @@ describe('ConversationThreadComponent AI agent', () => {
 
   const chip = () => host.querySelector('[data-testid="agent-chip"]')?.textContent?.trim();
 
+  /** The AI state is one of the data the «Ver más» badge unfolds. */
+  async function openInfo(): Promise<void> {
+    (host.querySelector('[data-testid="thread-info"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
   it('shows «IA activa» with the replies counter and a «Pausar IA» button that emits agent-pause', async () => {
     await render({ agent_state: agent() });
+    await openInfo();
     expect(chip()).toContain('IA activa');
-    expect(host.querySelector('[data-testid="agent-replies"]')?.textContent).toContain(
-      'Respuestas de IA: 2 de 5',
+    expect(host.querySelector('[data-testid="agent-replies"]')?.textContent?.trim()).toMatch(
+      /^Respuestas de IA\s*2 de 5$/,
     );
     (host.querySelector('[data-testid="agent-pause"]') as HTMLButtonElement).click();
     expect(actions).toEqual(['agent-pause']);
@@ -288,6 +325,7 @@ describe('ConversationThreadComponent AI agent', () => {
 
   it('shows «IA en pausa» and a «Retomar IA» button that emits agent-resume', async () => {
     await render({ agent_state: agent({ status: 'paused' }) });
+    await openInfo();
     expect(chip()).toContain('IA en pausa');
     (host.querySelector('[data-testid="agent-resume"]') as HTMLButtonElement).click();
     expect(actions).toEqual(['agent-resume']);
@@ -308,6 +346,7 @@ describe('ConversationThreadComponent AI agent', () => {
 
   it('shows «Pasó a una persona» with «Retomar IA»', async () => {
     await render({ agent_state: agent({ status: 'handed_off' }) });
+    await openInfo();
     expect(chip()).toContain('Pasó a una persona');
     expect(host.querySelector('[data-testid="agent-resume"]')).not.toBeNull();
   });
@@ -316,17 +355,20 @@ describe('ConversationThreadComponent AI agent', () => {
     await render({
       agent_state: agent({ silenced_until: new Date(Date.now() + 3_600_000).toISOString() }),
     });
+    await openInfo();
     expect(chip()).toContain('IA en silencio');
   });
 
   it('hides the pause and resume buttons without permission to manage the inbox', async () => {
     await render({ agent_state: agent() }, [], false);
+    await openInfo();
     expect(chip()).toContain('IA activa');
     expect(host.querySelector('[data-testid="agent-pause"]')).toBeNull();
   });
 
   it('draws no AI chip or buttons when the chat has no agent state', async () => {
     await render({ agent_state: null });
+    await openInfo();
     expect(chip()).toBeUndefined();
     expect(host.querySelector('[data-testid="agent-pause"]')).toBeNull();
   });
@@ -365,8 +407,8 @@ describe('ConversationThreadComponent AI agent', () => {
  * QUI-1251: on a phone the header was squeezed into a narrow column beside the
  * action buttons («Mateo Ra…», «Ventana abierta hasta 8:11 a. m.» in 4 lines).
  * It now lays out by the width of its pane: a narrow pane folds the actions into
- * a «⋯» menu, gives the name the first row and puts the status chips and the
- * contact data below at full width; a wide pane keeps the desktop row.
+ * a «⋯» menu; a wide pane shows the labelled buttons. At every width the header
+ * is one row, with the name and a single «Ver más» badge that unfolds the data.
  */
 describe('ConversationThreadComponent header layout (QUI-1251)', () => {
   /** The thread pane on a 390 px phone (the card is 380 px wide). */
@@ -376,6 +418,25 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
    * the back arrow, which shows here because Karma's viewport is below lg.
    */
   const DESKTOP = 900;
+
+  // Karma loads as global the unscoped sheet of the organization orders list
+  // (`.bg-surface { width: 100% }`, `* { overflow-x: hidden }`); the store panel
+  // does not have it and it would distort the measures.
+  let foreign: CSSStyleSheet[] = [];
+  const isForeign = (sheet: CSSStyleSheet): boolean =>
+    Array.from(sheet.cssRules).some(
+      (rule) =>
+        rule instanceof CSSStyleRule &&
+        rule.selectorText === '.bg-surface' &&
+        rule.style.width === '100%',
+    );
+  beforeEach(() => {
+    foreign = Array.from(document.styleSheets).filter(isForeign);
+    for (const sheet of foreign) sheet.disabled = true;
+  });
+  afterEach(() => {
+    for (const sheet of foreign) sheet.disabled = false;
+  });
 
   const base: CrmConversation = {
     id: 1,
@@ -476,31 +537,22 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
     fixture.detectChanges();
   }
 
-  async function openMenu(): Promise<void> {
-    trigger().click();
+  const infoButton = () => el('thread-info') as HTMLButtonElement;
+  const panel = () => el('thread-info-panel');
+  const rows = (testId: string) =>
+    Array.from(el(testId)!.querySelectorAll('dt')).map((term) => [
+      term.textContent?.trim(),
+      term.nextElementSibling?.textContent?.trim(),
+    ]);
+
+  async function openInfo(): Promise<void> {
+    infoButton().click();
     await settle();
   }
 
-  /** Width the header lays its rows in (without its padding). */
-  function contentWidth(): number {
-    const header = el('thread-header')!;
-    const style = getComputedStyle(header);
-    return header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-  }
-
-  /** Line boxes the text of an element takes. */
-  function lines(element: Element): number {
-    const tops = new Set<number>();
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!node.textContent?.trim()) continue;
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      for (const rect of Array.from(range.getClientRects())) {
-        if (rect.width > 0) tops.add(Math.round(rect.top));
-      }
-    }
-    return tops.size;
+  async function openMenu(): Promise<void> {
+    trigger().click();
+    await settle();
   }
 
   it('phone: the name gets the first row beside the avatar and a «⋯» menu; the buttons fold away', async () => {
@@ -509,7 +561,10 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
     expect(shown('thread-actions')).toBeFalse();
     const name = box('thread-name');
     const menu = trigger().getBoundingClientRect();
-    expect(Math.abs(middle(name) - middle(menu))).toBeLessThan(4);
+    // Same row: the name sits beside the menu, above the «Ver más» badge.
+    expect(name.right).toBeLessThanOrEqual(menu.left);
+    expect(middle(name)).toBeGreaterThan(menu.top);
+    expect(middle(name)).toBeLessThan(menu.bottom);
     // It was a ~70 px column («Mateo Ra…»): now the row is the name's.
     expect(name.width).toBeGreaterThanOrEqual(180);
     expect(trigger().textContent?.trim()).toBe('Acciones de la conversación');
@@ -519,13 +574,13 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
 
   it('QUI-1338 · writing with the on-screen keyboard leaves only the name row', async () => {
     await render(PHONE);
+    expect(shown('thread-info')).toBeTrue();
     const before = box('thread-header').height;
     fixture.componentRef.setInput('condensed', true);
     await settle();
-    expect(shown('thread-status')).toBeFalse();
-    expect(shown('thread-meta')).toBeFalse();
+    expect(infoButton().getBoundingClientRect().height).toBe(0);
     expect(nameBox().width).toBeGreaterThan(0);
-    expect(box('thread-header').height).toBeLessThan(before - 30);
+    expect(box('thread-header').height).toBeLessThanOrEqual(before);
   });
 
   it('QUI-1338 · the last message stays in view when the keyboard shortens the list', async () => {
@@ -569,28 +624,125 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
     expect(list.scrollTop).toBe(0);
   });
 
-  it('phone: chips go on their own row and the contact data below at full width, each text in one line', async () => {
-    await render(PHONE);
-    const name = box('thread-name');
-    const status = box('thread-status');
-    const meta = box('thread-meta');
-    expect(status.top).toBeGreaterThanOrEqual(name.bottom);
-    expect(meta.top).toBeGreaterThanOrEqual(status.bottom);
-    expect(status.width).toBeGreaterThanOrEqual(contentWidth() - 1);
-    expect(meta.width).toBeGreaterThanOrEqual(contentWidth() - 1);
-    const chips = Array.from(el('thread-status')!.children).map((c) => c.getBoundingClientRect());
-    expect(chips.length).toBe(3);
-    for (const chip of chips) expect(Math.abs(middle(chip) - middle(chips[0]))).toBeLessThan(4);
-    const texts = [el('agent-replies')!, ...Array.from(el('thread-meta')!.children)];
-    expect(texts.map((t) => t.textContent?.trim())).toEqual([
-      'Respuestas de IA: 3 de 10',
-      'WhatsApp · +573000000000',
-      'Sin asignar',
-      jasmine.stringMatching(/^Ventana abierta hasta /),
+  for (const [pane, width] of [
+    ['phone', PHONE],
+    ['desktop', DESKTOP],
+  ] as const) {
+    it(`${pane}: one compact row with the name and a single badge; the data stays folded`, async () => {
+      await render(width, { window_open: false });
+      expect(box('thread-header').height).toBeLessThanOrEqual(64);
+      expect(box('thread-info').top).toBeGreaterThanOrEqual(nameBox().bottom - 1);
+      expect(infoButton().textContent?.trim()).toBe('Ver más');
+      expect(infoButton().getAttribute('aria-expanded')).toBe('false');
+      expect(el('thread-channel')).not.toBeNull();
+      for (const id of ['thread-status', 'thread-meta', 'agent-chip', 'agent-replies']) {
+        expect(el(id)).withContext(id).toBeNull();
+      }
+    });
+
+    it(`${pane}: the badge unfolds all the data inside the pane without growing the header`, async () => {
+      await render(width);
+      const before = box('thread-header').height;
+      await openInfo();
+      expect(infoButton().getAttribute('aria-expanded')).toBe('true');
+      expect(infoButton().getAttribute('aria-controls')).toBe(panel()!.id);
+      expect(rows('thread-status')).toEqual([
+        ['Estado', 'Abierta'],
+        ['Atención de IA', 'IA activa'],
+        ['Respuestas de IA', '3 de 10'],
+      ]);
+      expect(rows('thread-meta')).toEqual([
+        ['Canal', 'WhatsApp'],
+        ['Teléfono', '+573000000000'],
+        ['Asignada a', 'Sin asignar'],
+        ['Ventana de 24 h', jasmine.stringMatching(/^Abierta hasta /)],
+      ]);
+      const rect = box('thread-info-panel');
+      const header = box('thread-header');
+      expect(header.height).toBe(before);
+      expect(rect.top).toBeGreaterThanOrEqual(box('thread-info').bottom);
+      expect(rect.left).toBeGreaterThanOrEqual(header.left);
+      expect(rect.right).toBeLessThanOrEqual(header.right);
+      expect(rect.width).toBeGreaterThanOrEqual(300);
+    });
+  }
+
+  it('the badge also shows who attends, the closed window and the ad as a link', async () => {
+    await render(PHONE, {
+      status: 'pending',
+      agent_state: null,
+      assigned_user: { id: 9, first_name: 'Laura', last_name: 'Prueba' },
+      window_open: false,
+      ad: { id: 1, source_id: 'a1', headline: 'Promo', source_url: 'https://fb.me/promo' },
+    });
+    await openInfo();
+    expect(rows('thread-status')).toEqual([['Estado', 'Pendiente']]);
+    expect(rows('thread-meta').slice(2)).toEqual([
+      ['Asignada a', 'Laura Prueba'],
+      ['Ventana de 24 h', 'Cerrada'],
+      ['Llegó por el anuncio', jasmine.stringContaining('Promo')],
     ]);
-    for (const text of texts) {
-      expect(lines(text)).withContext(text.textContent!.trim()).toBe(1);
-    }
+    expect(panel()!.querySelector('a')!.getAttribute('href')).toBe('https://fb.me/promo');
+  });
+
+  it('a WhatsApp contact that hides the number never shows the internal id', async () => {
+    await render(PHONE, {
+      contact_address: 'CO.0000000000',
+      contact_hidden_phone: true,
+      contact_username: 'cliente.prueba',
+    });
+    await openInfo();
+    expect(rows('thread-meta')[1]).toEqual(['Contacto', '@cliente.prueba']);
+    expect(panel()!.textContent).not.toContain('CO.0000000000');
+  });
+
+  it('the data closes with the badge, a click outside or Escape, which returns the focus', async () => {
+    await render(PHONE);
+    await openInfo();
+    await openInfo();
+    expect(panel()).withContext('second click on the badge').toBeNull();
+
+    await openInfo();
+    (panel()!.querySelector('dd') as HTMLElement).click();
+    await settle();
+    expect(panel()).withContext('a click inside keeps it').not.toBeNull();
+    (host.querySelector('[aria-label="Mensajes"]') as HTMLElement).click();
+    await settle();
+    expect(panel()).withContext('click outside').toBeNull();
+
+    await openInfo();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(panel()).withContext('Escape').toBeNull();
+    expect(infoButton().getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(infoButton());
+  });
+
+  it('opening the «⋯» menu or leaving with Tab closes the data', async () => {
+    await render(PHONE);
+    await openInfo();
+    await openMenu();
+    expect(panel()).toBeNull();
+    expect(items().length).toBeGreaterThan(0);
+
+    await openInfo();
+    expect(items().length).withContext('and the badge closes the menu').toBe(0);
+    infoButton().dispatchEvent(
+      new FocusEvent('focusout', { bubbles: true, relatedTarget: trigger() }),
+    );
+    await settle();
+    expect(panel()).toBeNull();
+  });
+
+  it('a refresh of the chat keeps the data open; another chat starts folded', async () => {
+    await render(PHONE);
+    await openInfo();
+    fixture.componentRef.setInput('conversation', { ...base, status: 'pending' });
+    await settle();
+    expect(rows('thread-status')[0]).toEqual(['Estado', 'Pendiente']);
+    fixture.componentRef.setInput('conversation', { ...base, id: 2 });
+    await settle();
+    expect(panel()).toBeNull();
   });
 
   it('a 480 px pane shows the full name «Mateo Ramírez Gutiérrez» with no ellipsis', async () => {
@@ -601,16 +753,11 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
     expect(link.scrollWidth).toBeLessThanOrEqual(link.clientWidth);
   });
 
-  it('desktop: keeps one row with name and chips, the data below and the labelled buttons; no «⋯» menu', async () => {
+  it('desktop: the labelled buttons stay beside the name; no «⋯» menu', async () => {
     await render(DESKTOP);
     expect(shown('thread-actions')).toBeTrue();
     expect(shown('thread-actions-menu')).toBeFalse();
-    const name = nameBox();
-    expect(Math.abs(middle(box('agent-chip')) - middle(name))).toBeLessThan(6);
-    expect(Math.abs(middle(box('agent-replies')) - middle(name))).toBeLessThan(6);
-    const meta = box('thread-meta');
-    expect(meta.top).toBeGreaterThanOrEqual(name.bottom - 1);
-    expect(box('thread-actions').left).toBeGreaterThanOrEqual(meta.right);
+    expect(box('thread-actions').left).toBeGreaterThanOrEqual(nameBox().right);
     const buttons = Array.from(el('thread-actions')!.querySelectorAll('button'));
     expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Pausar IA', 'Asignar', 'Cerrar']);
   });

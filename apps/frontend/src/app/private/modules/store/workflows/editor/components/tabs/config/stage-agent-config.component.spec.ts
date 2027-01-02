@@ -203,13 +203,18 @@ describe('StageAgentConfigComponent (QUI-1215)', () => {
     fixture.componentInstance.setTools({ tools: [{ capability: 'vendix.catalog.search_products', mode: 'auto' }] });
     expect(stage.agent?.tools).toEqual([{ capability: 'vendix.catalog.search_products', mode: 'auto' }]);
     await fixture.whenStable();
+    el().querySelector<HTMLButtonElement>('[data-testid="ai-tool-toggle"]')!.click();
+    await fixture.whenStable();
     expect(el().querySelector('[data-testid="ai-tool-read-only"]')?.textContent).toContain('Solo consulta');
-    const selector = fixture.debugElement.query((d) => d.name === 'app-selector' && d.componentInstance.label?.() === 'Modo');
-    expect(selector.componentInstance.options().map((o: { label: string }) => o.label)).toEqual(['La usa sola', 'No la usa']);
+    const modes = Array.from(el().querySelectorAll<HTMLButtonElement>('[data-testid="ai-tool-mode"] button'));
+    expect(modes.filter((b) => !b.disabled).map((b) => b.textContent?.trim())).toEqual(['La usa sola', 'No la usa']);
+    expect(modes[0].disabled).toBeTrue();
   });
 
   it('handoff shows «Asignar a» and writes fixed.to', async () => {
     await render({ ...STAGE, agent: { ...defaultAgent(), tools: [{ capability: 'vendix.whatsapp.handoff', mode: 'ask' }] } });
+    el().querySelector<HTMLButtonElement>('[data-testid="ai-tool-toggle"]')!.click();
+    await fixture.whenStable();
     expect(el().querySelector('[data-testid="ai-tool-handoff-assignee"]')?.textContent).toContain('Asignar a');
     fixture.debugElement
       .query((d) => d.name === 'app-assignee-editor')

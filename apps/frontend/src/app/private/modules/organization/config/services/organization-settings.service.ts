@@ -8,18 +8,19 @@ import {
   OrganizationBranding,
 } from '../../../../../core/models/organization.model';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
+import { VENDIX_BRAND_COLORS } from '../../../../../core/constants/vendix-brand-colors';
 
 const DEFAULT_ORG_SETTINGS: OrganizationSettings = {
   branding: {
     name: '',
-    primary_color: '#7ED7A5',
-    secondary_color: '#2F6F4E',
-    accent_color: '#FFFFFF',
-    background_color: '#FFFFFF',
-    surface_color: '#F9FAFB',
-    text_color: '#111827',
-    text_secondary_color: '#6B7280',
-    text_muted_color: '#9CA3AF',
+    primary_color: VENDIX_BRAND_COLORS.primary,
+    secondary_color: VENDIX_BRAND_COLORS.secondary,
+    accent_color: VENDIX_BRAND_COLORS.accent,
+    background_color: VENDIX_BRAND_COLORS.background,
+    surface_color: VENDIX_BRAND_COLORS.surface,
+    text_color: VENDIX_BRAND_COLORS.text,
+    text_secondary_color: VENDIX_BRAND_COLORS.textSecondary,
+    text_muted_color: VENDIX_BRAND_COLORS.textMuted,
   },
   inventory: {
     mode: 'independent',

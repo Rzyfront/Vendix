@@ -4,13 +4,13 @@
   min-width: 0;
 
   /* Contraste AA (4.5:1) solo dentro del demo de la portada. Los tokens del
-     tema base (gris #94a3b8, verde #22c55e, naranja #fb923c, rojo #ef4444)
+     tema base (gris, verde, naranja #fb923c, rojo #ef4444)
      no alcanzan 4.5:1 con texto pequeño sobre blanco o sus fondos -light.
      Se oscurecen aquí, sin tocar el tema global ni app-stats, que heredan
      las variables por cascada. */
-  --color-text-secondary: #64748b;
-  --color-text-secondary-rgb: 100, 116, 139;
-  --color-success-500-rgb: 21, 128, 61;
+  --color-text-secondary: #56657a;
+  --color-text-secondary-rgb: 86, 101, 122;
+  --color-success-500-rgb: 9, 45, 32;
   --color-warning: #c2410c;
   --color-warning-rgb: 194, 65, 12;
   --color-error: #b91c1c;
@@ -60,8 +60,8 @@
   border-radius: 50%;
   background: radial-gradient(
     circle at 50% 55%,
-    rgba(var(--color-primary-rgb, 46, 204, 113), 0.85) 0%,
-    rgba(var(--color-primary-rgb, 46, 204, 113), 0) 68%
+    rgba(var(--color-primary-rgb, 41, 236, 113), 0.85) 0%,
+    rgba(var(--color-primary-rgb, 41, 236, 113), 0) 68%
   );
   opacity: 0.104;
 }

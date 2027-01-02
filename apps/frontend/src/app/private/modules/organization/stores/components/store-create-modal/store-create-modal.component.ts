@@ -44,6 +44,8 @@ import {
 } from '../../../../../../shared/constants/industry-modules.constant';
 import { OperatingHoursPickerComponent, OperatingHoursValue } from '../operating-hours-picker/operating-hours-picker.component';
 import { UserSelectComponent } from '../user-select/user-select.component';
+import { ColorUtils } from '../../../../../../core/utils/color.utils';
+import { VENDIX_BRAND_COLORS } from '../../../../../../core/constants/vendix-brand-colors';
 
 const nonEmptyArray: ValidatorFn = (control) => {
   const v = control.value;
@@ -395,7 +397,7 @@ interface Tab {
                       Color Primario
                     </label>
                     <app-color-picker
-                      [value]="colorPrimaryControl.value || '#7ED7A5'"
+                      [value]="colorPrimaryControl.value || '#29EC71'"
                       (valueChange)="colorPrimaryControl.setValue($event)"
                     />
                   </div>
@@ -405,7 +407,7 @@ interface Tab {
                       Color Secundario
                     </label>
                     <app-color-picker
-                      [value]="colorSecondaryControl.value || '#2F6F4E'"
+                      [value]="colorSecondaryControl.value || '#092D20'"
                       (valueChange)="colorSecondaryControl.setValue($event)"
                     />
                   </div>
@@ -416,8 +418,9 @@ interface Tab {
               <div class="bg-muted/30 rounded-lg border border-border p-4">
                 <h3 class="text-sm font-semibold text-text-primary mb-3">Vista Previa</h3>
                 <div
-                  class="rounded-xl p-6 border border-border text-white transition-all duration-300"
-                  [style.background]="colorPrimaryControl.value || '#7ED7A5'"
+                  class="rounded-xl p-6 border border-border transition-all duration-300"
+                  [style.background]="colorPrimaryControl.value || '#29EC71'"
+                  [style.color]="labelOn(colorPrimaryControl.value, '#29EC71')"
                 >
                   <div class="flex items-center gap-3 mb-4">
                     @if (storeForm.get('logo_url')?.value) {
@@ -429,7 +432,8 @@ interface Tab {
                     } @else {
                       <div
                         class="w-10 h-10 rounded flex items-center justify-center text-sm font-bold"
-                        [style.background]="colorSecondaryControl.value || '#2F6F4E'"
+                        [style.background]="colorSecondaryControl.value || '#092D20'"
+                        [style.color]="labelOn(colorSecondaryControl.value, '#092D20')"
                       >
                         {{ storeForm.get('name')?.value?.charAt(0)?.toUpperCase() || 'T' }}
                       </div>
@@ -445,7 +449,8 @@ interface Tab {
                   </div>
                   <div
                     class="inline-block rounded px-3 py-1 text-xs font-medium"
-                    [style.background]="colorSecondaryControl.value || '#2F6F4E'"
+                    [style.background]="colorSecondaryControl.value || '#092D20'"
+                        [style.color]="labelOn(colorSecondaryControl.value, '#092D20')"
                   >
                     Visitar tienda →
                   </div>
@@ -585,6 +590,10 @@ export class StoreCreateModalComponent implements OnInit {
   get timezoneControl(): FormControl<string> { return this.storeForm.get('timezone') as FormControl<string>; }
   get isActiveControl(): FormControl<boolean> { return this.storeForm.get('is_active') as FormControl<boolean>; }
   get logoUrlControl(): FormControl<string | null> { return this.storeForm.get('logo_url') as FormControl<string | null>; }
+  /** Letra que se lee sobre el color elegido, en la vista previa. */
+  labelOn(color: string | null, fallback: string): string {
+    return ColorUtils.labelOn(/^#[0-9a-f]{6}$/i.test(color ?? '') ? color! : fallback);
+  }
   get colorPrimaryControl(): FormControl<string | null> { return this.storeForm.get('color_primary') as FormControl<string | null>; }
   get colorSecondaryControl(): FormControl<string | null> { return this.storeForm.get('color_secondary') as FormControl<string | null>; }
   get addressLine1Control(): FormControl<string> { return this.storeForm.get('address_line1') as FormControl<string>; }
@@ -632,8 +641,8 @@ export class StoreCreateModalComponent implements OnInit {
       operating_hours: [null],
       // Branding
       logo_url: [null],
-      color_primary: ['#7ED7A5'],
-      color_secondary: ['#2F6F4E'],
+      color_primary: [VENDIX_BRAND_COLORS.primary],
+      color_secondary: [VENDIX_BRAND_COLORS.secondary],
       // Fiscal
       currency_code: ['COP'],
       tax_included: [false],
@@ -770,8 +779,8 @@ export class StoreCreateModalComponent implements OnInit {
       manager_user_id: null,
       operating_hours: null,
       logo_url: null,
-      color_primary: '#7ED7A5',
-      color_secondary: '#2F6F4E',
+      color_primary: VENDIX_BRAND_COLORS.primary,
+      color_secondary: VENDIX_BRAND_COLORS.secondary,
       currency_code: 'COP',
       tax_included: false,
     });

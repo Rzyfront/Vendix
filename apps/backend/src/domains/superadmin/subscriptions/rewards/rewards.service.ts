@@ -65,6 +65,9 @@ interface Granted {
   plan_id?: number;
   topup_id?: number;
   valid_until: Date | null;
+  period_end?: Date | null;
+  /** The same instant its dates count from. */
+  created_at?: Date;
 }
 
 /**
@@ -159,10 +162,10 @@ export class RewardsService {
       include: SUBSCRIPTION_INCLUDE,
     });
     const paid = this.requireActive(sub);
-    const [ai_topups, plans, daysBlocked] = await Promise.all([
+    const [ai_topups, plans, openInvoice] = await Promise.all([
       this.offers.listOnSale(),
       this.betterPlans(this.prisma, sub!, paid),
-      this.daysBlockedReason(this.prisma, sub!, paid),
+      this.openInvoiceReason(this.prisma, sub!),
     ]);
     const current = rewardPlanInForce(sub!);
     return {
@@ -175,7 +178,8 @@ export class RewardsService {
         validity_days,
       })),
       days: REWARD_DAYS,
-      days_blocked_reason: daysBlocked,
+      days_blocked_reason: this.noEndReason(sub!, paid) ?? openInvoice,
+      plans_blocked_reason: openInvoice,
       plans: plans.map(({ id, name }) => ({ id, name })),
       reward_plan: current
         ? { id: current.id, name: current.name, until: sub!.reward_plan_until }
@@ -258,12 +262,14 @@ export class RewardsService {
   /** The reward is already given: a notice that fails is only written down. */
   private async notify(row: RewardRow) {
     try {
+      // Days of its own plan: the date is the end of the plan, not of the gift.
+      const until = row.kind === 'plan_days' ? 'tu plan ahora va hasta el' : 'hasta el';
       const result = await this.notices.send({
         id: row.id,
         store_id: row.store_id,
         store_name: row.store.name,
         summary: row.valid_until
-          ? `${row.summary} (hasta el ${longDate.format(row.valid_until)})`
+          ? `${row.summary} (${until} ${longDate.format(row.valid_until)})`
           : row.summary,
         reason: row.reason,
       });
@@ -321,34 +327,45 @@ export class RewardsService {
     paid: Plan,
     days: number,
   ): Promise<Granted> {
-    const blocked = await this.daysBlockedReason(tx, sub, paid);
+    const blocked =
+      this.noEndReason(sub, paid) ?? (await this.openInvoiceReason(tx, sub));
     if (blocked) throw new VendixHttpException(ErrorCodes.REWARD_002, blocked);
 
     const now = new Date();
-    const end = addDays(
-      new Date(Math.max(now.getTime(), sub.current_period_end!.getTime())),
-      days,
-    );
-    // As much as the end moved: more than `days` if the period was already over.
-    const moved = end.getTime() - sub.current_period_end!.getTime();
-    const later = (date: Date | null) => (date ? new Date(date.getTime() + moved) : date);
-    const billing = later(sub.next_billing_at);
+    const dates = this.laterPeriod(sub, days, now)!;
     await tx.store_subscriptions.update({
       where: { id: sub.id },
-      data: {
-        current_period_end: end,
-        next_billing_at: billing && billing > end ? billing : end,
-        // A change or cancellation waiting for the end of the period waits too.
-        scheduled_cancel_at: later(sub.scheduled_cancel_at),
-        scheduled_plan_change_at: later(sub.scheduled_plan_change_at),
-        updated_at: now,
-      },
+      data: { ...dates, updated_at: now },
     });
     return {
       summary: `${days} días más del plan ${paid.name}`,
       days,
       plan_id: paid.id,
-      valid_until: end,
+      valid_until: dates.current_period_end,
+      created_at: now,
+    };
+  }
+
+  /**
+   * The dates of the store, `days` later: what is given is used first and its
+   * own days wait. `null` when the period has no end.
+   */
+  private laterPeriod(sub: Subscription, days: number, now: Date) {
+    if (!sub.current_period_end) return null;
+    const end = addDays(
+      new Date(Math.max(now.getTime(), sub.current_period_end.getTime())),
+      days,
+    );
+    // As much as the end moved: more than `days` if the period was already over.
+    const moved = end.getTime() - sub.current_period_end.getTime();
+    const later = (date: Date | null) => (date ? new Date(date.getTime() + moved) : date);
+    const billing = later(sub.next_billing_at);
+    return {
+      current_period_end: end,
+      next_billing_at: billing && billing > end ? billing : end,
+      // A change or cancellation waiting for the end of the period waits too.
+      scheduled_cancel_at: later(sub.scheduled_cancel_at),
+      scheduled_plan_change_at: later(sub.scheduled_plan_change_at),
     };
   }
 
@@ -369,7 +386,11 @@ export class RewardsService {
         }).`,
       );
     }
+    const blocked = await this.openInvoiceReason(tx, sub);
+    if (blocked) throw new VendixHttpException(ErrorCodes.REWARD_002, blocked);
+
     const now = new Date();
+    const dates = this.laterPeriod(sub, dto.days!, now);
     // The same plan again adds up; a better one starts now.
     const from =
       rewardPlanInForce(sub, now)?.id === plan.id ? sub.reward_plan_until! : now;
@@ -377,6 +398,7 @@ export class RewardsService {
     await tx.store_subscriptions.update({
       where: { id: sub.id },
       data: {
+        ...dates,
         reward_plan_id: plan.id,
         reward_plan_until: until,
         updated_at: now,
@@ -387,6 +409,8 @@ export class RewardsService {
       days: dto.days,
       plan_id: plan.id,
       valid_until: until,
+      period_end: dates?.current_period_end ?? null,
+      created_at: now,
     };
   }
 
@@ -403,15 +427,17 @@ export class RewardsService {
     return sub.paid_plan;
   }
 
-  private async daysBlockedReason(
+  private noEndReason(sub: Subscription, paid: Plan): string | null {
+    return paid.billing_cycle === 'lifetime' || !sub.current_period_end
+      ? 'El plan de esta tienda no vence: no se le pueden sumar días.'
+      : null;
+  }
+
+  /** Paying it restarts the period and the days that wait would be lost. */
+  private async openInvoiceReason(
     db: PlanReader,
     sub: Subscription,
-    paid: Plan,
   ): Promise<string | null> {
-    if (paid.billing_cycle === 'lifetime' || !sub.current_period_end) {
-      return 'El plan de esta tienda no vence: no se le pueden sumar días.';
-    }
-    // Paying it restarts the period and the given days would be lost.
     const open = await db.subscription_invoices.count({
       where: {
         store_subscription_id: sub.id,
@@ -506,6 +532,7 @@ export class RewardsService {
       admin_email_status: row.admin_email_status as RewardNoticeStatus,
       store_email_status: row.store_email_status as RewardNoticeStatus,
       whatsapp_status: row.whatsapp_status as RewardNoticeStatus,
+      seen_at: row.seen_at,
     }));
   }
 }

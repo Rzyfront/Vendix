@@ -276,12 +276,27 @@ export class StoreSubscriptionsController {
       }),
     ]);
 
+    // Better plan given by Vendix. Read apart: almost no store has one.
+    const using_gift =
+      !!resolved.rewardPlanId &&
+      !!sub.reward_plan_until &&
+      sub.reward_plan_until.getTime() > Date.now();
+    const gift = using_gift
+      ? await this.prisma.subscription_plans.findUnique({
+          where: { id: resolved.rewardPlanId! },
+          select: { id: true, name: true },
+        })
+      : null;
+
     // RNC-39: stores in `no_plan` state have plan_id IS NULL (canonical), so
     // sub.plan naturally resolves to null via the relation. Always expose the
     // live resolver output so Store Admin does not depend on stale snapshots.
     return this.responseService.success(
       {
         ...sub,
+        // Only while the store is using it.
+        reward_plan: gift,
+        reward_plan_until: gift ? sub.reward_plan_until : null,
         resolved_features: resolved.features,
         ...autoRenewWarning,
         payable_invoice: payableInvoice

@@ -12,6 +12,7 @@ import { InputComponent } from '../../../../../shared/components/input/input.com
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 
 import { CreateDomainDto, DomainType } from '../interfaces/domain.interface';
+import { VENDIX_BRAND_COLORS } from '../../../../../core/constants/vendix-brand-colors';
 
 @Component({
   selector: 'app-domain-create-modal',
@@ -140,7 +141,7 @@ export class DomainCreateModalComponent {
       domain_type: [DomainType.PRIMARY, [Validators.required]],
       organization_id: [null, [Validators.required]],
       store_id: [null],
-      primary_color: ['#7ED7A5'],
+      primary_color: [VENDIX_BRAND_COLORS.primary],
       theme: ['light'],
     });
   }
@@ -152,7 +153,7 @@ export class DomainCreateModalComponent {
       domain_type: DomainType.PRIMARY,
       organization_id: null,
       store_id: null,
-      primary_color: '#7ED7A5',
+      primary_color: VENDIX_BRAND_COLORS.primary,
       theme: 'light',
     });
   }
@@ -215,7 +216,7 @@ export class DomainCreateModalComponent {
       domain_type: DomainType.PRIMARY,
       organization_id: null,
       store_id: null,
-      primary_color: '#7ED7A5',
+      primary_color: VENDIX_BRAND_COLORS.primary,
       theme: 'light',
     });
   }

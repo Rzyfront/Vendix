@@ -1,0 +1,76 @@
+/* Paleta de marca de vendix.online («Paleta cromática de Vex»).
+   Fuente única de color de la web comercial. Solo emite CSS al incluir el
+   mixin en el `:host` de una página: redefine ahí los tokens del tema (Tailwind
+   lee emerald/slate/gray de ellos), sin tocar los paneles ni las tiendas.
+
+   #29EC71 predomina como relleno (botones, chips, bandas) con texto verde
+   ejecutivo encima. Nunca es color de texto sobre claro: da 1,5:1. */
+$vendix: #29ec71; // verde Vendix
+$vendix-rgb: 41, 236, 113;
+$executive: #092d20; // verde ejecutivo
+$executive-rgb: 9, 45, 32;
+$mint: #97ffc6; // menta tecnológica
+$mint-rgb: 151, 255, 198;
+$graphite: #182334; // grafito
+$graphite-rgb: 24, 35, 52;
+$smoke: #f7f9fc; // blanco humo
+$smoke-rgb: 247, 249, 252;
+$silver: #a8b4c5; // plata suave
+$silver-rgb: 168, 180, 197;
+
+// Mezclas de la paleta (grafito + plata, menta + blanco) para lo que necesita
+// un paso intermedio: texto secundario legible (AA), bordes y tintes.
+$text-muted: #56657a;
+$text-muted-rgb: 86, 101, 122;
+$border: #dce3eb;
+$tint: #ecfff5;
+$tint-strong: #d4ffe7;
+
+@mixin brand-tokens {
+  --color-primary: #{$vendix};
+  --color-primary-rgb: #{$vendix-rgb};
+  --color-secondary: #{$executive};
+  --color-secondary-rgb: #{$executive-rgb};
+  --color-accent: #{$mint};
+  --color-accent-rgb: #{$mint-rgb};
+  --color-background: #{$smoke};
+  --color-background-rgb: #{$smoke-rgb};
+  --color-surface: #ffffff;
+  --color-surface-rgb: 255, 255, 255;
+  --color-surface-secondary: #{$smoke};
+  --color-surface-2: #{$smoke};
+  --color-border: #{$border};
+  --color-text-primary: #{$graphite};
+  --color-text-primary-rgb: #{$graphite-rgb};
+  --color-text-secondary: #{$text-muted};
+  --color-text-secondary-rgb: #{$text-muted-rgb};
+  --color-text-muted: #{$text-muted};
+  --color-text-muted-rgb: #{$text-muted-rgb};
+  --color-muted-foreground: #{$text-muted};
+  --color-text-on-primary: #{$executive};
+  --vx-primary-text: #{$executive};
+
+  // slate / gray
+  --color-neutral-50-rgb: #{$smoke-rgb};
+  --color-neutral-100-rgb: 237, 241, 246;
+  --color-neutral-200-rgb: 220, 227, 235;
+  --color-neutral-300-rgb: #{$silver-rgb};
+  --color-neutral-400-rgb: #{$silver-rgb};
+  --color-neutral-500-rgb: #{$text-muted-rgb};
+  --color-neutral-600-rgb: 63, 77, 97;
+  --color-neutral-700-rgb: 44, 57, 76;
+  --color-neutral-800-rgb: #{$graphite-rgb};
+  --color-neutral-900-rgb: #{$graphite-rgb};
+
+  // emerald / green: 400-600 son relleno brillante; 700-900, texto.
+  --color-success-50-rgb: 236, 255, 245;
+  --color-success-100-rgb: 212, 255, 231;
+  --color-success-200-rgb: #{$mint-rgb};
+  --color-success-300-rgb: #{$mint-rgb};
+  --color-success-400-rgb: #{$vendix-rgb};
+  --color-success-500-rgb: #{$vendix-rgb};
+  --color-success-600-rgb: #{$vendix-rgb};
+  --color-success-700-rgb: #{$executive-rgb};
+  --color-success-800-rgb: #{$executive-rgb};
+  --color-success-900-rgb: #{$executive-rgb};
+}
