@@ -2041,6 +2041,27 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'template_pending_approval' });
     });
 
+    it('review r22 (m5): what was created is told even if the template waits for approval', async () => {
+      const askStage = makeStage({
+        tools: [...auto('vendix.order.create'), { capability: 'vendix.whatsapp.reply_template', mode: 'ask' }],
+        on_close: 'order',
+      });
+      const t = setup({
+        stage: askStage,
+        templates: [TEMPLATE],
+        aiResults: [calls('order__create', { items: [{ product_id: 1, quantity: 2 }] }), answer({ 'body.0': 'Ana' })],
+        toolOutcomes: [
+          { status: 'done', record_id: 801, noted: true, receipt: { kind: 'order', number: 'ORD-801', total: 20000 } },
+          { status: 'pending_approval', call_key: 'k1' },
+        ],
+      });
+      await t.service.execute(row);
+      expect(t.tools.call).toHaveBeenCalledTimes(2);
+      expect(t.conversations.sendAutomatic).toHaveBeenCalledTimes(1);
+      expect(sentText(t)).toContain('ORD-801');
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied' });
+    });
+
     it('review r21 (M7): reply_template honors tool.fixed for template and language', async () => {
       const fixedStage = makeStage({
         tools: [{ capability: 'vendix.whatsapp.reply_template', mode: 'auto', fixed: { template: 'saludo_pedido', language: 'es_CO' } }],

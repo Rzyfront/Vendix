@@ -117,4 +117,20 @@ describe('QUI-1547 · searchChatCatalog', () => {
     const scansAfter = t.findMany.mock.calls.filter(([args]) => args.where?.id?.gt !== undefined).length;
     expect(scansAfter).toBe(scansBefore);
   });
+
+  it('review r22 (m2): the one they asked for by its name stays, marked as sold out', async () => {
+    const soldOut = (id: number, name: string) => product(id, name, { stock_levels: [] });
+    const many = (from: number, name: string) => Array.from({ length: 18 }, (_, i) => product(from + i, `${name} ${i + 1}`));
+    const shirts = setup([soldOut(1, 'Camiseta Negra'), ...many(2, 'Camiseta Estampada')]);
+    const one = await shirts.search('camiseta negra');
+    expect(one.products).toHaveLength(15);
+    expect(one.products.at(-1)).toMatchObject({ id: 1, available: false });
+    expect(one.products.slice(0, 14).every((p) => p.available)).toBe(true);
+    // Two things in one message: the best of each.
+    const two = setup([soldOut(1, 'Camiseta Negra'), ...many(2, 'Camiseta Estampada'), soldOut(50, 'Gorra Roja'), ...many(51, 'Gorra Lisa')]);
+    const ids = (await two.search('camiseta negra y gorra roja')).products.map((p) => p.id);
+    expect(ids).toEqual(expect.arrayContaining([1, 50]));
+    // Never at the cost of everything there is.
+    expect((await shirts.search('camiseta negra', 1)).products[0]).toMatchObject({ available: true });
+  });
 });

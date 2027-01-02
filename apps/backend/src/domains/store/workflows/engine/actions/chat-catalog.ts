@@ -10,7 +10,7 @@ import {
   calculateVariantFinalPrice,
   resolveVariantEffectivePrice,
 } from '../../../taxes/utils/final-price.util';
-import { ChatCatalogEntry, chatCatalogEntry, matchBigChatCatalog } from './chat-catalog-match.util';
+import { ChatCatalogEntry, chatCatalogEntry, matchBigChatCatalog, queryParts } from './chat-catalog-match.util';
 
 /** Shelf-price fields of a product or variant (same ladder as the POS). */
 export const PRICE_SELECT = {
@@ -252,7 +252,19 @@ export async function searchChatCatalog(
       ...(variants.length > MAX_VARIANTS && { more_variants: variants.length - MAX_VARIANTS }),
     };
   });
-  const shown = [...products.filter((p) => p.available), ...products.filter((p) => !p.available)].slice(0, limit);
-  while (shown.length > 1 && JSON.stringify(shown).length > MAX_RESULT_CHARS) shown.pop();
+  // Review r22 (m2): the best match of each thing they asked for stays even when it
+  // is sold out, or the AI would say that the store does not sell it.
+  const best = new Set(ids.slice(0, Math.max(1, queryParts(query).length)));
+  const soldOut = products.filter((p) => !p.available);
+  const available = products.filter((p) => p.available);
+  const kept = soldOut.filter((p) => best.has(p.id)).slice(0, available.length ? limit - 1 : limit);
+  const others = soldOut.filter((p) => !kept.includes(p));
+  const shown = [...available.slice(0, limit - kept.length), ...kept, ...others].slice(0, limit);
+  while (shown.length > 1 && JSON.stringify(shown).length > MAX_RESULT_CHARS) {
+    // The last one that is not the best match of something.
+    let last = shown.length - 1;
+    while (last > 0 && best.has(shown[last].id)) last -= 1;
+    shown.splice(last > 0 ? last : shown.length - 1, 1);
+  }
   return { products: shown, total: matches.length, more: matches.length - shown.length };
 }

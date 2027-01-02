@@ -91,6 +91,7 @@ import {
   nothingChangedNote,
   nothingClosedNote,
   paymentNotSavedNote,
+  refundNotMadeNote,
   personConfirmsText,
   promisedSummary,
   promisesPerson,
@@ -777,6 +778,12 @@ export class WorkflowAgentStepService {
           // Review r21 (M5): a template in «Pide permiso» mode waits for approval
           // and IS this turn's reply: end the turn without another AI round or handoff.
           if (outcome.status === 'pending_approval') {
+            // Review r22 (m5): what this turn did create is told now; the template may take hours or be rejected.
+            if (turn.receipts.length > 0) {
+              const sent = await this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, ''), spent());
+              if (sent.outcome === 'replied') return sent;
+              if (sent.outcome === 'window_closed') await this.leaveNote(chat.id, NOT_TOLD_NOTE);
+            }
             return { outcome: 'no_reply', reason: 'template_pending_approval', ...spent() };
           }
         }
@@ -988,6 +995,7 @@ export class WorkflowAgentStepService {
     const records = this.concerned(turn);
     const quoted = (note: string): string => `${note} ${stoppedQuote(stop.said)}`.trim();
     if (stop.payment) return quoted(paymentNotSavedNote(canHandOff));
+    if (stop.refund) return quoted(refundNotMadeNote(canHandOff));
     if (records.length > 0) return quoted(nothingChangedNote(records, canHandOff));
     return stop.reason === 'claims' && stop.kind ? falseClaimNote([stop.kind], canClose, canHandOff, stop.said) : quoted(nothingClosedNote(canClose, canHandOff));
   }

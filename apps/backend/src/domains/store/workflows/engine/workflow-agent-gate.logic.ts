@@ -47,6 +47,7 @@ import { REASSURES, SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, saysItIs
 import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
 import { BEFORE_MAKING_IT, addsItems, asksForMoreItems, asksIfRight, givesForMade, onlyAgrees, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
 import { deniesMoneyOwed, paidTold, thanksForProof, toldOfPaying } from './workflow-agent-paid.logic';
+import { givenBack } from './workflow-agent-refund.logic';
 import { stillLacks } from './workflow-agent-offers.logic';
 import { summaryIn } from './workflow-agent-summary.logic';
 import { Wish, inPlay, namesSetAside, wishOf } from './workflow-agent-aim.logic';
@@ -92,6 +93,8 @@ export interface GateStop {
   reason: 'claims' | 'unclear';
   /** DINERO · It gives for received a payment that is not saved. */
   payment?: boolean;
+  /** DINERO · It gives for done a refund, a discount or an exchange that nobody made. */
+  refund?: boolean;
   /** Review r20: the exact sentence that was stopped, to tell the AI which one. */
   said?: string;
 }
@@ -796,6 +799,18 @@ function unbackedPayment(sentence: string, ctx: GateContext, whole = sentence): 
   return !about.length || !about.every(arrived);
 }
 
+/** Review r22 (m1) · DINERO: «te devolvimos el dinero», «te aplicamos un descuento», and nothing saved says so. */
+function unbackedRefund(sentence: string, ctx: GateContext): boolean {
+  const told = givenBack(sentence, ctx.asked);
+  if (!told) return false;
+  if (told === 'discount') return !ctx.wrote.some(({ capability }) => capability === 'vendix.order.apply_coupon');
+  if (told === 'exchange') return true;
+  const refunded = currentRecords(ctx).filter(({ saved }) => saved?.state === 'refunded');
+  const numbered = ctx.known.filter(({ number }) => names(sentence, number));
+  const backed = numbered.length ? numbered.every(({ number }) => refunded.some((record) => record.number === number)) : refunded.length > 0;
+  return !backed && !ctx.wrote.some(({ capability, args }) => capability === 'vendix.order.change_status' && /refund/i.test(String(args.status ?? args.state ?? '')));
+}
+
 /** What the sentence gives for paid, after what the customer sent or the `whole` text thanks them for. */
 const paidSaid = (sentence: string, ctx: GateContext, whole = sentence): 'all' | 'some' | null =>
   paidTold(sentence, toldOfPaying(ctx.asked, ctx.saidBefore) || whole.split(SENTENCES).some((said) => thanksForProof(said, ctx.customerName)), ctx.customerName);
@@ -896,7 +911,7 @@ export function gateStop(text: string, all: GateContext): GateStop | null {
   // Stopped as a whole: the first sentence that would be stopped alone for the same reason.
   const matching = text.split(SENTENCES).find((sentence) => {
     const one = judge(sentence, all, {});
-    return one?.reason === stop.reason && (!stop.payment || one.payment);
+    return one?.reason === stop.reason && (!stop.payment || one.payment) && (!stop.refund || one.refund);
   });
   return { ...stop, said: (at.sentence ?? matching ?? text).trim() };
 }
@@ -961,6 +976,7 @@ function judge(text: string, all: GateContext, at: Judged): GateStop | null {
     const unpaid = deniesDebt(said, all);
     if (unpaid) return { kind: unpaid.kind, reason: 'claims', payment: true };
     if (unbackedPayment(said, all, whole)) return { kind: about, reason: 'claims', payment: true };
+    if (unbackedRefund(said, all)) return { kind: about, reason: 'claims', refund: true };
     if (ctx !== all && wrongDebt(said, all)) return { kind: about, reason: 'claims' };
     // Next to a question or a person who checks it, it gives nothing for done.
     if (open && thanksForProof(said, ctx.customerName)) {
@@ -1179,6 +1195,7 @@ function toldAsDone(text: string, all: GateContext, at: Judged): GateStop | null
     const unpaid = deniesDebt(said, all);
     if (unpaid) return { kind: unpaid.kind, reason: 'claims', payment: true };
     if (unbackedPayment(said, all, whole)) return { kind: about, reason: 'claims', payment: true };
+    if (givenBack(said, all.asked) === 'refund' && unbackedRefund(said, all)) return { kind: about, reason: 'claims', refund: true };
     if (ctx !== all && wrongDebt(said, all)) return { kind: about, reason: 'claims' };
     if (!asksIfRight(questions) && amountTold(said, ctx) === 'contradicts') return { kind: about ?? records[0]?.kind ?? null, reason: 'claims' };
     if (!shippedOrDelivered && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
@@ -1279,6 +1296,7 @@ export function informationOf(text: string, ctx: GateContext): string {
         !aheadOfTheOrder(sentence, ctx.known) &&
         !deniesDebt(sentence, ctx) &&
         !unbackedPayment(sentence, ctx) &&
+        !unbackedRefund(sentence, ctx) &&
         !unprovenClosings(sentence, { created: new Set(), known: [], heard: ctx.heard }).length &&
         plainAnswer(sentence, true) === 'informs',
     )

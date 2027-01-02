@@ -1,3 +1,4 @@
+import { RequestContextService } from '../../../common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import {
   WORKFLOW_EXAMPLE_PURCHASE_APPROVAL,
@@ -1632,5 +1633,24 @@ describe('QUI-1547: flujos de WhatsApp sin abrir la pantalla', () => {
     expect(definitions.setEnabled).toHaveBeenCalledWith(1, false);
     const refused = await tool('workflows_set_state').preview!({ definition_id: 1, action: 'unarchive' }, CTX);
     expect(refused.status).toBe('error');
+  });
+});
+
+describe('review r22 (m3): the title of a request carries the name of the contact', () => {
+  const title = 'PQR · Ana Pérez Gómez';
+  const listed = (hide_payroll_people: boolean) =>
+    RequestContextService.runIsolated({ ...CTX, is_super_admin: false, is_owner: false, hide_payroll_people } as never, async () => {
+      const { tool, instances } = build();
+      instances.list.mockResolvedValue({ data: [{ id: 9, reference: 'FLU-000009', title, status: 'active' }], total: 1, page: 1, limit: 10 });
+      instances.get.mockResolvedValue({ id: 9, reference: 'FLU-000009', title, status: 'completed', timeline: [], tasks: [], data: {} });
+      const list = await call(tool('workflows_list_instances'));
+      const one = await call(tool('workflows_explain_instance'), { instance_id: 9 });
+      return [list.instances[0], one].map(({ title, reference }) => ({ title, reference }));
+    });
+
+  it('is hidden without the personal data permission, and shown with it', async () => {
+    const reference = 'FLU-000009';
+    await expect(listed(true)).resolves.toEqual([{ title: null, reference }, { title: null, reference }]);
+    await expect(listed(false)).resolves.toEqual([{ title, reference }, { title, reference }]);
   });
 });

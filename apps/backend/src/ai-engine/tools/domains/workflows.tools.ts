@@ -49,6 +49,7 @@ import type { WhatsappTemplatesService } from '../../../domains/store/customers/
 import { industryAllowsKey } from '../../../common/access/module-industries';
 import { localCivil } from '../../../common/utils/store-timezone.util';
 import { VendixHttpException } from '../../../common/errors';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import {
   RegisteredTool,
   ToolExecutionContext,
@@ -181,6 +182,14 @@ function localStamp(value: Date | string | null | undefined, tz: string) {
   const two = (n: number) => String(n).padStart(2, '0');
   return `${p.year}-${two(p.month)}-${two(p.day)} ${two(p.hour)}:${two(p.minute)}`;
 }
+
+/**
+ * Review r22 (m3): a request started by a contact carries their name in the
+ * title. An outside AI without the personal data permission never reads it.
+ */
+const titleOf = (title: string | null | undefined): { title: string | null } => ({
+  title: RequestContextService.getContext()?.hide_payroll_people === true ? null : (title ?? null),
+});
 
 const hoursBetween = (a: Date, b: Date) =>
   Math.round(((b.getTime() - a.getTime()) / 3_600_000) * 10) / 10;
@@ -1812,7 +1821,7 @@ export function createWorkflowsTools(
           timezone: tz,
           instance_id: detail.id,
           reference: detail.reference,
-          title: detail.title,
+          ...titleOf(detail.title),
           status: detail.status,
           flow: {
             name: detail.definition?.name ?? null,
@@ -2532,7 +2541,7 @@ export function createWorkflowsTools(
             return {
               instance_id: r.id,
               reference: r.reference,
-              title: r.title,
+              ...titleOf(r.title),
               status: r.status,
               flow: r.definition_name,
               definition_id: r.definition_id,

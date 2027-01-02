@@ -750,6 +750,15 @@ export function paymentNotSavedNote(canHandOff: boolean): string {
   );
 }
 
+/** DINERO · Told to the AI, once, when it gives for done a refund, a discount or an exchange that nobody made. */
+export function refundNotMadeNote(canHandOff: boolean): string {
+  return (
+    'Tu mensaje NO se envió: le dice al cliente que ya se le devolvió el dinero, se le aplicó un descuento o se le cambió el producto, y el sistema no lo tiene registrado. ' +
+    'No lo des por hecho ni lo prometas: di que una persona de la tienda revisa su caso y le confirma' +
+    (canHandOff ? ', y pasa el chat a una persona con la herramienta. ' : '. ')
+  );
+}
+
 /** Told to the AI, once, when its text gives for done a change that no tool made. */
 export function nothingChangedNote(records: readonly TextedRecord[], canHandOff: boolean): string {
   return (

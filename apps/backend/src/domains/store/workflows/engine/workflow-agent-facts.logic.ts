@@ -258,11 +258,14 @@ const CASH = '(?:efectivo|dinero|plata|billetes?)';
 const GET_THE_CASH = new RegExp(`\\b(?:(?:ten|tenga|tener|mant\\p{L}+) (?:ya |por favor )?(?:list[oa]s?|a (?:la )?mano|prepar\\p{L}+)|(?:alist|prepar)(?:a|e|ar|ando))(?: ya)? (?:(?:el|tu|la|los|su) )?${CASH}(?!\\p{L})`, 'gu');
 const HAVE_IT_READY = new RegExp(`\\b(?:(?:ten|tenga|tener|mant\\p{L}+) (?:ya |por favor )?(?:list[oa]s?|a (?:la )?mano|prepar\\p{L}+)|(?:prepara|prepare|alista|aliste))(?: (?:los|el|la|un total de|el total de|el valor de))* (?:\\$|\\d{1,3}[.,]\\d{3}|\\d+ mil\\b)`, 'gu');
 
+/** Review r22 (m6) · «Ya están en la plancha», «ya estamos en eso», «cuenta con tus hamburguesas», «confirmadísimo» */
+const ON_THE_FIRE = /\b(?:esta|estan) (?:ya )?en (?:la |el )?(?:plancha|parrilla|horno|freidora|sarten|fuego)(?!\p{L})|\bya estamos en eso(?= *(?:[.,;!]|$))|^[^\p{L}]*(?:(?:claro|ya|list[oa]|perfecto)[^\p{L}]+)*cuenta con (?:tus?|sus?) \p{L}+(?= *(?:[.,;!]|$))|\bconfirmadisim[oa]s?(?!\p{L})|\bya puedes pagar (?:tu|el) pedido(?!\p{L})/gu;
+
 /** Review r17 (m4) · Without any order nothing is being prepared, and nobody comes to charge. */
 export function asIfOrdered(sentence: string, known: readonly KnownRecord[]): boolean {
   if (known.some(({ kind, live }) => kind === 'order' && live)) return false;
   const flat = flatOf(sentence).normalize('NFC');
-  return [BEING_PREPARED, HAVE_IT_READY, GET_THE_CASH].some((pattern) => [...flat.matchAll(pattern)].some(({ index }) => !DENIES.test(clauseBefore(flat, index)) && !DEPENDS.test(flat.slice(0, index))));
+  return [BEING_PREPARED, HAVE_IT_READY, GET_THE_CASH, ON_THE_FIRE].some((pattern) => [...flat.matchAll(pattern)].some(({ index }) => !DENIES.test(clauseBefore(flat, index)) && !DEPENDS.test(flat.slice(0, index))));
 }
 
 const MONEY_NOUN = '(?:pagos?|saldos?|deudas?|cuentas?|valor(?:es)?|cobros?|montos?|dinero|plata)';

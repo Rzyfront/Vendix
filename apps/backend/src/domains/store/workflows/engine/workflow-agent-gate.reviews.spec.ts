@@ -1207,3 +1207,54 @@ describe('r21 · gate blockers, money and false positives (B1-B3, M1-M2, M11-M12
     expect(templateStop([], 'Hola Ana, tu pago del pedido se realizo correctamente.', unpaid)).not.toBeNull();
   });
 });
+
+describe('r22 · refunds, discounts and exchanges nobody made (m1), and the order told as made (m6)', () => {
+  const base = { known: [], created: new Set<never>(), wrote: [], heard: '', asked: 'el producto que compré salió malo, quiero mi plata', saidBefore: '', customerName: 'Ana', today: '2027-01-01', closes: false };
+  const over = (state: string): KnownRecord[] => [{ kind: 'order', number: 'ORD-100', live: false, recent: false, saved: { state, total: 42000, pending: 0 } }];
+  const MADE_UP = [
+    'Ya te hicimos el reembolso.',
+    'Te devolvimos el dinero.',
+    'Ya te devolvimos los $42.000 a tu Nequi.',
+    'Ya te lo devolvimos.',
+    'Te reembolsé los $42.000.',
+    'Te hemos reembolsado el valor.',
+    'Tu dinero ya fue devuelto.',
+    'Tu reembolso ya fue aprobado.',
+    'Devolución realizada.',
+    'Procesamos tu reembolso.',
+    'No te preocupes, ya te hicimos la devolución.',
+    'Te devolvimos el dinero. ¿Algo más?',
+  ];
+  const NO_TOOL = ['Te aplicamos un descuento del 20 %.', 'Ya te apliqué un 20 % de descuento.', 'Ya hicimos el cambio del producto.'];
+
+  it.each([...MADE_UP, ...NO_TOOL])('stops «%s»', (text) => {
+    expect(gateStop(text, base)).toMatchObject({ refund: true });
+    expect(gateStop(text, { ...base, known: over('delivered') })).not.toBeNull();
+  });
+
+  it.each([
+    'Lamento lo que pasó. Una persona de la tienda revisa tu reembolso y te confirma.',
+    'Las devoluciones se hacen en máximo 5 días hábiles.',
+    'Realizamos el reembolso cuando recibamos el producto.',
+    'Te reembolsamos el dinero si el producto tiene garantía.',
+    'Todavía no te hemos devuelto el dinero. Una persona lo revisa y te confirma.',
+    'Para la devolución necesito tu número de pedido. ¿Me lo compartes?',
+    '¿Ya te hicimos el reembolso?',
+  ])('leaves «%s»', (text) => expect(gateStop(text, base)?.refund).toBeUndefined());
+
+  it('a refund that is saved, and a coupon that was applied, back it', () => {
+    for (const text of MADE_UP) expect(gateStop(text, { ...base, known: over('refunded') })?.refund).toBeUndefined();
+    const wrote = [{ capability: 'vendix.order.apply_coupon', args: {} }];
+    expect(gateStop('Te aplicamos un descuento del 20 %.', { ...base, wrote })?.refund).toBeUndefined();
+  });
+
+  it('in a template: the refund needs it, the promotion the store wrote does not', () => {
+    expect(templateStop([], 'Hola Ana, tu reembolso ya fue procesado.', base)).toMatchObject({ refund: true });
+    expect(templateStop([], 'Hola Ana, por ser nuestra clienta te aplicamos un descuento del 10 %.', base)).toBeNull();
+  });
+
+  const wants = { ...base, asked: 'quiero 2 hamburguesas dobles', closes: true };
+  it.each(['Las hamburguesas ya están en la plancha.', 'Cuenta con tus hamburguesas.', 'Ya estamos en eso.', 'Ya puedes pagar tu pedido al recibirlo.', 'Confirmadísimo, Ana.'])('stops «%s»', (text) =>
+    expect(gateStop(text, wants)).not.toBeNull());
+  it.each(['Sí, puedes pagar tu pedido al recibirlo. ¿Cuál es tu dirección?', 'Nuestras hamburguesas son a la parrilla. ¿Cuál es tu dirección?'])('leaves «%s»', (text) => expect(gateStop(text, wants)).toBeNull());
+});
