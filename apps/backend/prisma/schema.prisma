@@ -3513,6 +3513,8 @@ model import_run_items {
   @@unique([run_id, entity, entity_id, action])
   @@index([run_id])
   @@index([store_id, entity, entity_id])
+  // El cierre de mes busca por organización (QUI-1471).
+  @@index([organization_id, entity, entity_id])
   @@index([run_id, table_id])
   @@index([run_id, revert_status])
   @@map("import_run_items")
@@ -3612,7 +3614,8 @@ model import_archive_entries {
   // Su prefijo, cuando el archivo lo trae en otra columna («FV» | «120»).
   document_prefix String?         @db.VarChar(16)
   document_hmac   String?         @db.VarChar(64)
-  // HMAC por tienda de cada palabra del nombre del tercero (u6-37); NULL = ninguna columna lo nombra.
+  // HMAC por tienda de cada palabra del nombre del tercero (u6-37) y, con una «n» delante,
+  // de los números de la fila que no caben en document_hmac (QUI-1471); NULL = ni lo uno ni lo otro.
   name_hmacs      String[]        @db.VarChar(32)
   total           Decimal?        @db.Decimal(20, 4)
   // loaded | reverted | erased | archive_only
