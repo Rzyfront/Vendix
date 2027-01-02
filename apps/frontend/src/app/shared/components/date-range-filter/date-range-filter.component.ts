@@ -35,6 +35,7 @@ imports: [
         [value]="value()"
         [timezone]="calendarTimezone()"
         [withTime]="withTime()"
+        [last24h]="last24h()"
         [presetRange]="presetRange()"
         [optional]="emptyWhenUnset()"
         [requireBothEnds]="requireBothEnds()"
@@ -172,6 +173,9 @@ export class DateRangeFilterComponent {
 
   /** Sólo con `calendar`: permite elegir hora inicial y final. */
   withTime = input<boolean>(false);
+
+  /** Sólo con `calendar` y `withTime`: ofrece el atajo «24H» junto a «Hoy». */
+  last24h = input<boolean>(false);
 
   /**
    * Sólo con `calendar`. Un filtro opcional (`emptyWhenUnset`) acepta sólo

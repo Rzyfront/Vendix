@@ -33,7 +33,7 @@
 
       <div class="range-body">
         <div class="range-shortcuts" role="group" aria-label="Atajos de fechas">
-          @for (shortcut of shortcuts; track shortcut.label) {
+          @for (shortcut of shortcuts(); track shortcut.label) {
             <button
               type="button"
               class="range-shortcut"
@@ -162,7 +162,7 @@
                   type="time"
                   [ngModel]="startTime()"
                   [disabled]="openEnded() && !start()"
-                  (ngModelChange)="startTime.set($event)"
+                  (ngModelChange)="editTime('start', $event)"
                   [attr.aria-invalid]="inverted()"
                   data-testid="date-range-start-time"
                 />
@@ -173,7 +173,7 @@
                   type="time"
                   [ngModel]="endTime()"
                   [disabled]="openEnded() && !end()"
-                  (ngModelChange)="endTime.set($event)"
+                  (ngModelChange)="editTime('end', $event)"
                   [attr.aria-invalid]="inverted()"
                   data-testid="date-range-end-time"
                 />

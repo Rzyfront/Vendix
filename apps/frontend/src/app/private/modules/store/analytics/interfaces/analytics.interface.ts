@@ -8,6 +8,7 @@ export interface DateRangeFilter {
   end_date: string;
   preset?:
     | 'today'
+    | 'last24h'
     | 'yesterday'
     | 'day'
     | 'thisWeek'

@@ -253,6 +253,7 @@
                 [requireBothEnds]="filter.requireBothEnds ?? false"
                 [calendar]="filter.calendar ?? false"
                 [withTime]="filter.withTime ?? false"
+                [last24h]="filter.last24h ?? false"
                 [calendarNote]="filter.calendarNote ?? ''"
                 (valueChange)="onDateRangeChange(filter, $event)"
               ></vendix-date-range-filter>

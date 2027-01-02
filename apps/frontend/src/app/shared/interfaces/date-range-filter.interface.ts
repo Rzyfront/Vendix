@@ -13,6 +13,8 @@ export interface DateRangeFilter {
   end_date: string;
   preset?:
     | 'today'
+    /** Ventana móvil: ahora − 24 h hasta ahora. Solo donde se ofrece «24H». */
+    | 'last24h'
     | 'yesterday'
     | 'day'
     | 'thisWeek'
