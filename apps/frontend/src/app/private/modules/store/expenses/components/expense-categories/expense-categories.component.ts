@@ -191,6 +191,7 @@ export class ExpenseCategoriesComponent {
     {
       label: 'Editar',
       icon: 'pencil',
+      opensDetail: true,
       action: (row: ExpenseCategory) => this.editCategory(row),
     },
     {

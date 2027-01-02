@@ -757,6 +757,7 @@ export class CashRegistersComponent {
       label: 'Editar',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (row: CashRegister) => this.openEditRegisterModal(row),
     },
     {
@@ -971,6 +972,7 @@ export class CashRegistersComponent {
       label: 'Ver',
       icon: 'eye',
       variant: 'secondary',
+      opensDetail: true,
       action: (row: CashRegisterSession) => this.onViewDetail(row),
     },
     {

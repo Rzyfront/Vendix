@@ -224,6 +224,7 @@ export class RolesComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (role: Role) => this.editRole(role),
       variant: 'info',
     },

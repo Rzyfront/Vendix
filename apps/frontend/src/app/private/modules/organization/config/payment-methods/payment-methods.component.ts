@@ -206,6 +206,7 @@ export class PaymentMethodsComponent {
       label: 'Editar',
       icon: 'edit-2',
       variant: 'secondary',
+      opensDetail: true,
       action: (item) => this.openEditModal(item),
     },
     {

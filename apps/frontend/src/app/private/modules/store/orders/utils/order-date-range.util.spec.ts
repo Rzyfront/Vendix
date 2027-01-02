@@ -13,6 +13,23 @@ describe('order-date-range.util', () => {
     );
   });
 
+  it('«24H» va de ayer a esta hora hasta ahora y se guarda por su nombre', () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date('2027-01-02T07:00:00Z'));
+    const range = parseOrderDateRange('last24h', '2027-01-02', 'America/Bogota')!;
+    jasmine.clock().uninstall();
+    expect(range).toEqual({
+      start_date: '2027-01-01T02:00',
+      end_date: '2027-01-02T02:00',
+      preset: 'last24h',
+    });
+    const { start_date: start, end_date: end } = range;
+    expect(formatOrderDateRange({ start, end, preset: 'last24h' }, '2027-01-02')).toBe('last24h');
+    expect(formatOrderDateRange({ start, end, preset: 'custom' }, '2027-01-02')).toBe(
+      '2027-01-01T02:00~2027-01-02T02:00',
+    );
+  });
+
   it('un rango con hora va y vuelve igual', () => {
     const text = formatOrderDateRange(
       { start: '2026-12-01T08:00', end: '2026-12-05T17:30', preset: 'custom' },

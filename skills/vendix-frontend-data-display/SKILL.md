@@ -43,6 +43,7 @@ Exceptions only: embedded child rows of an already paginated parent (dispatch-no
 
 - `cardConfig` is required on `ResponsiveDataView`; `actions` are shared by table and cards (override mobile with `mobileActions`).
 - Row actions always live in ONE `⋯` button with a menu (`app-row-actions-menu`, default `actionsDisplay: 'dropdown'`): bold label, small description (`tooltip`), `disabledReason` when disabled, `danger` last. Cards with a single visible action keep a direct button. Tables with their own cells use `<app-row-actions-menu [actions] [item]>`; never loose row buttons.
+- A row with a detail opens it on click (and Enter/Space). Mark the action that opens it (Ver/Editar/Abrir) with `opensDetail: true`: the row runs that same action and respects its `show`/`disabled`. Use `(rowClick)` only when no action opens the detail; never both. Custom `<tr>`: `(appRowClick)` from `RowClickDirective`. Controls inside the row keep their own click.
 - Use `priority` on columns to control mobile/tablet hiding.
 - Money transforms via `vendix-currency-formatting`; dates via `vendix-date-timezone`; icons must be registered (`vendix-frontend-icons`).
 - Row multi-selection: prefer the built-in `selectable` + `[(selectedIds)]` over a custom checkbox column.

@@ -12,6 +12,7 @@
  */
 export type DatePresetLike =
   | 'today'
+  | 'last24h'
   | 'yesterday'
   | 'day'
   | 'thisWeek'

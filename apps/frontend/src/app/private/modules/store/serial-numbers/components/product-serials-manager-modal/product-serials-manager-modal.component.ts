@@ -274,6 +274,7 @@ export class ProductSerialsManagerModalComponent {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (item: SerialRow) => this.openEdit(item),
       variant: 'secondary',
       tooltip: 'Editar serial, costo, estado, garantía o notas',

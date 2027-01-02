@@ -60,6 +60,24 @@ describe('OptionsDropdownComponent adaptive', () => {
     expect(component.getDateRangeValue({ ...range, emptyWhenUnset: false })).toBeUndefined();
   });
 
+  it('QUI-1555: el filtro activo dice «24H», no unas horas fijas', async () => {
+    const range: FilterConfig = {
+      key: 'range',
+      label: 'Fechas',
+      type: 'date-range',
+      calendar: true,
+      withTime: true,
+      last24h: true,
+      emptyWhenUnset: true,
+    };
+    const panel = await open([range], {
+      range_start: '2026-12-04T02:00',
+      range_end: '2026-12-05T02:00',
+      range_preset: 'last24h',
+    });
+    expect(panel.querySelector('.active-filter')!.textContent).toContain('24H');
+  });
+
   it('una columna con pocos filtros, dos o tres con varios', async () => {
     const make = (n: number) => Array.from({ length: n }, (_, i) => select(`f${i}`));
     await open(make(2), {});

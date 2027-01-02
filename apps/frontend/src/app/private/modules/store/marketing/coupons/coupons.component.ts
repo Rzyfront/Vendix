@@ -239,6 +239,7 @@ export class CouponsComponent implements OnInit {
       label: 'Editar',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (item: Coupon) => this.openEditModal(item),
     },
     {

@@ -177,6 +177,7 @@ export class UsersComponent implements OnInit {
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (user: User) => this.editUser(user),
       variant: 'info'},
     {

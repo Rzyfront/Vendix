@@ -92,6 +92,7 @@ import {
 } from '../segments/segment-conditions.utils';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 import { CARD_HOLD_MS, CardPressDirective } from './card-press.directive';
+import { RowClickDirective } from '../../../../../../shared/directives/row-click.directive';
 import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
 
 type PipelineView = 'board' | 'list';
@@ -150,6 +151,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
   hostDirectives: [FillScreenDirective],
   host: { class: 'block w-full overflow-hidden' },
   imports: [
+    RowClickDirective,
     NgTemplateOutlet,
     FormsModule,
     RouterLink,
@@ -641,7 +643,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                 </thead>
                 <tbody class="divide-y divide-[var(--color-border)]">
                   @for (card of allCards(); track card.id) {
-                    <tr class="hover:bg-[var(--color-background)]">
+                    <tr class="hover:bg-[var(--color-background)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary" (appRowClick)="openDetail(card)">
                       <td class="px-3 py-2">
                         <button type="button" class="inline-flex items-center gap-1.5 text-left font-semibold hover:underline" (click)="openDetail(card)">
                           <app-icon name="briefcase" [size]="14" class="shrink-0 text-[var(--color-text-muted)]"></app-icon>{{ card.title }}

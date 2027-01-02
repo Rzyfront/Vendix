@@ -35,6 +35,8 @@ describe('CustomerListComponent · Teléfono', () => {
     ...contact,
   });
 
+  const viewed: number[] = [];
+
   async function render(customers: Customer[]): Promise<HTMLElement> {
     TestBed.configureTestingModule({
       imports: [CustomerListComponent],
@@ -56,6 +58,8 @@ describe('CustomerListComponent · Teléfono', () => {
       ],
     });
     const fixture = TestBed.createComponent(CustomerListComponent);
+    viewed.length = 0;
+    fixture.componentInstance.viewDetail.subscribe((row) => viewed.push(row.id));
     fixture.componentRef.setInput('customers', customers);
     fixture.componentRef.setInput('totalItems', customers.length);
     fixture.detectChanges();
@@ -87,6 +91,17 @@ describe('CustomerListComponent · Teléfono', () => {
       }
     });
   }
+
+  it('QUI-1556: la fila y la tarjeta abren el detalle; el menú «⋯» no', async () => {
+    const host = await render([customer(7, {})]);
+    for (const row of ['app-table tbody tr', 'app-item-list .item-card']) {
+      viewed.length = 0;
+      host.querySelector<HTMLElement>(`${row} .row-actions-trigger`)!.click();
+      expect(viewed).toEqual([]);
+      host.querySelector<HTMLElement>(row)!.click();
+      expect(viewed).toEqual([7]);
+    }
+  });
 });
 
 /**

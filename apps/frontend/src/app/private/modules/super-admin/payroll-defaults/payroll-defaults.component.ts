@@ -156,12 +156,14 @@ tableColumns: TableColumn[] = [
     {
       label: 'Editar',
       icon: 'edit',
+      opensDetail: true,
       action: (rec: PayrollSystemDefault) => this.openEditModal(rec),
       variant: 'info',
       show: (rec: PayrollSystemDefault) => !rec.is_published},
     {
       label: 'Ver',
       icon: 'eye',
+      opensDetail: true,
       action: (rec: PayrollSystemDefault) => this.openViewModal(rec),
       variant: 'secondary',
       show: (rec: PayrollSystemDefault) => rec.is_published},

@@ -39,15 +39,15 @@
   @if (!loading() && data().length > 0) {
     <div class="item-list-cards">
       @for (item of data(); track getRowTrackKey(item, $index); let i = $index) {
-        <div class="item-card" (click)="onItemClick(item)"
-          [attr.tabindex]="rowFocusable() ? 0 : null" (keydown.enter)="onItemEnter(item, $event)"
+        <div class="item-card" (appRowClick)="onItemClick(item)"
+          [appRowClickable]="isItemClickable(item)"
           [ngClass]="rowClass() ? rowClass()!(item, i) : ''">
           <!-- Combined Header & Details Wrap -->
           <div class="card-body">
             <!-- Selection checkbox (only when selectable). Lives at the start of
                  the main row (card top-left) so it never competes with the
                  actions, which render in the card footer. stopPropagation is
-                 what keeps the card's (click)="onItemClick(item)" from firing. -->
+                 what keeps the card's (appRowClick)="onItemClick(item)" from firing. -->
             @if (selectable()) {
               <div
                 class="card-select-wrapper flex shrink-0 items-start pt-0.5"

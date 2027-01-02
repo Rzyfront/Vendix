@@ -7,6 +7,8 @@ import {
   signal,
   computed,
 } from '@angular/core';
+import { outputFromObservable } from '@angular/core/rxjs-interop';
+import { Subject } from 'rxjs';
 import { NgClass, NgStyle, NgTemplateOutlet } from '@angular/common';
 import { IconComponent } from '../icon/icon.component';
 import { TooltipComponent } from '../tooltip/tooltip.component';
@@ -19,6 +21,8 @@ import {
   TableAction,
 } from './item-list.interfaces';
 import { AppImageDirective } from '../../directives/app-image.directive';
+import { RowClickDirective } from '../../directives/row-click.directive';
+import { findDetailAction } from '../table/table-actions.util';
 import { RowActionsMenuComponent } from '../row-actions-menu/row-actions-menu.component';
 
 export type ItemListActionsDisplay = 'buttons' | 'dropdown';
@@ -27,7 +31,7 @@ export type ItemListActionsDisplay = 'buttons' | 'dropdown';
   selector: 'app-item-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AppImageDirective, NgClass, NgStyle, NgTemplateOutlet, IconComponent, RowActionsMenuComponent, TooltipComponent],
+  imports: [AppImageDirective, NgClass, NgStyle, NgTemplateOutlet, IconComponent, RowActionsMenuComponent, RowClickDirective, TooltipComponent],
   templateUrl: './item-list.component.html',
   styleUrl: './item-list.component.scss',
 })
@@ -64,8 +68,8 @@ export class ItemListComponent {
    * repetido quince veces no dice qué se elimina.
    */
   readonly rowLabelKey = input<string | null>(null);
-  /** Opt-in: la tarjeta recibe foco con Tab y Enter emite `itemClick`. */
-  readonly rowFocusable = input<boolean>(false);
+  /** Igual que en `app-table`: sin valor, sí cuando alguien escucha `itemClick`. */
+  readonly rowFocusable = input<boolean | undefined>(undefined);
   /**
    * Two-way selection state owned by the PARENT, so it survives pagination and
    * the desktop/mobile switch. Never mutated in place — a NEW Set is published
@@ -73,7 +77,9 @@ export class ItemListComponent {
    */
   readonly selectedIds = model<Set<string | number>>(new Set<string | number>());
 
-  readonly itemClick = output<any>();
+  /** `Subject` y no `output()` para saber si alguien escucha el clic de la tarjeta. */
+  private readonly itemClick$ = new Subject<any>();
+  readonly itemClick = outputFromObservable(this.itemClick$);
   readonly actionClick = output<{
     action: TableAction;
     item: any;
@@ -308,14 +314,16 @@ export class ItemListComponent {
   }
 
   onItemClick(item: any): void {
-    this.itemClick.emit(item);
+    this.itemClick$.next(item);
+    findDetailAction(this.actions(), item)?.action(item);
   }
 
-  /** Enter sobre la tarjeta, no sobre un botón de adentro. */
-  onItemEnter(item: any, event: Event): void {
-    if (!this.rowFocusable() || event.target !== event.currentTarget) return;
-    event.preventDefault();
-    this.itemClick.emit(item);
+  /** La tarjeta abre algo: la escucha el padre o tiene una acción `opensDetail`. */
+  isItemClickable(item: any): boolean {
+    return (
+      (this.rowFocusable() ?? this.itemClick$.observed) ||
+      !!findDetailAction(this.actions(), item)
+    );
   }
 
   // ─── Multi-selection helpers (same names/semantics as TableComponent) ──

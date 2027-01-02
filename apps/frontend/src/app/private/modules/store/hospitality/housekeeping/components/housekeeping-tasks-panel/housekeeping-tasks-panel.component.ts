@@ -412,6 +412,7 @@ export class HousekeepingTasksPanelComponent implements OnInit {
       icon: 'eye',
       variant: 'ghost',
       show: (row: TaskRow) => row.status === 'done',
+      opensDetail: true,
       action: (row: TaskRow) => this.viewing.set(row),
     },
   ];

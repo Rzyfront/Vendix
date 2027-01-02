@@ -830,6 +830,7 @@
 **/shared/components/quantity-control/quantity-control.component.spec.ts
 **/shared/components/reason-chips/reason-chips.component.spec.ts
 **/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts
+**/shared/components/responsive-data-view/responsive-data-view.component.spec.ts
 **/shared/components/role-permissions/*.spec.ts
 **/shared/components/row-actions-menu/row-actions-menu.component.spec.ts
 **/shared/components/same-nit-notice/same-nit-notice.component.spec.ts
@@ -854,6 +855,7 @@
 **/shared/directives/currency-input.directive.spec.ts
 **/shared/directives/no-pull-refresh-zones.spec.ts
 **/shared/directives/pull-to-refresh.directive.spec.ts
+**/shared/directives/row-click.directive.spec.ts
 **/shared/learning-routes/ai/learning-ai-panel.component.spec.ts
 **/shared/learning-routes/ai/learning-ai.service.spec.ts
 **/shared/learning-routes/ai/learning-ai.session.spec.ts

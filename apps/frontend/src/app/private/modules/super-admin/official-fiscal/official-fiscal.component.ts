@@ -286,6 +286,7 @@ export class OfficialFiscalComponent {
       icon: 'edit',
       variant: 'info',
       show: (item: VersionRow) => item.state === 'draft' || item.state === 'scheduled',
+      opensDetail: true,
       action: (item: VersionRow) => this.openForm('edit', item),
     },
     {

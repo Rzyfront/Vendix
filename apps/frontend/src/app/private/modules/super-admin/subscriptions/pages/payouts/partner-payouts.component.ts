@@ -468,6 +468,7 @@ export class PartnerPayoutsComponent {
       label: 'Detalle',
       icon: 'eye',
       variant: 'info',
+      opensDetail: true,
       action: (item: PartnerPayout) => this.router.navigate(['/super-admin/subscriptions/payouts', item.id]),
     },
     {

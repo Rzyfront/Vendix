@@ -130,7 +130,6 @@
   overflow: hidden;
   box-shadow: var(--vx-card-shadow, none);
   transition: all var(--transition-fast) ease;
-  cursor: pointer;
 
   &:hover {
     border-color: var(--color-primary);

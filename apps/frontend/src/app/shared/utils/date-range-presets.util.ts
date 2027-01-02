@@ -5,6 +5,7 @@ import {
   rangeDay,
   rangeTime,
   toLocalDateString,
+  toStoreWallClock,
 } from './date.util';
 
 /** Fin de los presets del periodo actual: hasta hoy o hasta el cierre del periodo. */
@@ -71,6 +72,27 @@ export function resolvePresetRange(
   return { start_date: toLocalDateString(start), end_date: toLocalDateString(end), preset };
 }
 
+/** «24H»: nombre visible del atajo `last24h`. */
+export const LAST_24H_LABEL = '24H';
+
+/**
+ * Las últimas 24 horas en la hora de la tienda, contadas desde `now`. A
+ * diferencia de «Hoy» no se corta a medianoche. Se guarda por su nombre
+ * (`last24h`) y se vuelve a calcular en cada consulta. Sin zona, la del equipo.
+ */
+export function resolveLast24Hours(
+  timezone: string | null | undefined,
+  now: Date = new Date(),
+): DateRangeFilter {
+  const tz = timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const dayBefore = new Date(now.getTime() - 86_400_000);
+  return {
+    start_date: toStoreWallClock(dayBefore.toISOString(), tz),
+    end_date: toStoreWallClock(now.toISOString(), tz),
+    preset: 'last24h',
+  };
+}
+
 /** Atajo del calendario: un preset con nombre o los últimos N días, hoy incluido. */
 export interface RangeShortcut {
   label: string;
@@ -90,6 +112,13 @@ export const RANGE_SHORTCUTS: readonly RangeShortcut[] = [
   { label: 'Mes pasado', preset: 'lastMonth' },
   { label: 'Este año', preset: 'thisYear' },
   { label: 'Año pasado', preset: 'lastYear' },
+];
+
+/** Los atajos de siempre con «24H» junto a «Hoy». */
+export const RANGE_SHORTCUTS_WITH_24H: readonly RangeShortcut[] = [
+  RANGE_SHORTCUTS[0],
+  { label: LAST_24H_LABEL, preset: 'last24h' },
+  ...RANGE_SHORTCUTS.slice(1),
 ];
 
 /**

@@ -161,6 +161,7 @@ export class MovementListComponent {
       label: 'Ver Detalle',
       icon: 'eye',
       variant: 'secondary',
+      opensDetail: true,
       action: (item: InventoryMovement) => this.viewDetail.emit(item),
     },
   ];

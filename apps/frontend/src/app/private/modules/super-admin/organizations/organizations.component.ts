@@ -299,6 +299,7 @@ export class OrganizationsComponent implements OnInit, OnDestroy {
       // fiscal, titular del NIT y configuraciones DIAN de la organización.
       label: 'Ver ficha',
       icon: 'eye',
+      opensDetail: true,
       action: (org) => this.viewOrganization(org),
       variant: 'primary',
       tooltip: 'Abrir la ficha de configuración del tenant',

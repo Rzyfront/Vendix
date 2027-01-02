@@ -169,6 +169,7 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
         [cardConfig]="cardConfig"
         [actions]="actions"
         [mobileActions]="mobileActions"
+        (rowClick)="openReference($event)"
         [loading]="loading()"
         emptyMessage="Este producto no tiene reservas activas"
         emptyIcon="inbox"
