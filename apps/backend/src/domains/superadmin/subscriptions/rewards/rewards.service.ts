@@ -66,6 +66,8 @@ interface Granted {
   topup_id?: number;
   valid_until: Date | null;
   period_end?: Date | null;
+  /** The same instant its dates count from. */
+  created_at?: Date;
 }
 
 /**
@@ -260,12 +262,14 @@ export class RewardsService {
   /** The reward is already given: a notice that fails is only written down. */
   private async notify(row: RewardRow) {
     try {
+      // Days of its own plan: the date is the end of the plan, not of the gift.
+      const until = row.kind === 'plan_days' ? 'tu plan ahora va hasta el' : 'hasta el';
       const result = await this.notices.send({
         id: row.id,
         store_id: row.store_id,
         store_name: row.store.name,
         summary: row.valid_until
-          ? `${row.summary} (hasta el ${longDate.format(row.valid_until)})`
+          ? `${row.summary} (${until} ${longDate.format(row.valid_until)})`
           : row.summary,
         reason: row.reason,
       });
@@ -338,6 +342,7 @@ export class RewardsService {
       days,
       plan_id: paid.id,
       valid_until: dates.current_period_end,
+      created_at: now,
     };
   }
 
@@ -405,6 +410,7 @@ export class RewardsService {
       plan_id: plan.id,
       valid_until: until,
       period_end: dates?.current_period_end ?? null,
+      created_at: now,
     };
   }
 

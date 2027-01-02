@@ -26,8 +26,12 @@ describe('GiftNoticeComponent', () => {
   let router: jasmine.SpyObj<Router>;
   let fixture: ComponentFixture<GiftNoticeComponent>;
 
-  async function show(rewards: StoreReward[], paused = false) {
-    api.list.and.returnValue(of({ plan_name: 'Básico', current_period_end: null, rewards }));
+  async function show(
+    rewards: StoreReward[],
+    paused = false,
+    current_period_end: string | null = null,
+  ) {
+    api.list.and.returnValue(of({ plan_name: 'Básico', current_period_end, rewards }));
     fixture = TestBed.createComponent(GiftNoticeComponent);
     fixture.componentRef.setInput('storeId', 5);
     fixture.componentRef.setInput('paused', paused);
@@ -62,6 +66,14 @@ describe('GiftNoticeComponent', () => {
     expect(text()).toContain('Desde el 2 de enero de 2027 hasta el 17 de enero de 2027');
     expect(text()).toContain('Buen cliente');
     expect(text()).toContain('Los días de tu plan se guardan');
+  });
+
+  it('con más días de su mismo plan dice hasta cuándo va el plan, como el correo', async () => {
+    const days: StoreReward = { ...gift, kind: 'plan_days', pauses_plan: false };
+    const planEnd = '2027-02-15T15:00:00Z';
+    await show([days, { ...days, id: 2, status: 'waiting' }], false, planEnd);
+    expect(text().split('Tu plan ahora va hasta el 15 de febrero de 2027').length).toBe(3);
+    expect(text()).not.toContain('17 de enero');
   });
 
   it('al cerrarlo queda visto y no vuelve a salir', async () => {

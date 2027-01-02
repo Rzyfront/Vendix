@@ -181,6 +181,11 @@ describe('RewardsService (QUI-1531)', () => {
     expect(t.notices.send.mock.calls[0][0].summary).toBe(
       '30 días del plan Turbo (hasta el 29 de enero de 2027)',
     );
+    // Days of its own plan: the date is the end of the plan, not of the gift.
+    await t.grant({ kind: 'plan_days', days: 15 }, 'k2');
+    expect(t.notices.send.mock.calls[1][0].summary).toBe(
+      '15 días más del plan Pro (tu plan ahora va hasta el 25 de enero de 2027)',
+    );
   });
 
   it('no espera sin límite a los avisos: la recompensa ya está dada', async () => {

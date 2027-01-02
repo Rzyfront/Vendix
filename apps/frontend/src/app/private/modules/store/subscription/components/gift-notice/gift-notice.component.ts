@@ -94,6 +94,7 @@ export class GiftNoticeComponent {
   ];
 
   protected readonly gifts = signal<StoreReward[]>([]);
+  private readonly planEnd = signal<string | null>(null);
   protected readonly isOpen = computed(() => this.gifts().length > 0 && !this.paused());
   protected readonly pausesPlan = computed(() =>
     this.gifts().some(({ pauses_plan }) => pauses_plan),
@@ -104,10 +105,7 @@ export class GiftNoticeComponent {
       icon: ICONS[gift.kind],
       summary: gift.summary,
       reason: gift.reason,
-      when:
-        gift.status === 'waiting'
-          ? 'Lo usas cuando termine tu otro regalo'
-          : `Desde el ${rewardDate(gift.from)}${gift.until ? ` hasta el ${rewardDate(gift.until)}` : ''}`,
+      when: this.when(gift),
     })),
   );
 
@@ -122,9 +120,21 @@ export class GiftNoticeComponent {
         }),
         takeUntilDestroyed(),
       )
-      .subscribe(({ rewards }) =>
-        this.gifts.set(rewards.filter(({ seen, status }) => !seen && status !== 'ended')),
-      );
+      .subscribe(({ rewards, current_period_end }) => {
+        this.planEnd.set(current_period_end);
+        this.gifts.set(rewards.filter(({ seen, status }) => !seen && status !== 'ended'));
+      });
+  }
+
+  private when(gift: StoreReward): string {
+    const planEnd = this.planEnd();
+    // Days of its own plan: the same date as the email, the end of the plan.
+    if (gift.kind === 'plan_days' && planEnd) {
+      return `Tu plan ahora va hasta el ${rewardDate(planEnd)}`;
+    }
+    if (gift.status === 'waiting') return 'Lo usas cuando termine tu otro regalo';
+    const from = `Desde el ${rewardDate(gift.from)}`;
+    return gift.until ? `${from} hasta el ${rewardDate(gift.until)}` : from;
   }
 
   protected dismiss(): void {

@@ -275,7 +275,7 @@ export class StorePlanActivationCatalogService {
           end.getTime() - now.getTime() + (await prepaidRenewal(this.prisma, sub));
         let estimated = D0;
         // QUI-1531: the days Vendix gave are lost too, but they are worth $0.
-        const paid = await readPaidPeriod(this.prisma, sub);
+        const paid = await readPaidPeriod(this.prisma, sub, now);
         const start = paid?.start ?? null;
         const paidEnd = paid?.end ?? end;
         if (start && paidEnd.getTime() > start.getTime()) {

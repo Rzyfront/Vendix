@@ -105,7 +105,11 @@ export class PlanGiftsComponent {
 
   private detail(reward: StoreReward): string {
     if (reward.status === 'waiting') return 'Lo usas cuando termine tu otro regalo.';
-    const from = `Desde el ${rewardDate(reward.from)}`;
+    // The plan itself goes further: `ownDays` says until when.
+    const from =
+      reward.kind === 'plan_days'
+        ? `Usas estos días desde el ${rewardDate(reward.from)}`
+        : `Desde el ${rewardDate(reward.from)}`;
     return reward.until ? `${from} hasta el ${rewardDate(reward.until)}` : from;
   }
 }

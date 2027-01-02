@@ -228,6 +228,31 @@ describe('StorePlanActivationCatalogService', () => {
       });
     });
 
+    it('the paid days that waited for a gift keep their whole value', async () => {
+      // 30 days paid and 30 given on the same day, 31 days ago.
+      const given = new Date(now.getTime() - 31 * DAY);
+      const end = new Date(now.getTime() + 29 * DAY);
+      const h = build({
+        planById: plan(),
+        sub: {
+          id: 5,
+          state: 'active',
+          plan_id: 3,
+          effective_price: D(30000),
+          current_period_start: given,
+          current_period_end: end,
+          metadata: null,
+          partner_override: null,
+        },
+        givenDays: [{ days: 30, valid_until: end, created_at: given }],
+      });
+      const res = await h.svc.preview(1, { plan_id: 1 } as any, now);
+      expect(res.warnings.find((w) => w.code === 'UNUSED_PERIOD_LOST')?.data).toEqual({
+        days_remaining: 29,
+        estimated_value: '29000.00',
+      });
+    });
+
     it('the days of a coupon are lost but worth nothing (QUI-1531)', async () => {
       const end = new Date(now.getTime() + 60 * DAY);
       const h = build({

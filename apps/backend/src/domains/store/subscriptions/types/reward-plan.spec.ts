@@ -59,8 +59,8 @@ describe('días regalados (QUI-1531)', () => {
     current_period_end: end,
   });
 
-  const paidPeriodEnd = (sub: ReturnType<typeof period>, given: GivenTime[]) =>
-    paidPeriod(sub, given)?.end ?? null;
+  const paidPeriodEnd = (sub: ReturnType<typeof period>, given: GivenTime[], at = now) =>
+    paidPeriod(sub, given, at)?.end ?? null;
 
   it('lo pagado termina antes de los días regalados, sean uno o varios', () => {
     expect(paidPeriodEnd(period(paid), [])).toEqual(paid);
@@ -68,6 +68,46 @@ describe('días regalados (QUI-1531)', () => {
     expect(
       paidPeriodEnd(period(plus(45)), [gift(30, plus(30)), gift(15, plus(45))]),
     ).toEqual(paid);
+  });
+
+  // 30 days paid and, at the same time, a gift of 30: the paid ones wait.
+  it.each([
+    [0, 30],
+    [10, 30],
+    [29, 30],
+    [30, 30],
+    [31, 29],
+    [45, 15],
+    [60, 0],
+  ])('el día %i todavía quedan %i días propios', (day, own) => {
+    const at = new Date(start.getTime() + day * DAY);
+    const result = paidPeriod(period(plus(30)), [gift(30, plus(30), start)], at)!;
+    expect((result.end.getTime() - at.getTime()) / DAY).toBe(own);
+    // What was paid is still worth 30 days, whenever it is used.
+    expect(result.end.getTime() - result.start!.getTime()).toBe(30 * DAY);
+  });
+
+  it('con dos regalos seguidos los días propios esperan a los dos', () => {
+    const on = (day: number) => new Date(start.getTime() + day * DAY);
+    // 30 paid, 15 given on day 0 and 30 more on day 5.
+    const gifts = [gift(15, plus(15), start), gift(30, plus(45), on(5))];
+    const left = (day: number) =>
+      (paidPeriodEnd(period(plus(45)), gifts, on(day))!.getTime() - on(day).getTime()) / DAY;
+    expect([5, 20, 45, 46, 75].map(left)).toEqual([30, 30, 30, 29, 0]);
+    // The second one given when the first was over: 5 own days used between.
+    const apart = [gift(15, plus(15), start), gift(30, plus(45), on(20))];
+    const leftApart = (day: number) =>
+      (paidPeriodEnd(period(plus(45)), apart, on(day))!.getTime() - on(day).getTime()) / DAY;
+    expect([15, 20, 50, 60].map(leftApart)).toEqual([30, 25, 25, 15]);
+  });
+
+  it('un regalo a un periodo ya vencido no deja días pagados', () => {
+    const at = plus(5);
+    const sub = period(plus(35));
+    for (const day of [5, 20, 35]) {
+      const end = paidPeriodEnd(sub, [gift(30, plus(35), at)], plus(day))!;
+      expect(end.getTime()).toBeLessThanOrEqual(plus(day).getTime());
+    }
   });
 
   it('un periodo cobrado después ya no lleva los días de antes', () => {
@@ -97,8 +137,9 @@ describe('días regalados (QUI-1531)', () => {
     expect(end(paid, [])).toEqual(plus(30));
     // Days given after the charge do not count as paid...
     expect(end(plus(15), [gift(15, plus(15))])).toEqual(plus(30));
-    // ...nor the ones given before it, and the paid month is still whole.
-    expect(end(plus(15), [gift(15, plus(15))], plus(10))).toEqual(plus(40));
+    // ...nor the ones given before it: the day that waited and the paid month
+    // are still whole.
+    expect(end(plus(15), [gift(15, plus(15))], plus(10))).toEqual(plus(41));
     // The new month already started.
     expect(end(paid, [], plus(3))).toEqual(plus(30));
   });
@@ -122,7 +163,7 @@ describe('días regalados (QUI-1531)', () => {
 
   it('los días de un cupón tampoco son dinero, con recompensas antes y después', async () => {
     const couponStart = new Date(start.getTime() + 20 * DAY);
-    const read = (end: Date, rewards: object[]) =>
+    const read = (end: Date, rewards: object[], at = now) =>
       readPaidPeriod(
         {
           store_subscription_rewards: { findMany: async () => rewards },
@@ -137,10 +178,13 @@ describe('días regalados (QUI-1531)', () => {
           },
         } as any,
         { id: 1, current_period_start: couponStart, current_period_end: end },
+        at,
       );
+    // The 15 given on day 1 were over before the coupon: the paid days waited.
+    const waited = { start: plus(-15), end: plus(15) };
     const before = gift(15, plus(15), new Date(start.getTime() + DAY));
-    expect(await read(plus(60), [before])).toEqual({ start, end: paid });
-    expect(await read(plus(75), [before, gift(15, plus(75))])).toEqual({ start, end: paid });
+    expect(await read(plus(60), [before])).toEqual(waited);
+    expect(await read(plus(75), [before, gift(15, plus(75))])).toEqual(waited);
     // The days that waited for a better plan are not money either...
     const better = {
       kind: 'plan_upgrade',
@@ -149,12 +193,14 @@ describe('días regalados (QUI-1531)', () => {
       period_end: plus(75),
       created_at: now,
     };
-    expect(await read(plus(75), [before, better])).toEqual({ start, end: paid });
-    // ...and one given before they waited never moved the period.
-    expect(await read(plus(60), [before, { ...better, period_end: null }])).toEqual({
-      start,
-      end: paid,
+    expect(await read(plus(75), [before, better])).toEqual(waited);
+    // ...but the paid ones waited for it too.
+    expect(await read(plus(75), [before, better], plus(20))).toEqual({
+      start: paid,
+      end: plus(30),
     });
+    // ...and one given before they waited never moved the period.
+    expect(await read(plus(60), [before, { ...better, period_end: null }])).toEqual(waited);
     // A period charged later ends elsewhere: all of it is paid.
     expect(await read(plus(90), [before])).toEqual({ start: couponStart, end: plus(90) });
   });
