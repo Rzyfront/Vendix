@@ -130,6 +130,18 @@ describeTwoStores('Documentos adjuntos del archivo histórico · Postgres (u6-14
     });
   });
 
+  it('QUI-1471 · con el prefijo en otra columna, «FV-120.pdf» es de FV-120 y nunca de POS-120', async () => {
+    await within(async (w, h) => {
+      const lines = [['Prefijo', ...SALES], ['POS', '120', ...sale(120).slice(1)], ['FV', '121', ...sale(121).slice(1)], ['FV', '122', ...sale(122).slice(1)], ['POS', '122', ...sale(122).slice(1)]];
+      const { sets } = await w.keep(h.a, [{ table: SALES_TABLE, result: out, lines }]);
+      const files = ['FV-120.pdf', 'FV-121.pdf', '121.pdf', 'FV-122.pdf'].map((name) => ({ name, data: pdf(name) }));
+      // The 122 is in both series: in doubt it waits in «Documentos sin vincular».
+      expect((await send(w, sets[0], files)).body.data).toMatchObject({ saved: 4, linked: 2, unlinked: 2 });
+      const of = async (row: number) => (await http(w).get(`${BASE}/${sets[0]}/attachments`).query({ row })).body.data.map((d: any) => d.file_name).sort();
+      expect([await of(2), await of(3)]).toEqual([[], ['121.pdf', 'FV-121.pdf']]);
+    });
+  });
+
   it('un conjunto eliminado mientras esperaba el turno responde que ya no está, sin dejar nada', async () => {
     await within(async (w, h) => {
       const { sets } = await w.keep(h.a, [{ table: SALES_TABLE, result: out, lines: [SALES, sale(1)] }]);

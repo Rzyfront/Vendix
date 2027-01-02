@@ -64,7 +64,7 @@ import type { ImportChoiceHooks, ImportChosenRow, ImportChosenScope, ImportExist
 import { IMPORT_MATCHED_OTHER_STORE, type ImportExistingHooks, type ImportHomonym, type ImportMatchRow, type ImportTogetherScope } from '../../match/import-existing.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { CONSENT_KINDS } from '../../../customers/consent/customer-consent';
-import { CONSENT_COLUMNS, CONSENT_SELECT, CustomersExistingWriter, consentCells, type CustomersChoiceService } from './customers-existing.writer';
+import { CONSENT_COLUMNS, CONSENT_SELECT, CustomersExistingWriter, consentCells, linkedCustomerItem, type CustomersChoiceService } from './customers-existing.writer';
 import {
   addressPlace,
   bringsAnotherAddress,
@@ -117,9 +117,7 @@ export interface PartyRunItem {
   after_hash: string;
 }
 
-export type PartyApplyRowResult = ImportApplyRowResult & {
-  items?: PartyRunItem[];
-};
+export type PartyApplyRowResult = ImportApplyRowResult;
 
 /** The row changed in the store between «Revisar» and the load. */
 export const PARTY_CHANGED_SINCE_PREVIEW_CODE = 'changed_since_preview';
@@ -298,7 +296,12 @@ export abstract class PartyImportTarget<
       if (!id || (!reactivate.has(id) && !rejected.has(id))) return true;
       results.set(row.id, [
         written[id]
-          ? { row_id: BigInt(row.id), status: 'updated', entity_id: id }
+          ? {
+              row_id: BigInt(row.id),
+              status: 'updated',
+              entity_id: id,
+              ...(written[id].linked ? { items: [linkedCustomerItem(id, String(written[id].before.state))] } : {}),
+            }
           : rowError(
               row,
               PARTY_CHANGED_SINCE_PREVIEW_CODE,

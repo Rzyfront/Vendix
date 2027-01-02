@@ -4,7 +4,7 @@ import { CONSENT_KINDS, changesFromPermissions, parseConsentCell, recordConsentC
 import type { CustomersService } from '../../../customers/customers.service';
 import { findDianMunicipality } from '../../../invoicing/providers/dian-direct/constants/dian-geography';
 import { changedSincePreview, chosenRowError, writeSavedUnit, type ChosenRowsWriter, type ChosenUnitPlan } from '../../apply/import-chosen-rows';
-import type { ImportApplyRowEffect, ImportApplyRowResult } from '../../apply/import-apply.types';
+import type { ImportApplyRowEffect, ImportApplyRowItem, ImportApplyRowResult } from '../../apply/import-apply.types';
 import type { ApplyCtx, RevertCtx } from '../../contracts/import-target-handler.types';
 import type { ImportRowIssue, ImportRunEffect } from '../../contracts/imports-contract';
 import { chosenValue, type ImportChosenRow, type ImportChosenScope } from '../../match/import-existing-choice';
@@ -96,7 +96,7 @@ export interface CustomersExistingDeps {
   /** The row in the words of the writer: `JURIDICA`/`NATURAL`, and the legal name of a file with one name column. */
   withPerson<R extends { data: Record<string, unknown> }>(row: R): R;
   /** Customer of another store of the organization `row` repeats, read now. */
-  otherStoreCustomer(row: ImportChosenRow, ctx: ApplyCtx): Promise<number | null>;
+  otherStoreCustomer(row: ImportChosenRow, ctx: ApplyCtx): Promise<{ id: number; active: boolean } | null>;
 }
 
 const text = (value: unknown): string | null => (isEmptyValue(value) ? null : String(value).trim());
@@ -132,6 +132,14 @@ export async function withdrawConsents(effects: readonly ImportRunEffect[], stor
       note: 'Importación deshecha',
     });
   }
+}
+
+/** Item of a customer the run added to the store; `state`: the one it had, when the run also brought it back. */
+export function linkedCustomerItem(id: number, state: string | null): ImportApplyRowItem {
+  const item = { entity: 'customers', entity_id: id, action: 'linked' as const };
+  if (state === null) return { ...item, before: null, after: null, after_hash: null };
+  const after = { state: 'active' };
+  return { ...item, before: { state }, after, after_hash: computeImportAfterHash(after, ['state']) };
 }
 
 export class CustomersExistingWriter {
@@ -216,7 +224,8 @@ export class CustomersExistingWriter {
 
   /**
    * «Actualizar» over a customer of another store of the organization: it is
-   * added to this one. None of its data is read, shown nor changed.
+   * added to this one. None of its data is read, shown nor changed; one that
+   * is archived comes back with its link, or this store would not see it.
    */
   async link(row: ImportChosenRow, ctx: ApplyCtx): Promise<ImportApplyRowResult> {
     const [result] = await writeSavedUnit([row], ctx, 'customers', async () => [await this.linkRow(row, ctx)]);
@@ -226,19 +235,23 @@ export class CustomersExistingWriter {
   private async linkRow(row: ImportChosenRow, ctx: ApplyCtx): Promise<ImportApplyRowResult> {
     if (!this.customers) throw new Error('customers service missing: chosen rows cannot be written');
     const { store_id } = ctx.snapshot;
-    const id = await this.deps.otherStoreCustomer(row, ctx);
-    if (id === null) return changedSincePreview(row);
+    const found = await this.deps.otherStoreCustomer(row, ctx);
+    if (found === null) return changedSincePreview(row);
+    const { id } = found;
     const conflict = await this.customers.findStoreLinkConflict(id, store_id);
     if (conflict) {
       return chosenRowError(row, 'other_store_conflict', 'No se puede agregar a esta tienda: aquí otro cliente ya tiene ese documento.');
     }
     const { count } = await ctx.tx.store_users.createMany({ data: [{ store_id, user_id: id }], skipDuplicates: true });
     if (count === 0) return changedSincePreview(row);
+    if (!found.active) {
+      await ctx.tx.users.updateMany({ where: { id, organization_id: ctx.snapshot.organization_id, state: 'archived' }, data: { state: 'active' } });
+    }
     return {
       row_id: BigInt(row.id),
       status: 'updated',
       entity_id: id,
-      items: [{ entity: 'customers', entity_id: id, action: 'linked', before: null, after: null, after_hash: null }],
+      items: [linkedCustomerItem(id, found.active ? null : 'archived')],
     };
   }
 

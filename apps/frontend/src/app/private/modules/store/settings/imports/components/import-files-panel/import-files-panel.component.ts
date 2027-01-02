@@ -496,7 +496,8 @@ export class ImportFilesPanelComponent {
       move: changes ? this.copy.changeDestination : comesBack ? this.copy.importSheet : null,
       moveLabel: changes ? this.copy.changeDestinationOf(name) : `${this.copy.importSheet}: ${name}`,
       moduleOptions,
-      templateRoute: deferred?.route ?? null,
+      // Gastos has no «Carga con plantilla».
+      templateRoute: table.deferred_kind === 'expenses' ? null : (deferred?.route ?? null),
     };
   }
 

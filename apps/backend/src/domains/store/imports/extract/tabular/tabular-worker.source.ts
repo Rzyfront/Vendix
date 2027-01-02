@@ -514,18 +514,32 @@ function nativeDecimalsOf(XLSX, ws, range) {
   return [...native].filter((c) => !typed.has(c));
 }
 
+/** «$-», «-»: how the accounting formats show a zero. */
+const ACCOUNTING_ZERO = /^[\s$€]*[-\u2013\u2014][\s$€]*$/;
+/** What the thousands a format leaves out divide by («#,##0,» shows 12 for 12.000). */
+function scaleOf(cell) {
+  const commas = /[#0?](,+)(?![#0?,])/.exec(String(cell.z == null ? '' : cell.z).split(';')[0]);
+  return commas ? Math.pow(1000, commas[1].length) : 1;
+}
 /**
- * The number a numeric cell shows («12.375», «$1,234.50», «19.5%» → 19.5), or
- * null when its text has no separator or does not say its value (a date). The
- * text of an .ods is the one of the system that wrote it: «12,375» too.
+ * The number a cell stores, whole and with its sign («$ 13» is 12.5 when its
+ * format hides the decimals, a «5» in red is -5, «19.5%» is 19.5), or null when
+ * its text already says it or is not that number (a date, a code). The text of
+ * an .ods is the one of the system that wrote it: «12,375» too.
  */
-function shownNumber(cell) {
+function storedNumber(XLSX, cell) {
   if (!cell || cell.t !== 'n' || typeof cell.v !== 'number' || !Number.isFinite(cell.v)) return null;
-  const shown = String(cell.w == null ? cell.v : cell.w);
-  if (shown.length > 64 || !/[.,]/.test(shown)) return null;
+  const shown = String(cell.w == null ? cell.v : cell.w).trim();
+  if (!shown || shown.length > 64) return null;
   const figure = shown.replace(/[^\d.,]/g, '').replace(/[.,]$/, '');
-  if (!/[.,]/.test(figure)) return null;
-  const value = Math.abs(cell.v) * (shown.includes('%') ? 100 : 1);
+  if (!/\d/.test(figure)) return cell.v === 0 && ACCOUNTING_ZERO.test(shown) ? 0 : null;
+  if (typeof cell.z === 'string' && XLSX.SSF.is_date(cell.z)) return null;
+  // 15 digits, the precision of a spreadsheet: 0.1 + 0.2 is 0.3.
+  const exact = (n) => (Number.isInteger(n) ? n : Number(n.toPrecision(15)));
+  const stored = exact(shown.includes('%') ? cell.v * 100 : cell.v);
+  const value = Math.abs(stored);
+  const scale = scaleOf(cell);
+  const separated = /[.,]/.test(figure);
   for (const [thousands, decimal] of [[',', '.'], ['.', ',']]) {
     const parts = figure.split(decimal);
     if (parts.length > 2) continue;
@@ -533,8 +547,9 @@ function shownNumber(cell) {
     if (whole.length > 1 && (!/^\d{1,3}$/.test(whole[0]) || whole.slice(1).some((g) => g.length !== 3))) continue;
     if (parts[1] !== undefined && !/^\d+$/.test(parts[1])) continue;
     const n = Number((whole.join('') || '0') + '.' + (parts[1] || '0'));
-    const places = (parts[1] || '').length;
-    if (Math.abs(value - n) <= 0.501 * Math.pow(10, -places) + value * 1e-12) return cell.v < 0 && n !== 0 ? -n : n;
+    const near = (of) => Math.abs(of - n) <= 0.501 * Math.pow(10, -(parts[1] || '').length) + of * 1e-12;
+    if (near(value)) return !separated && n === value && stored < 0 === /[-(\u2212]/.test(shown) ? null : stored;
+    if (scale > 1 && near(value / scale)) return stored;
   }
   return null;
 }
@@ -543,7 +558,7 @@ function numbersOf(XLSX, ws, range, from, to) {
   const out = [];
   for (let r = from; r <= to; r++) {
     for (let c = range.s.c; c <= range.e.c; c++) {
-      const n = shownNumber(data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })]);
+      const n = storedNumber(XLSX, data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })]);
       if (n !== null) out.push(r - from, c - range.s.c, n);
     }
   }

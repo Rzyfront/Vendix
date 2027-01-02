@@ -79,7 +79,9 @@ import {
 import { ODD_NAME_CODE, oddNameWarning } from '../../../bulk-import/services/surnames-first';
 import { ADDRESS_TABLE, CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, unknownCountryIssue, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
 import {
+  PARTY_WILL_REACTIVATE_CODE,
   PartyImportTargetAdapter,
+  type PartyReactivation,
   profileSynonyms,
   recomputeValidation,
   v2Outcome,
@@ -630,12 +632,48 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     });
     // A reactivated customer is updated by `applyReactivations`, not by the
     // writer: the writer's «solo puede agregarle una dirección» does not apply.
-    return this.withReactivation(
+    const back = await this.withReactivation(
       checked,
       scope,
       await this.archivedByDocument(checked, dataById),
       ['customer_exists', 'exists_in_store'],
     );
+    return this.withStoreLink(back);
+  }
+
+  /** A customer that comes back from another store joins this one too: whoever imports knows it. */
+  private async withStoreLink(validations: ImportRowValidation[]): Promise<ImportRowValidation[]> {
+    const returns = (v: ImportRowValidation) => v.existing_id && v.issues.some((issue) => issue.code === PARTY_WILL_REACTIVATE_CODE);
+    const ids = validations.flatMap((v) => (returns(v) ? [v.existing_id as number] : []));
+    if (ids.length === 0) return validations;
+    const away = await this.notInStore(ids, requestStoreId(), this.rawClient());
+    return validations.map((v) =>
+      returns(v) && away.has(v.existing_id as number)
+        ? { ...v, issues: [...v.issues, { code: 'reactivates_from_other_store', message: 'Estaba archivado en otra tienda de tu organización: se agrega también a esta, y volverá a verse activo en la otra.', severity: 'warning' as const }] }
+        : v,
+    );
+  }
+
+  /** Customers among `ids` without a link to the store. */
+  private async notInStore(ids: readonly number[], store_id: number, db: unknown): Promise<Set<number>> {
+    const here = await importScopedQueryRaw<{ user_id: number }[]>(
+      db as ExistingRawClient,
+      importScopedSql`SELECT su."user_id" FROM "store_users" su WHERE ${tenantSql({ store_id }, 'su')} AND su."user_id" = ANY(${[...new Set(ids)]}::int[])`,
+    );
+    const linked = new Set(here.map((row) => Number(row.user_id)));
+    return new Set(ids.filter((id) => !linked.has(id)));
+  }
+
+  /** One that was archived in another store also gets its link with this one: without it the store would not see it. */
+  override async applyReactivations(ids: number[], ctx: ApplyCtx): Promise<Record<number, PartyReactivation>> {
+    const written = await super.applyReactivations(ids, ctx);
+    const back = Object.keys(written).map(Number);
+    if (back.length === 0) return written;
+    const { store_id } = ctx.snapshot;
+    const away = await this.notInStore(back, store_id, ctx.tx);
+    if (away.size === 0) return written;
+    await ctx.tx.store_users.createMany({ data: [...away].map((user_id) => ({ store_id, user_id })), skipDuplicates: true });
+    return Object.fromEntries(back.map((id) => [id, away.has(id) ? { ...written[id], linked: true as const } : written[id]]));
   }
 
   /**
@@ -1106,7 +1144,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
    * Customer of another store of the organization a row repeats, by its
    * document or email, looked for again: the preview never says which one.
    */
-  async otherStoreCustomer(row: ImportMatchRow, ctx: ApplyCtx): Promise<number | null> {
+  async otherStoreCustomer(row: ImportMatchRow, ctx: ApplyCtx): Promise<{ id: number; active: boolean } | null> {
     const document = rowDocument(row.data);
     const email = textKey(row.data.email);
     const found = await readExistingCustomers(ctx.tx as unknown as ExistingRawClient, loadReadScope(ctx), {
@@ -1115,8 +1153,11 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
       names: [],
     });
     const away = [...partiesWithDocument(found.document, document), ...candidatesOf(found.email, [email])];
-    const ids = [...new Set(away.map((customer) => customer.id))];
-    return ids.length === 1 && away.every((customer) => !customer.here && customer.active) ? ids[0] : null;
+    if (away.length === 0 || away.some((customer) => customer.here)) return null;
+    // An archived one only counts when nobody active has those keys.
+    const alive = away.filter((customer) => customer.active);
+    const ids = [...new Set((alive.length > 0 ? alive : away).map((customer) => customer.id))];
+    return ids.length === 1 ? { id: ids[0], active: alive.length > 0 } : null;
   }
 
   /**
@@ -1267,7 +1308,11 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return signals.filter((signal) => signal.reason !== 'already_reverted');
   }
 
-  /** Removes the link the run created; the customer is not touched. */
+  /**
+   * Removes the link the run created. The customer is not touched, unless the
+   * run also brought it back from the archive: it returns there while nobody
+   * deactivated it since nor another store added it.
+   */
   protected override async revertLinked(
     item: ImportRunItemV2,
     ctx: RevertCtx,
@@ -1279,6 +1324,16 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
         user: organizationWhere() as Prisma.usersWhereInput,
       },
     });
+    const state = item.before?.state;
+    if (count > 0 && state !== undefined && CUSTOMER_INACTIVE_STATES.includes(String(state))) {
+      const added = await ctx.tx.store_users.count({ where: { user_id: item.entity_id as number, createdAt: { gt: new Date(item.applied_at) } } });
+      if (added === 0) {
+        await ctx.tx.users.updateMany({
+          where: { id: item.entity_id as number, state: 'active', ...(customerTenantWhere() as Prisma.usersWhereInput) },
+          data: { state: String(state) as Prisma.usersUpdateManyMutationInput['state'] },
+        });
+      }
+    }
     return count > 0
       ? v2Outcome(item.id, 'reverted')
       : v2Outcome(item.id, 'reverted', 'already_reverted');

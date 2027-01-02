@@ -66,8 +66,9 @@ export function attachmentFigure(fileName: string): { prefix: string; figure: st
 function sameFigure(fileName: string, known: ReadonlyMap<string, readonly AttachmentNumber[]>): AttachmentNumber[] {
   const said = attachmentFigure(fileName);
   if (!said) return [];
-  return [...known.values()].flat().filter(({ key }) => {
-    const [, prefix, figure] = /^([A-Z]*)0*([1-9]\d*)$/.exec(key) ?? [];
+  return [...new Set([...known.values()].flat())].filter(({ key, prefixes }) => {
+    const [, written, figure] = /^([A-Z]*)0*([1-9]\d*)$/.exec(key) ?? [];
+    const prefix = written || wordsOf(prefixes?.[0] ?? '').join('');
     return figure === said.figure && !NOT_SALE_PREFIX.test(prefix) && (said.prefix === '' || prefix === '' || prefix === said.prefix);
   });
 }
@@ -77,12 +78,25 @@ export interface AttachmentNumber {
   key: string;
   /** Third parties of the rows with that number: with several, nobody knows whose the file is. */
   parties: number;
+  /** What the rows with that number have in the column of the prefix; `null` = nothing. */
+  prefixes?: readonly (string | null)[];
+}
+
+/** «FV-120.pdf» is not the 120 of «POS»; «120.pdf» may be of either, when only one has it. */
+function isOfItsPrefix(fileName: string, { key, prefixes = [null] }: AttachmentNumber, keys: readonly string[]): boolean {
+  if (prefixes.length !== 1) return false;
+  if (prefixes[0] === null) return true;
+  const said = wordsOf(attachmentStem(fileName)).filter((word) => !PLAIN_WORDS.has(word)).join('');
+  return said === key || keys.includes(wordsOf(prefixes[0]).join('') + key);
 }
 
 /** The only number of `known` that name is of, or `null`. */
 export function linkAttachment(fileName: string, known: ReadonlyMap<string, readonly AttachmentNumber[]>, isSales = false): string | null {
-  const written = attachmentNumberKeys(fileName, isSales).flatMap((key) => known.get(key) ?? []);
-  const found = written.length > 0 || !isSales ? written : sameFigure(fileName, known);
+  const keys = attachmentNumberKeys(fileName, isSales);
+  const numbers = [...new Set(keys.flatMap((key) => known.get(key) ?? []))];
+  const written = numbers.filter((number) => isOfItsPrefix(fileName, number, keys));
+  // A number in two series is written the same in both: nobody knows in which of them the file goes.
+  const found = written.length > 0 || !isSales ? written : sameFigure(fileName, known).filter(({ prefixes }) => (prefixes?.length ?? 1) === 1);
   const stem = wordsOf(attachmentStem(fileName)).join(' ');
   // «FV-10482_1» with FV-10482 and FV-10482-1 both there: the one written just like that.
   const same = found.filter(({ number }) => wordsOf(number).join(' ') === stem);

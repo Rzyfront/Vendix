@@ -39,6 +39,7 @@ import {
 } from '../contracts/imports-contract';
 import type { ImportApplyRowResult } from '../apply/import-apply.types';
 import type { ExistingRawClient } from '../match/import-existing.reader';
+import { computeImportAfterHash } from './bulk-import-target.adapter';
 import { createdInWindow, keepEvidence, pageAttempts, type AdoptedRows, type ImportAdoptionHook, type ImportOriginals, type InterruptedRows } from '../match/import-interrupted';
 import {
   cellText,
@@ -119,6 +120,12 @@ const CONTRACT_TYPES: Readonly<Record<string, string>> = {
   aprendiz: 'apprentice',
   'contrato de aprendizaje': 'apprentice',
   apprentice: 'apprentice',
+  'obra o labor': 'obra_labor',
+  'obra labor': 'obra_labor',
+  'obra y labor': 'obra_labor',
+  'por obra o labor': 'obra_labor',
+  'contrato por obra o labor': 'obra_labor',
+  'contrato de obra o labor': 'obra_labor',
 };
 
 /** Contract types without the minimum wage floor (fees, SENA support). */
@@ -140,7 +147,7 @@ export const EMPLOYEE_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'document_type', label: 'Tipo de documento', type: 'enum', required: false, synonyms: ['tipo documento', 'tipo de documento', 'tipo de identificación', 'tipo id', 'document type'], enum_values: [...DOCUMENT_TYPES], examples: ['CC'], description: 'Si falta, cédula de ciudadanía (CC)' },
   { key: 'document_number', label: 'Número de documento', type: 'document', required: true, synonyms: ['documento', 'número documento', 'numero documento', 'cédula', 'cedula', 'identificación', 'identificacion', 'document number'], max_length: 50 },
   { key: 'hire_date', label: 'Fecha de ingreso', type: 'date', required: false, synonyms: ['fecha ingreso', 'fecha de ingreso', 'fecha contratación', 'fecha contratacion', 'hire date'], description: 'Si falta en un empleado nuevo, se usa la fecha de hoy' },
-  { key: 'contract_type', label: 'Tipo de contrato', type: 'string', required: false, synonyms: ['tipo contrato', 'tipo de contrato', 'contrato', 'contract type'], examples: ['Indefinido', 'Término fijo', 'Prestación de servicios', 'Aprendiz'] },
+  { key: 'contract_type', label: 'Tipo de contrato', type: 'string', required: false, synonyms: ['tipo contrato', 'tipo de contrato', 'contrato', 'contract type'], examples: ['Indefinido', 'Término fijo', 'Obra o labor', 'Prestación de servicios', 'Aprendiz'] },
   { key: 'base_salary', label: 'Salario base', type: 'money', required: false, synonyms: ['salario', 'salario base', 'sueldo', 'sueldo básico', 'base salary'], description: 'Obligatorio para empleados nuevos' },
   { key: 'payment_frequency', label: 'Frecuencia de pago', type: 'string', required: false, synonyms: ['frecuencia pago', 'frecuencia de pago', 'periodicidad', 'payment frequency'], examples: ['Mensual', 'Quincenal', 'Semanal'] },
   { key: 'position', label: 'Cargo', type: 'string', required: false, synonyms: ['cargo', 'puesto', 'position'], max_length: 100 },
@@ -183,6 +190,12 @@ export const EMPLOYEE_TRACKED_COLUMNS = [
 ] as const;
 
 const TRACKED = new Set<string>(EMPLOYEE_TRACKED_COLUMNS);
+
+/** What the item of an employee that came back after an undo covers: its status goes back too. */
+const REACTIVATED_COLUMNS: readonly string[] = [...EMPLOYEE_TRACKED_COLUMNS, 'status'];
+
+/** The load brought back an employee an undo had left inactive. */
+const isReactivation = (item: ImportRunItem): boolean => item.action === 'updated' && item.before?.status === 'inactive';
 
 /** Employees are organization records (multi-store through `employee_stores`). */
 export const EMPLOYEE_ENTITY_TABLE: ProbeEntityTable = {
@@ -481,6 +494,8 @@ interface ExistingEmployee {
   in_store: boolean;
   /** Linked to the store but the employee or its link is not active (e.g. after an undo). */
   inactive_in_store?: boolean;
+  /** Created by an import of this store whose undo left it inactive: loading it again brings it back. */
+  undone?: boolean;
   first_name: string;
   last_name: string;
   hire_date: Date;
@@ -615,7 +630,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     if (rawContract) {
       const contract = CONTRACT_TYPES[looseKey(rawContract)];
       if (contract) set('contract_type', contract, 'contract_type');
-      else issues.push(issue('contract_type', 'invalid', `«${rawContract}» no es un tipo de contrato que se pueda cargar (indefinido, término fijo, prestación de servicios o aprendiz)`));
+      else issues.push(issue('contract_type', 'invalid', `«${rawContract}» no es un tipo de contrato que se pueda cargar (indefinido, término fijo, obra o labor, prestación de servicios o aprendiz)`));
     } else {
       set('contract_type', existing?.contract_type ?? 'indefinite');
     }
@@ -692,7 +707,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     }
     if (isUser) {
       if (existing) {
-        issues.push(issue('is_user', 'access_only_new', 'El acceso al sistema solo se crea para empleados nuevos; este empleado ya existe', 'warning'));
+        issues.push(issue('is_user', 'access_only_new', existing.undone ? 'El empleado se reactiva, pero su acceso al sistema no: dáselo desde Usuarios' : 'El acceso al sistema solo se crea para empleados nuevos; este empleado ya existe', 'warning'));
       } else if (!email) {
         issues.push(issue('email', 'required', 'Para crear el acceso al sistema se requiere el correo'));
       } else {
@@ -759,13 +774,15 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       if (scope.movement === 'update' && !current) {
         issues.push(issue('document_number', 'not_found_for_update', 'No existe un empleado con este documento para actualizar'));
       }
-      if (scope.movement === 'create' && current?.in_store) {
+      // What an undo withdrew comes back with the next load, as customers and suppliers do.
+      const undone = !!current?.in_store && !!current.undone;
+      if (scope.movement === 'create' && current?.in_store && !undone) {
         issues.push(issue('document_number', 'exists_in_store', 'Ya existe un empleado con este documento; para cambiar sus datos usa «Actualizar»'));
       }
-      // An undo leaves the employee inactive; loading it again updates its
-      // data but never reactivates it, so the owner has to know.
-      if (current?.in_store && current.inactive_in_store) {
-        issues.push(issue('document_number', 'inactive_in_store', 'Este empleado está inactivo en la tienda (por ejemplo, porque se deshizo una importación): la carga actualiza sus datos pero no lo reactiva; reactívalo desde Nómina', 'warning'));
+      if (undone) {
+        issues.push(issue('document_number', 'will_reactivate', 'Se reactivará: este empleado quedó inactivo al deshacer una importación. Se guardan los datos de la fila; lo que la fila no trae queda como estaba', 'warning'));
+      } else if (current?.in_store && current.inactive_in_store) {
+        issues.push(issue('document_number', 'inactive_in_store', 'Este empleado está inactivo o retirado en la tienda: la carga actualiza sus datos, pero no lo vuelve a activar', 'warning'));
       }
       if (
         floor !== null &&
@@ -913,7 +930,10 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
             WHERE es."employee_id" = e."id" AND es."store_id" = ${tenant.store_id}) AS in_store,
           EXISTS (SELECT 1 FROM "employee_stores" es
             WHERE es."employee_id" = e."id" AND es."store_id" = ${tenant.store_id}
-              AND (e."status"::text <> 'active' OR es."status"::text <> 'active')) AS inactive_in_store
+              AND (e."status"::text <> 'active' OR es."status"::text <> 'active')) AS inactive_in_store,
+          (e."status"::text = 'inactive' AND EXISTS (SELECT 1 FROM "import_run_items" gone
+            WHERE gone."entity" = 'employees' AND gone."entity_id" = e."id" AND ${tenantSql({ store_id: tenant.store_id }, 'gone')}
+              AND gone."action" IN ('created', 'provisioned') AND gone."revert_status" = 'reverted')) AS undone
         FROM "employees" e
         WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')}
           AND regexp_replace(lower(e."document_number"), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ANY(${unique}::text[])
@@ -971,6 +991,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
 
     const results = new Map<number, ApplyRowResult>();
     const pending: { row: ImportStagingRow; dto: BulkEmployeeItemDto }[] = [];
+    const undone = new Set<number>();
     for (const row of stagingRows) {
       const rowId = BigInt(row.id);
       if (row.action === 'skip' || row.status === 'excluded') {
@@ -1003,7 +1024,9 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         continue;
       }
       pending.push({ row, dto: parsed.dto as BulkEmployeeItemDto });
+      if (current?.undone) undone.add(current.id);
     }
+    const withdrawn = await this.readColumns([...undone], REACTIVATED_COLUMNS, ctx);
 
     const attempts = pending.some(({ dto }) => dto.is_user) ? await pageAttempts(pending[0].row.table_id, ctx) : [];
     // Said before the writer touches them: a page that is cut leaves no receipt.
@@ -1034,7 +1057,37 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         results.set(row.id, this.toApplyResult(row, written[j], left, doubtful));
       });
     }
+    await this.reactivate(results, withdrawn, ctx);
     return stagingRows.map((row) => results.get(row.id) as ApplyRowResult);
+  }
+
+  /**
+   * Employees an undo had left inactive, once the writer saved their rows: it
+   * never touches the status. Their item keeps it, so undoing this load leaves
+   * them inactive again.
+   */
+  private async reactivate(
+    results: Map<number, ApplyRowResult>,
+    withdrawn: Readonly<Record<number, Record<string, unknown>>>,
+    ctx: ApplyCtx,
+  ): Promise<void> {
+    const { store_id, organization_id } = ctx.snapshot;
+    const back = [...results].flatMap(([row, result]) =>
+      result.status === 'updated' && typeof result.entity_id === 'number' && withdrawn[result.entity_id] ? [{ row, result, id: result.entity_id }] : [],
+    );
+    if (back.length === 0) return;
+    const ids = back.map(({ id }) => id);
+    await ctx.tx.employees.updateMany({ where: { id: { in: ids }, organization_id, status: 'inactive' }, data: { status: 'active' } });
+    await ctx.tx.employee_stores.updateMany({ where: { employee_id: { in: ids }, store_id }, data: { status: 'active' } });
+    const now = await this.readColumns(ids, REACTIVATED_COLUMNS, ctx);
+    for (const { row, result, id } of back) {
+      const after = now[id];
+      results.set(row, {
+        ...result,
+        reactivated: true,
+        items: [{ entity: this.key, entity_id: id, action: 'updated', before: withdrawn[id], after, after_hash: computeImportAfterHash(after, REACTIVATED_COLUMNS) }],
+      } as ImportApplyRowResult);
+    }
   }
 
   private toApplyResult(
@@ -1353,7 +1406,10 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     ctx: ApplyCtx,
   ): Promise<Record<number, object>> {
     const requested = fields.filter((f) => TRACKED.has(f));
-    const columns = [...new Set(requested.length > 0 ? requested : EMPLOYEE_TRACKED_COLUMNS)];
+    return this.readColumns(ids, [...new Set(requested.length > 0 ? requested : EMPLOYEE_TRACKED_COLUMNS)], ctx);
+  }
+
+  private async readColumns(ids: number[], columns: readonly string[], ctx: ApplyCtx): Promise<Record<number, Record<string, unknown>>> {
     const unique = [...new Set(ids)].filter((id) => Number.isSafeInteger(id));
     if (unique.length === 0) return {};
     const select: Record<string, true> = { id: true };
@@ -1364,7 +1420,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       where: { id: { in: unique }, organization_id: ctx.snapshot.organization_id },
       select,
     })) as Record<string, unknown>[];
-    const out: Record<number, object> = {};
+    const out: Record<number, Record<string, unknown>> = {};
     for (const record of found) {
       const values: Record<string, unknown> = {};
       for (const column of columns) values[column] = jsonSafe(record[column]);
@@ -1398,6 +1454,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const asProvisioned = provisioning.map((item) => ({ ...item, action: 'provisioned' as const }));
     const asCreated = provisioning.map((item) => ({ ...item, action: 'created' as const }));
     const updated = probed.filter((item) => item.action === 'updated');
+    // Nothing used it while it was inactive: whatever does now came after this load.
+    const broughtBack = updated.filter(isReactivation).map((item) => ({ ...item, action: 'created' as const }));
     const unknown = probed
       .filter((item) => !isProvisioning(item) && item.action !== 'updated')
       .map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
@@ -1411,14 +1469,28 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       probe.windowExpired(items),
       await probe.notFound([...provisioning, ...updated], EMPLOYEE_ENTITY_TABLE),
       await probe.provisioned(asProvisioned),
-      await probe.createdDependents(asCreated, {
+      await probe.createdDependents([...asCreated, ...broughtBack], {
         entity_table: EMPLOYEE_ENTITY_TABLE,
         dependents: EMPLOYEE_DEPENDENTS,
       }),
       await this.laterAccess(provisioning, probe.run, ctx),
-      await probe.changedAfterImport(updated, EMPLOYEE_ENTITY_TABLE),
+      // Somebody corrected their salary or retired them: the undo does not take that away.
+      await probe.changedAfterImport([...updated, ...asCreated.filter((item) => item.after_hash !== null)], EMPLOYEE_ENTITY_TABLE),
+      await this.terminated(provisioning, probe.run, ctx),
     );
     return { probe, blocks };
+  }
+
+  /** Employees of the run somebody retired afterwards: an undo would turn «retirado» into «inactivo». */
+  private async terminated(items: ImportRunItem[], run: { organization_id: number }, ctx: RevertCtx): Promise<LaterActivity[]> {
+    const ids = items.flatMap((item) => (item.entity_id !== null ? [item.entity_id] : []));
+    if (ids.length === 0) return [];
+    const found = await ctx.tx.employees.findMany({
+      where: { id: { in: ids }, organization_id: run.organization_id, status: 'terminated' },
+      select: { id: true },
+    });
+    const gone = new Set(found.map(({ id }) => id));
+    return items.filter((item) => gone.has(item.entity_id as number)).map((item) => ({ item_id: item.id, reason: 'changed_after_import' as const }));
   }
 
   /**
@@ -1633,6 +1705,13 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     }
     if (Object.keys(data).length === 0) {
       return { item_id: item.id, status: 'failed', message_key: 'imports.revert.failed' };
+    }
+    if (isReactivation(item)) {
+      data.status = 'inactive';
+      await ctx.tx.employee_stores.updateMany({
+        where: { employee_id: item.entity_id as number, store_id: scope.store_id },
+        data: { status: 'inactive' },
+      });
     }
     const { count } = await ctx.tx.employees.updateMany({
       where: { id: item.entity_id as number, organization_id: scope.organization_id },

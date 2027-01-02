@@ -241,6 +241,22 @@ describe('Índice de una fila archivada (u6-02)', () => {
       expect(read(kind, headers, row).document_number).toBe(number);
     });
 
+    /** Como dueño que trae sus ventas, quiero encontrarlas por número de factura aunque la hoja diga «Tipo documento». */
+    it.each<[string[], string[], { number: string | null; prefix: string | null; person: string | null; total: string }]>([
+      [['Tipo Documento', 'Prefijo', 'Número Documento', 'Fecha', 'Tercero Externo', 'Nombre', 'Vlr. Total'], ['FV', 'FE', '120', '2025-03-01', 'Ana Ruiz', 'Ana Ruiz', '100'], { number: '120', prefix: 'FE', person: null, total: '100.0000' }],
+      [['Encab: Tipo Documento', 'Encab: Prefijo', 'Encab: Documento Número', 'Encab: Fecha', 'Encab: Tercero Externo', 'Encab: Total'], ['FV', 'FE', '120', '2025-03-01', 'Ana Ruiz', '100'], { number: '120', prefix: 'FE', person: null, total: '100.0000' }],
+      [['Tipo documento', 'No. documento', 'NIT', 'Total'], ['Factura de venta', '10452345', '900123456', '100'], { number: '10452345', prefix: null, person: '900123456', total: '100.0000' }],
+      [['Prefijo', 'No. documento', 'Cliente', 'Total'], ['FE', '120', 'Ana Ruiz', '100'], { number: '120', prefix: 'FE', person: null, total: '100.0000' }],
+      // The type is of the person: the number too, also next to a «Prefijo».
+      [['Tipo documento', 'Prefijo', 'No. documento', 'Total'], ['CC', 'FE', '52123456', '100'], { number: null, prefix: null, person: '52123456', total: '100.0000' }],
+      // «CE» is a comprobante de egreso and a cédula de extranjería.
+      [['Tipo documento', 'No. documento', 'Total'], ['CE', '52123456', '100'], { number: null, prefix: null, person: '52123456', total: '100.0000' }],
+    ])('%j · %j: número, prefijo, documento de la persona y total', (headers, row, { number, prefix, person, total }) => {
+      const found = read('historical_sales', headers, row);
+      expect(found).toMatchObject({ document_number: number, document_prefix: prefix, document_hmac: person === null ? null : hmac(person), total });
+      if (row.includes('Ana Ruiz')) expect(found.name_hmacs).not.toBeNull();
+    });
+
     it('un «No. documento» sin el NIT en la fila sigue siendo el documento de la persona', () => {
       expect(read('historical_sales', ['No. documento', 'NIT', 'Total'], ['52123456', '', '100']).document_hmac).toBe(hmac('52123456'));
     });

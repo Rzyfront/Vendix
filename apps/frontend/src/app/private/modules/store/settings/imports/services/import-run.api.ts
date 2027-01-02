@@ -109,17 +109,6 @@ export class ImportRunApi {
       .pipe(map((res) => res.data));
   }
 
-  /**
-   * Removes the «Desde: <módulo>» hint (`context_hint: null`, §14.4). Pending
-   * backend endpoint: no unit of the ODD owns `PATCH store/imports/:public_id`
-   * yet (u5-01 BLOQUEO).
-   */
-  patch(publicId: string, body: { context_hint: null }): Observable<ImportRunView> {
-    return this.http
-      .patch<ApiEnvelope<ImportRunView>>(`${this.base}/${encodeURIComponent(publicId)}`, body)
-      .pipe(map((res) => res.data));
-  }
-
   analyze(publicId: string, revision: number): Observable<{ revision: number; status: ImportRunStatus }> {
     return this.http
       .post<ApiEnvelope<{ revision: number; status: ImportRunStatus }>>(

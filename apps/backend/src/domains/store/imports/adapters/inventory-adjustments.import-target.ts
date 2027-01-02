@@ -414,6 +414,8 @@ const APPROVAL_ERROR_CODES: ReadonlySet<string> = new Set([
 
 const COST_WARNING =
   'El costo no se carga: un conteo o un ajuste usa el que ya tiene el producto. Cambia con una compra';
+const NO_STOCK_COST_WARNING =
+  'Sin existencias no se carga inventario, así que este costo no se guarda. Ponlo en la hoja de productos';
 const BATCH_WARNING =
   'El lote y el vencimiento no se cargan en esta versión; el stock entra sin lote';
 /** Existencias de un producto ya cargado: since O2 the person can count it from Revisar. */
@@ -1190,8 +1192,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, Im
       issues.push(issue('quantity', 'required', 'La cantidad es obligatoria'));
     } else if (quantity === 'invalid' || !Number.isInteger(quantity)) {
       issues.push(issue('quantity', 'invalid', 'La cantidad debe ser un número entero'));
-    } else if (movement === 'initial_stock' && quantity <= 0) {
-      issues.push(issue('quantity', 'invalid', 'El stock inicial debe ser mayor que 0'));
+    } else if (movement === 'initial_stock' && quantity < 0) {
+      issues.push(issue('quantity', 'invalid', 'El stock inicial no puede ser negativo'));
     } else if (movement === 'stock_count' && quantity < 0) {
       issues.push(issue('quantity', 'invalid', 'La cantidad contada no puede ser negativa'));
     } else if (movement === 'stock_adjustment' && quantity === 0) {
@@ -1200,6 +1202,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, Im
     const unitCost = number(data.unit_cost);
     if (unitCost === 'invalid' || (typeof unitCost === 'number' && unitCost < 0)) {
       issues.push(issue('unit_cost', 'invalid', 'El costo debe ser un monto mayor o igual a 0'));
+    }
+    if (movement === 'initial_stock' && quantity === 0 && typeof unitCost === 'number' && unitCost > 0) {
+      issues.push(issue('unit_cost', 'ignored', NO_STOCK_COST_WARNING, 'warning'));
     }
     if (typeof unitCost === 'number' && unitCost > 0 && movement !== 'initial_stock') {
       issues.push(issue('unit_cost', 'ignored', COST_WARNING, 'warning'));
@@ -1526,6 +1531,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, Im
     };
     const description = (fallback: string) => parsed.description ?? fallback;
     if (movement === 'initial_stock') {
+      // Nothing to load: the product is already without stock.
+      if (parsed.quantity === 0 && current === 0) return { skip: 'Sin existencias: no hay nada que cargar' };
       if (current === 0) {
         return {
           dto: {

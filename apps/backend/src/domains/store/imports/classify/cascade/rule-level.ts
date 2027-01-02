@@ -428,6 +428,9 @@ const PARTY_SHEET_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
   customers: /\b(clientes?|customers?)\b/,
 };
 
+/** «Proveedor», «Precio proveedor»: what a list of products also says of each one. */
+const OF_THE_GOODS = /^((precio|costo|valor|codigo|cod|referencia|ref) (de |del )?)?(proveedor|supplier|vendor)$/;
+
 /** Fields only one of the two parties identifies itself with. The rest («Contacto», «Notas») says nothing about which one it is. */
 const PARTY_OWN_FIELDS: Partial<Record<ImportTargetKey, string>> = { suppliers: 'code', customers: 'last_name' };
 
@@ -461,7 +464,7 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
   if (best.key === 'employees') return partyInSheetName(names, live, best) ?? undefined;
   if (!PARTY_SHEET_NAMES[best.key]) return undefined;
   // «Productos: Código, Nombre» has no price, and it is still not a list of persons.
-  if (namesGoods(names[0]) && !live.some((c) => isProductTarget(c.key) && isStrongCandidate(c)) && !names.some((name) => Object.values(PARTY_SHEET_NAMES).some((party) => party!.test(headerKey(name))))) return null;
+  if (namesGoods(names[0]) && !live.some((c) => isProductTarget(c.key) && isStrongCandidate(c)) && !names.some((name) => Object.values(PARTY_SHEET_NAMES).some((party) => party!.test(headerKey(name)) && !OF_THE_GOODS.test(headerKey(name))))) return null;
   if (best.key === 'customers' && (isListOfOthers(names[0]) || files.some((file) => isFileOfOthers(file) && !isNamedLikeOthers(file))) && !names.some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name)))) return null;
   const byTitle = partyInSheetName(names, live, best);
   if (byTitle) return byTitle;

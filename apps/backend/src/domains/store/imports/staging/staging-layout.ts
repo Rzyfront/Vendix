@@ -1,10 +1,11 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
-import type { FieldSpec, FieldSpecType } from '../contracts/imports-contract';
+import type { FieldSpec, FieldSpecType, ImportRowIssue } from '../contracts/imports-contract';
 import { decimalReading, separatorUsesOf, type SeparatorUse } from '../normalize/semantic-types';
 import { isUnitNotField } from '../normalize/unit-columns';
 import {
   cellText,
+  isDashZero,
   isDateText,
   isNumericText,
   parseCommaDecimalNumber,
@@ -680,6 +681,9 @@ const GROUP_CODE_FIELDS: ReadonlySet<string> = new Set(['sku', 'category_names',
 /** «Stock mínimo», «Cantidad máxima», «Punto de reorden»: a limit, never how many there are. */
 const STOCK_LIMIT = /\b(minim[oa]s?|maxim[oa]s?|min|max|reorden|reposicion|seguridad)\b/;
 const COUNT_FIELDS: ReadonlySet<string> = new Set(['stock_quantity', 'quantity']);
+/** Fields of money or of how many. */
+const FIGURE_FIELD = /(^|_)(price|cost|amount|quantity|balance|total|salary|weight)(_|$)/;
+const PHONE_TITLE = /\b(telefonos?|tel|tlf|tfno|celular(es)?|cel|movil|whatsapp|phone|mobile)\b/;
 
 /**
  * Whether a column may be the rate of a purchase. One of the consumption tax is
@@ -692,6 +696,13 @@ const COUNT_FIELDS: ReadonlySet<string> = new Set(['stock_quantity', 'quantity']
 export function takesColumn(header: string, field: string, headers: readonly string[], cells: readonly string[] = []): boolean {
   if (isUnitNotField(header, field, cells)) return false;
   if (!takesPersonName(header, field, headers)) return false;
+  const key = headerKey(header);
+  // «Fecha última compra» is a day: never the cost, the price nor how many there are.
+  if (FIGURE_FIELD.test(field) && /^(fecha|date|dia)\b/.test(key)) return false;
+  // «Precio proveedor» is money, not how the supplier is called.
+  if (field === 'name' && /^(precio|costo|valor)\b.*\b(proveedor(es)?|supplier)\b/.test(key)) return false;
+  // «Contacto» may be who answers: next to «Teléfono», or with names below, it is no phone.
+  if (field === 'phone' && /^(persona (de )?)?contacto$/.test(key) && (headers.some((h) => h !== header && PHONE_TITLE.test(headerKey(h))) || cells.some((cell) => /\p{L}{2}/u.test(cell) && !/\d/.test(cell)))) return false;
   if (COUNT_FIELDS.has(field) && STOCK_LIMIT.test(headerKey(header))) return false;
   // «Salario anterior» next to «Salario actual»: the other one is it.
   if (field === 'base_salary' && isOtherSalary(header)) return !headers.some((h) => SALARY_TITLE.test(headerKey(h)) && !isOtherSalary(h));
@@ -701,7 +712,6 @@ export function takesColumn(header: string, field: string, headers: readonly str
   // «Fecha contrato» is a day, not a kind of contract.
   if (field === 'contract_type' && /\bfecha\b/.test(headerKey(header))) return false;
   if (field !== 'tax_rate') return true;
-  const key = headerKey(header);
   if (/\biva\b/.test(key) || !/\b(inc|impo ?consumo|consumo)\b/.test(key)) return true;
   return CONSUMPTION_TAX.test(key) && RATE_TITLE.test(key) && !IN_MONEY.test(header) && !headers.some(namesVat);
 }
@@ -833,6 +843,7 @@ export function cellForField(value: string, field: FieldReading | undefined, wri
  * reports the latter.
  */
 function figureText(text: string, field: FieldReading): string {
+  if (isDashZero(text)) return '0';
   const unit = field.unit ?? (field.type === 'number' || field.type === 'integer' ? 'und' : null);
   const figure = unit && parseQuantityCell(text)?.unit === unit ? text.replace(/[^\d]+$/, '') : text;
   const value = parseNumberCell(figure);
@@ -860,6 +871,50 @@ export function rowData(
     data[field] = reading && FIGURE_TYPES.includes(reading.type) ? figureText(text, reading) : text;
   }
   return data;
+}
+
+/** What a cell shows is not what it stores: the person has to know which one is loaded. */
+export const SHOWN_NUMBER_CODE = 'number_shown_differs';
+
+/** Less than this is not even saved: «1.234,57» for 1234,567 says the same money. */
+const SAME_MONEY = 0.005;
+
+/**
+ * Figures of a row that load another number than the one the sheet shows: the
+ * format of the cell hides its decimals or its sign, or a text says «-» for zero.
+ */
+export function shownNumberNotices(
+  raw: StagingRaw,
+  layout: CompiledLayout,
+  columns: readonly (Pick<StagingColumn, 'ref' | 'field'> & { header?: string })[],
+  fields: ReadonlyMap<string, FieldReading>,
+): ImportRowIssue[] {
+  if (layout.merges.length) return [];
+  const out: ImportRowIssue[] = [];
+  const seen = new Set<string>();
+  for (const { ref, field, header } of columns) {
+    const type = field ? fields.get(field)?.type : undefined;
+    const stored = raw.cells[Number(ref)];
+    if (!field || !stored || !type || !FIGURE_TYPES.includes(type) || seen.has(field)) continue;
+    seen.add(field);
+    if (raw.edits?.[ref] !== undefined || layout.splits.some((op) => columnRef(op.col) === ref)) continue;
+    const shown = raw.file?.[ref] ?? stored;
+    const notice = (message: string) => out.push({ field, code: SHOWN_NUMBER_CODE, message, severity: 'warning' });
+    const where = header ? `«${header}»` : 'La celda';
+    if (!raw.native?.includes(ref)) {
+      if (isDashZero(shown)) notice(`${where} dice «${shown}»: se carga como 0. Si no es cero, corrígelo.`);
+      continue;
+    }
+    const value = parseNumberCell(figureAndUnit(stored)[0]);
+    if (value === null || isDashZero(shown)) continue;
+    const [figure] = figureAndUnit(shown);
+    const room = type === 'money' ? SAME_MONEY : Math.abs(value) * 1e-9;
+    const readings = [parseRenderedNumber(figure), parseCommaDecimalNumber(figure), parseNumberCell(figure)];
+    if (readings.some((reading) => reading !== null && Math.abs(reading - value) <= room)) continue;
+    const text = value.toLocaleString('es-CO', { maximumFractionDigits: 6 });
+    notice(`${where} muestra «${shown}», pero el archivo guarda ${text}: se carga ${text}.`);
+  }
+  return out;
 }
 
 /** Separator of the parts of a composite match key (accepted by Postgres `text` and `jsonb`). */

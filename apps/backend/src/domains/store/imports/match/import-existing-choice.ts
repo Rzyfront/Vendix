@@ -154,7 +154,9 @@ export function applyExistingChoice(verdict: SkipVerdict, choice: ImportExisting
   if (otherStore) {
     if (choice === 'replace') return kept;
     return chosen(verdict, 'update', {
-      message: 'Ya existe en otra tienda de tu organización. Se agrega a esta tienda sin cambiar ni mostrar sus datos.',
+      message: verdict.archived
+        ? 'Ya existe y está archivado en otra tienda de tu organización. Se reactiva y se agrega a esta tienda sin cambiar ni mostrar sus datos; también volverá a verse activo en la otra.'
+        : 'Ya existe en otra tienda de tu organización. Se agrega a esta tienda sin cambiar ni mostrar sus datos.',
     });
   }
   // The module of Suppliers does not let this store edit it either.

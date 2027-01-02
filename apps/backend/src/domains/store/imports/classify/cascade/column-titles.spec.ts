@@ -47,6 +47,10 @@ const SHEETS: [sheet: string, target: ImportTargetKey, columns: Column[]][] = [
     (title): [string, ImportTargetKey, Column[]] => ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Costo sin IVA', '1000', 'cost_price'], [title, '190', null]]],
   ),
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Código categoría', '07', null]]],
+  // Una fecha nunca es el costo, y «Precio proveedor» no es un nombre (r12)
+  ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Fecha última compra', '15/03/2026', null], ['Costo sin IVA', '3000', 'cost_price']]],
+  ['Clientes', 'customers', [['Cliente', 'Ana Ruiz', 'full_name'], ['Cédula', '1090000900', 'document_number'], ['Contacto', 'Luis Paz', null], ['Teléfono', '3005550090', 'phone']]],
+  ['Clientes', 'customers', [['Cliente', 'Ana Ruiz', 'full_name'], ['Cédula', '1090000900', 'document_number'], ['Contacto', '3005550090', 'phone']]],
   // Personas
   ...(['Código cliente', 'Id cliente', 'Tipo de cliente', 'Cliente desde'] as const).map(
     (title): [string, ImportTargetKey, Column[]] => ['Clientes', 'customers', [[title, 'C001', null], ['Nombre o razón social', 'Ana Ruiz', 'full_name'], ['NIT', '52123456', 'document_number'], ['Teléfono', '3005550090', 'phone']]],

@@ -223,11 +223,31 @@ describe('EmployeesImportTarget · validateRows', () => {
   it('unknown contract or frequency labels are errors (the writer would silently default them)', async () => {
     const [v] = await withContext(() =>
       build().validateRows(
-        [staging(1, employeeRow({ contract_type: 'obra labor', payment_frequency: 'diaria' }))],
+        [staging(1, employeeRow({ contract_type: 'por días', payment_frequency: 'diaria' }))],
         { table_id: '1' },
       ),
     );
     expect(v.issues.map((i) => i.field)).toEqual(['contract_type', 'payment_frequency']);
+  });
+
+  it('QUI-1471 · «Obra o labor» es un tipo de contrato, escrito de cualquier forma', async () => {
+    for (const contract_type of ['Obra o labor', 'obra labor', 'Contrato por obra o labor', 'obra_labor']) {
+      const [v] = await withContext(() => build().validateRows([staging(1, employeeRow({ contract_type }))], { table_id: '1' }));
+      expect([contract_type, v.issues]).toEqual([contract_type, []]);
+    }
+  });
+
+  it('QUI-1471 · el empleado que dejó inactivo un «deshacer» vuelve con la siguiente carga, también en «crear»', async () => {
+    const existing = [{
+      id: 44, document_type: 'CC', document_number: '1020', first_name: 'Ana', last_name: 'Pérez',
+      hire_date: new Date('2025-01-01'), contract_type: 'obra_labor', base_salary: new Prisma.Decimal('1800000'),
+      payment_frequency: 'monthly', arl_risk_level: 1, in_store: true, inactive_in_store: true, undone: true,
+    }];
+    for (const movement of ['create', 'update'] as const) {
+      const [row] = await withContext(() => build(existing).validateRows([staging(1, employeeRow())], { table_id: '1', movement }));
+      expect(row).toMatchObject({ status: 'warning', action: 'update', existing_id: 44 });
+      expect(row.issues.map((i) => i.code)).toEqual(['will_reactivate']);
+    }
   });
 
   it('existing employee of the store: update (and «create» refuses it)', async () => {
@@ -913,6 +933,59 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
       expect(await target.laterActivity([asCreated], ctx(h))).toEqual([
         expect.objectContaining({ reason: 'user_logged_in_after_import' }),
       ]);
+    });
+  });
+
+  it('QUI-1471 · deshecho, vuelto a cargar y deshecho otra vez: inactivo, activo e inactivo', async () => {
+    await withTwoStores(async (h) => {
+      const number = `${2_000_000_000 + (process.pid % 1_000_000)}`;
+      const id = await employee(h, h.a, null);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employees SET document_number = ${number}, status = 'inactive' WHERE id = ${id}`);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employee_stores SET status = 'inactive' WHERE employee_id = ${id}`);
+      const first = await item(h, await h.createRun(h.a), { entity_id: id, action: 'provisioned' });
+      const writes = { uploadEmployees: jest.fn(async () => ({ results: [{ status: 'success', action: 'updated', employee: { id } }] })) };
+      const again = new EmployeesImportTarget({ withoutScope: () => h.tx } as never, writes as never, async () => 1);
+      const inA = <T>(fn: () => Promise<T>) => withContext(fn, { ...CONTEXT, store_id: h.a.store_id, organization_id: h.a.organization_id });
+      const review = () => inA(() => again.validateRows([staging(1, employeeRow({ document_number: number }))], { table_id: 'x', movement: 'create' }));
+      const state = () => one<{ e: string; s: string }>(h, Prisma.sql`SELECT e.status::text AS e, s.status::text AS s FROM employees e JOIN employee_stores s ON s.employee_id = e.id WHERE e.id = ${id}`);
+      // Inactivo por otra razón: no lo revive una carga.
+      expect((await review())[0].issues[0]).toMatchObject({ code: 'exists_in_store' });
+      await h.tx.$executeRaw(Prisma.sql`UPDATE import_run_items SET revert_status = 'reverted' WHERE id = ${first.id}`);
+      expect((await review())[0]).toMatchObject({ action: 'update', existing_id: id, status: 'warning' });
+
+      const run = await h.createRun(h.a);
+      const applyCtx = {
+        tx: h.tx,
+        snapshot: { run_id: run.id, public_id: run.public_id, store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id, roles: [], permissions: [], request_id: 'x' },
+        run_public_id: run.public_id,
+      } as ApplyCtx;
+      const [result] = await inA(() => again.applyPage([staging(1, employeeRow({ document_number: number }), { action: 'update', existing_id: id })], applyCtx));
+      expect(await state()).toEqual({ e: 'active', s: 'active' });
+      const [written] = (result as unknown as { items: { before: object; after: object; after_hash: string }[] }).items;
+      expect([written.before, written.after]).toEqual([expect.objectContaining({ status: 'inactive' }), expect.objectContaining({ status: 'active' })]);
+
+      const back = await item(h, run, { entity_id: id, action: 'updated', before: written.before, after: written.after, after_hash: written.after_hash });
+      expect(await again.laterActivity([back], ctx(h))).toEqual([]);
+      expect((await again.revert([back], [], ctx(h)))[0].status).toBe('reverted');
+      expect(await state()).toEqual({ e: 'inactive', s: 'inactive' });
+    });
+  });
+
+  it('QUI-1471 · no se deshace el empleado que alguien corrigió o retiró después de importarlo', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const applyCtx = { tx: h.tx, snapshot: { run_id: run.id, store_id: h.a.store_id, organization_id: h.a.organization_id }, run_public_id: run.public_id } as unknown as ApplyCtx;
+      const created = async () => {
+        const id = await employee(h, h.a, null);
+        const fields = ['base_salary'];
+        const after = (await target.captureAfter([id], fields, applyCtx))[id] as Record<string, unknown>;
+        return item(h, run, { entity_id: id, action: 'provisioned', after, after_hash: computeImportAfterHash(after, fields) });
+      };
+      const [same, raised, retired] = [await created(), await created(), await created()];
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employees SET base_salary = 2500000 WHERE id = ${raised.entity_id}`);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employees SET status = 'terminated' WHERE id = ${retired.entity_id}`);
+      const found = await target.laterActivity([same, raised, retired], ctx(h));
+      expect(found.map((a) => [a.item_id, a.reason]).sort()).toEqual([[raised.id, 'changed_after_import'], [retired.id, 'changed_after_import']].sort());
     });
   });
 

@@ -188,7 +188,6 @@ export const IMPORT_UPLOAD_COPY = {
   analyzeError: 'No pudimos empezar el análisis; intenta de nuevo',
   createError: 'No pudimos empezar la importación; intenta de nuevo',
   removeError: 'No pudimos quitar el archivo; intenta de nuevo',
-  hintError: 'No pudimos quitar la pista; intenta de nuevo',
   duplicateOf: (when: string, via: ImportDuplicateVia): string =>
     `Este archivo ya se cargó el ${when} por ${IMPORT_DUPLICATE_VIA_LABELS[via]}`,
   analyzeAnyway: 'Analizar igual',

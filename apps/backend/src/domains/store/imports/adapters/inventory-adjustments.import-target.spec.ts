@@ -591,6 +591,17 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     });
   });
 
+  it('QUI-1471 · un producto sin existencias no es un error: no carga nada y dice qué pasa con su costo', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `SKU-${uid()}`;
+      await w.product({ sku });
+      const { results, items } = await w.load('initial_stock', [{ sku, quantity: 0, unit_cost: 900 }]);
+      expect(results).toEqual([expect.objectContaining({ status: 'skipped' })]);
+      expect(items).toEqual([]);
+    });
+  });
+
   it('initial_stock of a product that already existed, at zero or with stock: 0 adjustments, preview and load say stock_of_existing', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);

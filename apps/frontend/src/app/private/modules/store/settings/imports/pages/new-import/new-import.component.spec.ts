@@ -574,14 +574,10 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(step().querySelector('button[aria-label="Quitar la pista Desde: Productos"]')).toBeNull();
   });
 
-  it('con la importación creada, quitar la pista hace PATCH context_hint: null', async () => {
+  it('con la importación creada, la pista se ve sin «x»: ya es parte de ella', async () => {
     const view = importRunViewFixture({ context_hint: 'products', sources: [importSourceFixture()] });
     await openRun(view);
-    (step().querySelector('button[aria-label="Quitar la pista Desde: Productos"]') as HTMLButtonElement).click();
-    const patch = await next({ method: 'PATCH', url: `${BASE}/${view.public_id}` });
-    expect(patch.request.body).toEqual({ context_hint: null });
-    patch.flush(ok({ ...view, context_hint: null }));
-    await render();
+    expect(step().textContent).toContain('Desde: Productos');
     expect(step().querySelector('button[aria-label^="Quitar la pista"]')).toBeNull();
   });
 

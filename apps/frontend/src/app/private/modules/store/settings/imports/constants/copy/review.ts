@@ -200,10 +200,10 @@ export const IMPORT_REVIEW_COPY = {
   changeDestinationOf: (name: string): string => `Cambiar destino de ${name}`,
   deferred: (label: string): string => `${label}: aún no se importa aquí`,
   deferredAccounting: (label: string): string =>
-    `${label}: queda en solo consulta para la siguiente entrega (en esta entrega se cargan catálogos, existencias y empleados; la parte contable se activa cuando cierren sus validaciones contables)`,
-  accountingScopeHeading: 'Contabilidad en solo consulta para la siguiente entrega',
+    `${label}: por ahora queda en solo consulta. Puedes verla y buscarla, pero no cambia tu contabilidad`,
+  accountingScopeHeading: 'Tu contabilidad queda en solo consulta',
   accountingScopeNotice: (names: string): string =>
-    `Tus hojas de ${names} quedan en solo consulta para la siguiente entrega y no modifican tu contabilidad todavía. Esta entrega carga clientes, proveedores, productos, existencias y empleados; gastos, cartera, saldos iniciales, plan de cuentas y asientos entran en la siguiente entrega tras cerrar sus validaciones contables.`,
+    `Tus hojas de ${names} se guardan para que las consultes, pero todavía no cambian tu contabilidad. Por ahora se cargan clientes, proveedores, productos, existencias y empleados.`,
   useTemplate: 'Usar Carga con plantilla',
 
   // Decisions

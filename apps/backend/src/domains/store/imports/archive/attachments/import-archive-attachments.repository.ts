@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../../common/import-tenant-sql';
-import type { AttachmentNumber } from './import-attachment-names';
+import { type AttachmentNumber, attachmentNumberKey } from './import-attachment-names';
 
 /** The set the attachments are of. */
 export interface AttachmentsOwner {
@@ -50,21 +50,25 @@ export class ImportArchiveAttachmentsRepository {
   /**
    * The numbers of the set that are one of `keys`, or one of `figures` after
    * their prefix, and of how many people each
-   * one is. The index has no document of whoever came in «CardCode»: there,
+   * one is. With the prefix in another column, «FV-120» is the 120 of «FV» and
+   * not the one of «POS»: all the rows of each number come, whatever they have
+   * there. The index has no document of whoever came in «CardCode»: there,
    * each name that no row with a document says is one more person.
    */
   async numbers(owner: AttachmentsOwner, keys: readonly string[], figures: readonly string[] = []): Promise<Map<string, AttachmentNumber[]>> {
     const known = new Map<string, AttachmentNumber[]>();
     if (keys.length === 0 && figures.length === 0) return known;
-    const rows = await importScopedQueryRaw<{ number: string; key: string; document: string | null; name: string[] | null }[]>(
+    const rows = await importScopedQueryRaw<{ number: string; prefix: string | null; key: string; document: string | null; name: string[] | null }[]>(
       this.db,
-      importScopedSql`SELECT DISTINCT f.number, f.key, f.document, f.name FROM (
-          SELECT e."document_number" AS number,
+      importScopedSql`WITH f AS (
+          SELECT e."document_number" AS number, NULLIF(e."document_prefix", '') AS prefix,
             UPPER(REGEXP_REPLACE(NORMALIZE(e."document_number", NFKD), '[^A-Za-z0-9]', '', 'g')) AS key,
+            UPPER(REGEXP_REPLACE(NORMALIZE(CONCAT(e."document_prefix", e."document_number"), NFKD), '[^A-Za-z0-9]', '', 'g')) AS whole,
             e."document_hmac" AS document, e."name_hmacs" AS name
           FROM "import_archive_entries" e
           WHERE e."archive_id" = ${owner.archive_id} AND ${tenantSql({ store_id: owner.store_id }, 'e')} AND e."document_number" IS NOT NULL
-        ) f WHERE f.key = ANY(${[...keys]}::text[]) OR REGEXP_REPLACE(f.key, '^[A-Z]*0*', '') = ANY(${[...figures]}::text[])`,
+        ) SELECT DISTINCT f.number, f.prefix, f.key, f.document, f.name FROM f WHERE f.number IN (
+          SELECT f.number FROM f WHERE f.key = ANY(${[...keys]}::text[]) OR f.whole = ANY(${[...keys]}::text[]) OR REGEXP_REPLACE(f.key, '^[A-Z]*0*', '') = ANY(${[...figures]}::text[]))`,
     );
     const nameOf = (row: { name: string[] | null }): string => [...(row.name ?? [])].sort().join(' ');
     for (const number of new Set(rows.map((row) => row.number))) {
@@ -73,7 +77,10 @@ export class ImportArchiveAttachmentsRepository {
       const named = new Set(documents.map(nameOf));
       const others = new Set(same.filter((row) => row.document === null).map(nameOf).filter((name) => name !== '' && !named.has(name)));
       const { key } = same[0];
-      known.set(key, [...(known.get(key) ?? []), { number, key, parties: new Set(documents.map((row) => row.document)).size + others.size }]);
+      const prefixes = [...new Set(same.map((row) => row.prefix))];
+      const found: AttachmentNumber = { number, key, parties: new Set(documents.map((row) => row.document)).size + others.size, prefixes };
+      const wholes = prefixes.map((prefix) => attachmentNumberKey(`${prefix ?? ''}${number}`));
+      for (const way of new Set([key, ...wholes])) known.set(way, [...(known.get(way) ?? []), found]);
     }
     return known;
   }

@@ -123,7 +123,7 @@ interface NumberSearch {
   /** All the ways it may be written in one column: «FV-120», «fv120» and «FV 120» are one. */
   forms: string[];
   /** The same number in two columns: «FV» and «120». */
-  apart: { prefixes: string[]; number: string } | null;
+  apart: { prefixes: string[]; numbers: string[] } | null;
 }
 
 const cased = (text: string): string[] => [text, text.toUpperCase(), text.toLowerCase(), capitalized(text)];
@@ -134,22 +134,35 @@ const USUAL_PREFIXES = ['FV', 'FE', 'FVE', 'FC', 'POS', 'SETT', 'RC', 'CE', 'OC'
 const USUAL_SERIES = ['FV', 'FC', 'RC', 'CE', 'NC', 'ND'].flatMap((prefix) => Array.from({ length: 9 }, (_, i) => `${prefix}-${i + 1}-`));
 const BETWEEN = ['-', '', ' '];
 
-function numberSearch(number: string): NumberSearch {
+/** The longest consecutive another system fills with zeros: «0000000120». */
+const PADDED_DIGITS = 10;
+/** «120» is also «000120», and the other way round. */
+function paddedFigures(figure: string): string[] {
+  const own = figure.replace(/^0+(?=\d)/, '');
+  return [...new Set([figure, own, ...Array.from({ length: Math.max(0, PADDED_DIGITS - own.length) }, (_, i) => own.padStart(own.length + i + 1, '0'))])];
+}
+
+function numberSearch(written: string): NumberSearch {
+  // «#120» is how some lists write it.
+  const number = written.replace(/^#\s*(?=\d)/, '');
   if (/^\d+$/.test(number)) {
+    const figures = paddedFigures(number);
+    const filled = figures.flatMap((figure) => [figure, `#${figure}`, ...USUAL_PREFIXES.flatMap((prefix) => BETWEEN.map((between) => `${prefix}${between}${figure}`))]);
     const prefixed = USUAL_PREFIXES.flatMap((prefix) => BETWEEN.map((between) => `${prefix}${between}${number}`)).flatMap(cased);
     const series = USUAL_SERIES.flatMap((prefix) => [`${prefix}${number}`, `${prefix.toLowerCase()}${number}`]);
-    return { forms: [...new Set([number, ...prefixed, ...series])], apart: null };
+    return { forms: [...new Set([number, ...filled, ...prefixed, ...series])], apart: null };
   }
   const [, prefix, figure] = /^([a-z]{1,6}|[a-z]{1,6}\d{1,3}(?=[\s-]))[\s-]*(\d+)$/i.exec(number) ?? [];
   // «FV-1-2034» may be «FV-1» and «2034»; stuck together it would be another one.
   const [, series, consecutive] = /^([a-z]{1,6}-\d{1,3})-(\d+)$/i.exec(number) ?? [];
-  if (series) return { forms: [...new Set(cased(number))], apart: { prefixes: [...new Set(cased(series))], number: consecutive } };
-  const written = prefix ? [number, ...BETWEEN.map((between) => `${prefix}${between}${figure}`)] : [number];
-  return { forms: [...new Set(written.flatMap(cased))], apart: prefix ? { prefixes: [...new Set(cased(prefix))], number: figure } : null };
+  if (series) return { forms: [...new Set(cased(number))], apart: { prefixes: [...new Set(cased(series))], numbers: paddedFigures(consecutive) } };
+  const figures = prefix ? paddedFigures(figure) : [];
+  const ways = [number, ...figures.flatMap((one) => BETWEEN.map((between) => `${prefix}${between}${one}`))];
+  return { forms: [...new Set(ways.flatMap(cased))], apart: prefix ? { prefixes: [...new Set(cased(prefix))], numbers: figures } : null };
 }
 
 /** What the index of numbers has of them: {@link NumberSearch.apart} also brings the «120» of other prefixes. */
-const indexedNumbers = ({ forms, apart }: NumberSearch): string[] => (apart ? [...forms, apart.number] : forms);
+const indexedNumbers = ({ forms, apart }: NumberSearch): string[] => (apart ? [...new Set([...forms, ...apart.numbers])] : forms);
 
 export const IMPORT_ARCHIVE_SET_SELECT = {
   id: true,
@@ -960,7 +973,7 @@ export class ImportArchiveQueryService {
         : {}),
       ...(number
         ? {
-            OR: [{ document_number: { in: number.forms } }, ...(number.apart ? [{ document_number: number.apart.number, document_prefix: { in: number.apart.prefixes } }] : [])],
+            OR: [{ document_number: { in: number.forms } }, ...(number.apart ? [{ document_number: { in: number.apart.numbers }, document_prefix: { in: number.apart.prefixes } }] : [])],
             row_number: await this.rowsWithNumber(set, indexedNumbers(number)),
           }
         : {}),
@@ -1337,7 +1350,7 @@ function indexedBy(filter: ImportArchiveFilter, store: { store_id: number }): Pr
 
 const numberCondition = ({ forms, apart }: NumberSearch): Prisma.Sql => {
   const written = Prisma.sql`e."document_number" = ANY(${forms}::text[])`;
-  return apart ? Prisma.sql`(${written} OR (e."document_number" = ${apart.number} AND e."document_prefix" = ANY(${apart.prefixes}::text[])))` : written;
+  return apart ? Prisma.sql`(${written} OR (e."document_number" = ANY(${apart.numbers}::text[]) AND e."document_prefix" = ANY(${apart.prefixes}::text[])))` : written;
 };
 
 /** Every filter over the row `e`: ` AND …`. */

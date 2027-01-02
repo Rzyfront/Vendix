@@ -28,6 +28,9 @@ const CONTRACT_TYPE_MAP: Record<string, string> = {
   service: 'service',
   aprendiz: 'apprentice',
   apprentice: 'apprentice',
+  'obra o labor': 'obra_labor',
+  'obra labor': 'obra_labor',
+  obra_labor: 'obra_labor',
 };
 
 const PAYMENT_FREQ_MAP: Record<string, string> = {

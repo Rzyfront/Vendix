@@ -59,6 +59,19 @@ describe('SuppliersBulkImportHandler · lo que escribe la persona', () => {
     );
   });
 
+  it('QUI-1471 · un tipo de cuenta que no se reconoce se avisa, no se omite en silencio', async () => {
+    const none = { findMany: jest.fn().mockResolvedValue([]) };
+    const handler = new SuppliersBulkImportHandler({ suppliers: none } as never, {} as never, new BulkColumnMapperService());
+    const out = await handler.dryRun({
+      raw_rows: ['Nequi', 'Ahorros'].map((bank_account_type, i) => ({ row_number: i + 2, mapped: { name: `Granos ${i}`, code: `G${i}`, bank_account_type } })),
+      missing_required: [],
+      input: { mode: 'create', uniqueness_rule: 'reject' },
+    } as never);
+    expect(out.issues.filter((i) => i.field === 'bank_account_type')).toEqual([
+      expect.objectContaining({ row: 2, code: 'INVALID_BANK_ACCOUNT_TYPE', severity: 'warning', message: expect.stringContaining('Nequi') }),
+    ]);
+  });
+
   it('parseBoolean reconoce VERDADERO y FALSO en español', () => {
     const mapper = new BulkColumnMapperService();
     expect(mapper.parseBoolean('VERDADERO')).toBe(true);

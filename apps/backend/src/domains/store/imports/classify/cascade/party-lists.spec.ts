@@ -61,6 +61,14 @@ describe('Clientes, Proveedores y Productos con pocas columnas (u6-21)', () => {
     });
   });
 
+  it('QUI-1471 · «Productos» sin precio y con su proveedor no se va a Proveedores: se pregunta', async () => {
+    for (const extra of [['Proveedor', 'Granos Andinos', 'Lácteos del Sur'], ['Precio proveedor', '25000', '31000']]) {
+      const rows = [['Código', 'Nombre', extra[0]], ['A-1', 'Arroz', extra[1]], ['A-2', 'Leche', extra[2]]];
+      const { key } = await targetOf('Productos', rows);
+      expect([extra[0], key]).not.toEqual([extra[0], 'suppliers']);
+    }
+  });
+
   /** One optional column that suppliers know and customers do not is not a reason to be a supplier. */
   const OPTIONAL_ONLY: string[][] = [
     ['Nombre', 'NIT', 'Contacto', 'Teléfono'],

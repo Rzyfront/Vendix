@@ -194,7 +194,7 @@ export class ImportRunStore {
   private readonly progressSig = signal<ImportProgressEvent | null>(null);
   private readonly connectionLostSig = signal(false);
   private readonly autoStartingSig = signal(false);
-  private readonly busySig = signal<'create' | 'analyze' | 'split' | ImportLargeMode | 'resume' | 'ai' | 'discard' | 'hint' | null>(null);
+  private readonly busySig = signal<'create' | 'analyze' | 'split' | ImportLargeMode | 'resume' | 'ai' | 'discard' | null>(null);
   private readonly entrySig = signal<{
     context: ImportTargetKey | null;
     movement: MovementKind | null;
@@ -665,30 +665,18 @@ export class ImportRunStore {
     }
   }
 
-  /** «x» of «Desde: <módulo>»: drops `context` from the URL or `PATCH context_hint: null`. */
+  /** «x» of «Desde: <módulo>»: drops `context` from the URL. Only before the import exists: then the hint is part of it. */
   async removeContextHint(): Promise<void> {
-    const view = this.viewSig();
-    if (!view) {
-      this.entrySig.update((entry) => ({
-        ...entry,
-        context: null,
-        movement: null,
-      }));
-      await this.router.navigate([], {
-        queryParams: { context: null, movement: null },
-        queryParamsHandling: 'merge',
-        replaceUrl: true,
-      });
-      return;
-    }
-    this.busySig.set('hint');
-    try {
-      this.setView(await firstValueFrom(this.api.patch(view.public_id, { context_hint: null })));
-    } catch {
-      this.toast.error(IMPORT_UPLOAD_COPY.hintError);
-    } finally {
-      this.busySig.set(null);
-    }
+    this.entrySig.update((entry) => ({
+      ...entry,
+      context: null,
+      movement: null,
+    }));
+    await this.router.navigate([], {
+      queryParams: { context: null, movement: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 
   /** `new?context=…&return=…` again («Subir de nuevo»). */

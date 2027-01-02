@@ -336,7 +336,7 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
         row({ document_number: '1001', contract_type: ' Término Fijo ', payment_frequency: 'SEMANAL' }),
         row({ document_number: '1002', contract_type: 'prestacion de servicios', payment_frequency: 'Mensual' }),
         row({ document_number: '1003', contract_type: 'Aprendiz', payment_frequency: 'biweekly' }),
-        row({ document_number: '1004', contract_type: 'obra labor', payment_frequency: 'diario' }),
+        row({ document_number: '1004', contract_type: 'por días', payment_frequency: 'diario' }),
       ]);
       expect(
         createOrAssociate.mock.calls.map(([dto]) => [
@@ -350,6 +350,12 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
         ['1003', 'apprentice', 'biweekly'],
         ['1004', 'indefinite', 'monthly'],
       ]);
+    });
+
+    it('QUI-1471 · «obra o labor» se guarda como obra o labor, nunca como indefinido', async () => {
+      const labels = ['obra_labor', 'Obra o labor', 'obra labor'];
+      await upload(labels.map((contract_type, i) => row({ document_number: `200${i}`, contract_type })));
+      expect(createOrAssociate.mock.calls.map(([dto]) => dto.contract_type)).toEqual(labels.map(() => 'obra_labor'));
     });
 
     it('counts updated and associated actions as successful with their own counters and messages', async () => {

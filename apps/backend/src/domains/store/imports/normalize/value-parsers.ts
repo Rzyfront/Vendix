@@ -63,6 +63,9 @@ export function isNumericText(text: string): boolean {
   return /^[-+]?\(?[-+]?\d[\d.,]*-?\)?$/.test(core) && !(core.startsWith('-') && core.endsWith('-'));
 }
 
+/** «$-», «$ -», «-»: how the accounting formats of a spreadsheet show a zero. */
+export const isDashZero = (text: string): boolean => /^(us\$|cop|usd|eur|€|\$)?\s*[-\u2212\u2013\u2014]\s*(us\$|cop|usd|eur|€|\$)?$/i.test(text.trim());
+
 /**
  * `parseMoneyCell` on a numeric cell; `null` for anything else.
  */

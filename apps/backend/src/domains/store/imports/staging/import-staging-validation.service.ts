@@ -109,6 +109,7 @@ import {
   tableColumns,
   virtualColumns,
   isFileNumber,
+  shownNumberNotices,
   writtenTexts,
   type ColumnDecimals,
   type CompiledLayout,
@@ -2221,6 +2222,14 @@ export class ImportStagingValidationService {
         for (const row of await this.rowsByIds(ctx.run.id, ctx.table.id, missing)) others.set(Number(row.id), row);
       }
     }
+    // A table without the rule of the repeated rows also answers for rows of other pages: what their cells show is said again.
+    const beside = ctx.existing
+      ? []
+      : validations.filter((v) => !byId.has(v.row_id)).map((v) => BigInt(v.row_id));
+    const shownOf = new Map<number, ImportRowIssue[]>();
+    for (const row of [...live, ...others.values(), ...(beside.length ? await this.rowsByIds(ctx.run.id, ctx.table.id, beside) : [])]) {
+      shownOf.set(Number(row.id), shownNumberNotices(readRaw(row.raw), ctx.layout, ctx.columns, ctx.fields));
+    }
     const answered = validations.filter((v) => {
       const other = others.get(v.row_id);
       // A repeated row out of this pass was decided by its choice: another row says nothing of it.
@@ -2247,6 +2256,10 @@ export class ImportStagingValidationService {
         // Kept out by the duplicate card: keep its warning (and its status).
         const prior = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
         for (const p of prior) if (!issues.some((i) => i.code === p.code)) issues.push(p);
+        if (status === 'valid') status = statusOf(issues);
+      }
+      if (v.action !== 'skip') {
+        issues.push(...(shownOf.get(v.row_id) ?? []));
         if (status === 'valid') status = statusOf(issues);
       }
       const update: StagingRowUpdate = {
@@ -2328,7 +2341,7 @@ export class ImportStagingValidationService {
     const plans = await existing.planExisting(asPlanned, { mapped }, importReadCtx(this.prisma, ctx.run, RequestContextService.getContext() ?? {}));
     const updates = chosen.map((row): StagingRowUpdate => {
       const plan = plans.get(row.id);
-      const found = [...(issues.get(row.id) ?? []), ...(plan?.issues ?? [])];
+      const found = [...(issues.get(row.id) ?? []), ...(plan?.issues ?? []), ...shownNumberNotices(readRaw(row.record.raw), ctx.layout, ctx.columns, ctx.fields)];
       const prior = Array.isArray(row.record.errors) ? (row.record.errors as ImportRowIssue[]) : [];
       const failed = found.some((i) => i.severity === 'error');
       const { issues: _issues, ...shown } = plan ?? { changes: [], issues: [] };

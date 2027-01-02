@@ -773,6 +773,34 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
     expect(await undo(a, job)).toEqual({ 'customers:updated': 'reverted' });
   });
 
+  it('QUI-1471 · cargados en la tienda equivocada y deshechos: en la otra se reactivan, quedan en ella y lo avisa; deshacer los archiva otra vez', async () => {
+    const [row] = customers(1);
+    const wrong = await load(c, [{ target: 'customers', rows: [row] }]);
+    const customerId = (await itemsOf(wrong))[0].entity_id as number;
+    await undo(c, wrong);
+
+    const job = await createRun(a, [{ target: 'customers', rows: [row] }], 'upsert');
+    const staged = await db().import_staging_rows.findFirstOrThrow({ where: { run_id: job.run_id } });
+    const [preview] = await inStore(a, () =>
+      (registry.require('customers') as unknown as ImportTargetHandler).validateRows(
+        [{ id: Number(staged.id), table_id: String(staged.table_id), row_ref: staged.row_ref, row_number: 1, data: row, action: 'create', status: 'valid', existing_id: null, issues: [] }],
+        { table_id: String(staged.table_id), movement: 'upsert' },
+      ),
+    );
+    expect(preview).toMatchObject({ action: 'update', existing_id: customerId });
+    expect(preview.issues.map((i) => i.code)).toContain('reactivates_from_other_store');
+    await db().import_staging_rows.update({ where: { id: staged.id }, data: { action: 'update', existing_id: customerId } });
+    await inStore(a, () => runner.execute(job, JOB));
+
+    const state = async () => {
+      const user = await db().users.findUniqueOrThrow({ where: { id: customerId }, include: { store_users: true } });
+      return [user.state, user.store_users.map((link: { store_id: number }) => link.store_id).includes(a.store_id)];
+    };
+    expect(await state()).toEqual(['active', true]);
+    expect(await undo(a, job)).toEqual({ 'customers:linked': 'reverted' });
+    expect(await state()).toEqual(['archived', false]);
+  });
+
   /**
    * u6-35 · Como dueño de una tienda que subió su lista con «Crear y
    * actualizar», quiero que al pulsar «Deshacer» mis proveedores y clientes

@@ -170,7 +170,17 @@ export class SuppliersBulkImportHandler implements BulkImportEntityHandler {
       }
       if (m['bank_account_type']) {
         const bt = supplierBankType(m['bank_account_type']);
-        if (bt) dto.bank_account_type = bt;
+        if (bt) {
+          dto.bank_account_type = bt;
+        } else if (m['bank_account_type'].trim()) {
+          allIssues.push({
+            row: row.row_number,
+            field: 'bank_account_type',
+            code: 'INVALID_BANK_ACCOUNT_TYPE',
+            severity: 'warning',
+            message: `Tipo de cuenta «${m['bank_account_type'].trim()}» no reconocido: usa «Ahorros» o «Corriente» (sin corregirlo, el tipo de cuenta no se guarda).`,
+          });
+        }
       }
 
       if (m['address_line1'] || m['city']) {

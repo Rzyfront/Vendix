@@ -111,12 +111,12 @@ const shortDate = (iso: string): string => {
       <div class="flex min-w-0 flex-col gap-3 lg:col-span-2">
       @if (hint(); as target) {
         <div>
-          @if (canEdit()) {
+          <!-- Once the import exists the hint is part of it: nothing to remove. -->
+          @if (canEdit() && !store.view()) {
             <button
               type="button"
               class="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-medium text-primary-on-tint transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
               [attr.aria-label]="copy.removeContextHint(targetLabel(target))"
-              [disabled]="store.busy() === 'hint'"
               (click)="store.removeContextHint()"
             >
               <app-icon [name]="targetIcon(target)" [size]="14" aria-hidden="true" />

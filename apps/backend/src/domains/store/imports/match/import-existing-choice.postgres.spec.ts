@@ -2644,6 +2644,24 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await photo('users', [away.id]))[0].store_users.map((l: any) => l.store_id)).toEqual([b.store_id]);
   });
 
+  it('QUI-1471 · cliente archivado en otra tienda: «Actualizar» lo reactiva y lo agrega a esta, y lo avisa antes; deshacer lo deja archivado', async () => {
+    const a = await createStore('A');
+    const b = await createStore('B', a.organization_id);
+    const away = await customer(b, { document_type: 'CC', document_number: nit(), state: 'archived' });
+    const p = await preview(a, 'customers', ['document_type', 'document_number', 'first_name', 'last_name'], [['CC', away.document_number, 'Ana', 'Ruiz']]);
+    const linked = await choose(a, p, 0, 'update');
+    expect(JSON.stringify(linked)).toContain('archivado en otra tienda');
+    expect(JSON.stringify(linked)).not.toContain(away.last_name);
+    expect((await load(a, p)).counters).toMatchObject({ created: 0, updated: 1, errors: 0 });
+    const state = async () => {
+      const [now] = await photo('users', [away.id]);
+      return [now.state, now.first_name, now.store_users.map((l: any) => l.store_id).sort()];
+    };
+    expect(await state()).toEqual(['active', away.first_name, [a.store_id, b.store_id].sort()]);
+    expect(await undo(a, p)).toBe('reverted');
+    expect(await state()).toEqual(['archived', away.first_name, [b.store_id]]);
+  });
+
   // ─── Deshacer cuando otro ya tomó la llave ──────────────────────────────
 
   const reverts = async (p: Preview) =>

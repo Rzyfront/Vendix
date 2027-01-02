@@ -293,7 +293,9 @@ function isDateLike(written: string): boolean {
 
 // ─── Columns ────────────────────────────────────────────────────────────────
 
-const words = (header: string): string => ` ${headerKey(header)} `;
+/** «Encab: Documento Número» (World Office): what is before the colon only says which part of the document it is. */
+const ownHeader = (header: string): string => header.replace(/^\s*encab(ezado)?\s*[:.]\s*/i, '');
+const words = (header: string): string => ` ${headerKey(ownHeader(header))} `;
 const has = (header: string, pattern: RegExp): boolean => pattern.test(words(header));
 
 /** Words that name the third party without a doubt; «documento» alone may be the one of an invoice. */
@@ -352,7 +354,12 @@ const MOVEMENT_ALONE = /^ (venta|compra) $/;
 /** «Número», «No.», «Nro», «#». */
 const NUMBER_ALONE = new RegExp(`^ ${NUMBER_ABBREVIATED} $`);
 /** «No. documento», of an invoice as much as of a person: only the document of its third party in another column tells them apart. */
-const DOCUMENT_NUMBER = new RegExp(`^ ${NUMBER_ABBREVIATED} (de |del )?documento $`);
+const DOCUMENT_NUMBER = new RegExp(`^ (${NUMBER_ABBREVIATED} (de |del )?documento|documento ${NUMBER_ABBREVIATED}) $`);
+/** «Tipo documento»: of the invoice («FV») or of the person («CC»); only its values tell. */
+const DOCUMENT_KIND = / tipo (de )?(documento|identificacion|id) /;
+/** «FV», «Factura de venta», «FV - Factura electrónica». «CE» and «RC» are also documents of a person: they prove nothing. */
+const KIND_OF_VOUCHER = /^(fv|fe|fve|fev|fc|fac|fact|facturas?|nc|nd|pos|tiquete|ticket|remision|rm|notas?|ventas?|compras?|documento (soporte|equivalente))(?![a-z])/;
+const KIND_OF_PERSON = /^(cc|c\.\s?c\.?|nit|n\.i\.t\.?|ti|t\.\s?i\.?|cedula|tarjeta|pasaporte|pa|pas|pep|ppt|rut|nuip|dni|registro civil|documento de identi|identificacion)(?![a-z])/;
 /** «Prefijo» next to the number: «FV» and «120» are «FV-120». */
 const PREFIX_COLUMN = / prefijos? |^ serie( (de )?(la )?(factura|venta|compra|documento|comprobante))? $|^ factura serie $/;
 /** «Prefijo y número»: both in one column, the number whole. */
@@ -603,6 +610,8 @@ export class ImportArchiveIndexer {
   private readonly doubtful: boolean;
   /** With the number under «No. documento», the columns that say who the third party is: without them in the row, it may be of that person. */
   private readonly identified: number[];
+  /** «No. documento» of a sheet whose kinds or prefixes are of invoices: never the document of a person. */
+  private readonly isInvoice: boolean;
   /** «Prefijo», apart from the number. */
   private readonly prefix: number | null;
   /** The prefix is in «Comprobante» ({@link voucherSeries}). */
@@ -698,8 +707,14 @@ export class ImportArchiveIndexer {
     const isNumber = (h: string) => has(h, COMMERCIAL) && (has(h, INVOICE_NUMBER) || SUPPLIER_INVOICE.test(words(h)) || ![NOT_A_NUMBER, IDENTITY, PERSON, PERSON_ABBREVIATED, SOMEBODY_ELSE].some((words) => has(h, words)));
     // «No. documento» next to the NIT of the customer is the one of the invoice; alone, or with its «Tipo documento», of a person.
     const identified = sure.filter((at) => !somebody(at));
-    const mayBeInvoice = identified.length > 0 && !headers.some((h) => has(h, / tipo (de )?(documento|identificacion|id) /));
-    const numberOf = (h: string) => headerKey(h.replace(/#/g, ' numero '));
+    const kindsOfDocument = all.filter((at) => has(headers[at], DOCUMENT_KIND));
+    const saidKinds = kindsOfDocument.flatMap(valuesOf).map((value) => plainText(value).trim());
+    const ofPerson = saidKinds.some((value) => KIND_OF_PERSON.test(value));
+    // «Tipo documento» says «FV», or there is a «Prefijo»: no document of a person has any of them.
+    const saysVoucher = !ofPerson && saidKinds.some((value) => KIND_OF_VOUCHER.test(value));
+    const saysInvoice = saysVoucher || (!ofPerson && prefixes.some((at) => valuesOf(at).some((value) => PREFIX_VALUE.test(value))));
+    const mayBeInvoice = saysInvoice || (identified.length > 0 && kindsOfDocument.length === 0);
+    const numberOf = (h: string) => headerKey(ownHeader(h).replace(/#/g, ' numero '));
     const history = HISTORY_KINDS.has(kind ?? '');
     const isBare = (h: string) => NUMBER_ALONE.test(` ${numberOf(h)} `) || (has(h, PREFIX_COLUMN) && !isPrefixColumn(h));
     const series = voucherSeries(headers, sample);
@@ -721,6 +736,7 @@ export class ImportArchiveIndexer {
     this.series = ofVoucher && series !== null && prefixes.length === 0;
     this.number = ofVoucher ? (series?.number ?? vouchers[0]) : found;
     take(this.number);
+    this.isInvoice = this.number !== null && this.number === bare && saysInvoice && DOCUMENT_NUMBER.test(` ${numberOf(headers[this.number])} `);
     this.identified = this.number !== null && named.includes(this.number) && !sure.includes(this.number) ? identified : [];
     this.prefix = !history || this.number === null ? null : this.series ? series!.series : prefixOf(headers, prefixes, headers[this.number]);
     // «Documento» may be of a person or of an invoice, also next to a NIT: each value decides.
@@ -731,7 +747,7 @@ export class ImportArchiveIndexer {
     const documents = [...sure, ...maybe, ...ids];
     this.documents = [...documents.filter((at) => !somebody(at)), ...documents.filter(somebody)];
     // A bare «Número» may be the one of a cédula, unless another column has the document of the third party.
-    this.doubtful = this.number !== null && (has(headers[this.number], COMMERCIAL_DOCUMENT) || (bare !== null && !sure.some((at) => !somebody(at))));
+    this.doubtful = this.number !== null && (has(headers[this.number], COMMERCIAL_DOCUMENT) || (bare !== null && !(this.isInvoice && saysVoucher) && !sure.some((at) => !somebody(at))));
     this.people = all.filter(
       (at) =>
         at !== this.number &&
@@ -756,7 +772,7 @@ export class ImportArchiveIndexer {
 
   read(cells: readonly string[]): ArchiveRowIndex {
     const cell = (at: number): string => archiveText(cells[at] ?? '').trim();
-    const ofInvoice = this.identified.some((at) => canonicalImportDocument(cell(at)) !== null);
+    const ofInvoice = this.isInvoice || this.identified.some((at) => canonicalImportDocument(cell(at)) !== null);
     const documents = this.documents
       .filter((at) => !(ofInvoice && at === this.number))
       .map(cell)
@@ -872,8 +888,8 @@ export class ImportArchiveParty {
       !has(columns[at], SOMEBODY_ELSE) &&
       ([ONE_WORD_NAME, BILLED_TO, PAID_BY, TRADE_NAME].some((name) => has(columns[at], name)) ||
         ([PERSON, PERSON_ABBREVIATED].some((person) => has(columns[at], person))
-          ? headerKey(columns[at]).split(' ').every((word) => NAME_WORD.test(word) || NAME_WORD_OF_SOMEBODY.test(word) || PERSON.test(` ${word} `) || PERSON_ABBREVIATED.test(` ${word} `))
-          : NAME.test(words(columns[at])) || (has(columns[at], NAME_PART) && headerKey(columns[at]).split(' ').every((word) => NAME_WORD.test(word)))));
+          ? headerKey(ownHeader(columns[at])).split(' ').every((word) => NAME_WORD.test(word) || NAME_WORD_OF_SOMEBODY.test(word) || PERSON.test(` ${word} `) || PERSON_ABBREVIATED.test(` ${word} `))
+          : NAME.test(words(columns[at])) || (has(columns[at], NAME_PART) && headerKey(ownHeader(columns[at])).split(' ').every((word) => NAME_WORD.test(word)))));
     const found = all.filter(isName);
     this.found = new Set(found);
     const ofSomebody = found.filter((at) => [PERSON, PERSON_ABBREVIATED, ONE_WORD_NAME, BILLED_TO, PAID_BY].some((person) => has(columns[at], person)));

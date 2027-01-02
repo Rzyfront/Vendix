@@ -76,7 +76,10 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
     show([
       out({ table_id: '11', locator: 'Segmentos', deferred_kind: 'crm_segment_members' }),
       out({ table_id: '12', locator: 'Ventas', unsupported_kind: 'historical_sales' }),
+      out({ table_id: '13', locator: 'Gastos', deferred_kind: 'expenses' }),
     ]);
+    // Gastos no tiene esa carga.
+    expect(line('13').querySelector('a')).toBeNull();
     expect(line('11').textContent).toContain('Segmentos: aún no se importa aquí');
     expect(line('11').querySelector('a')!.getAttribute('href')).toBe('/admin/customers/segments');
     expect(line('12').textContent).toContain('Ventas históricas: Se guarda para consulta');

@@ -169,10 +169,12 @@ const archivedOf = (record: Pick<ExistingCandidate, 'active' | 'undone'>): { arc
   record.active ? {} : { archived: record.undone ? 'import' : 'person' };
 
 /** What a customer of another store can do here depends on what the scope lets choose. */
-const otherStoreMessage = (): string =>
-  `Ya existe en otra tienda de tu organización. ${
+const otherStoreMessage = (active: boolean): string =>
+  `Ya existe${active ? '' : ' y está archivado'} en otra tienda de tu organización. ${
     IMPORT_ENABLED_SCOPE.existing_choices.includes('update')
-      ? 'Elige «Actualizar» para agregarlo a esta tienda, sin cambiar sus datos.'
+      ? active
+        ? 'Elige «Actualizar» para agregarlo a esta tienda, sin cambiar sus datos.'
+        : 'Elige «Actualizar» para reactivarlo y agregarlo a esta tienda, sin cambiar sus datos. También volverá a verse activo en la otra.'
       : 'Podrás agregarlo a esta tienda en la próxima versión.'
   }`;
 
@@ -198,10 +200,11 @@ export function existingVerdict(
       kind: 'skip',
       matched_by: IMPORT_MATCHED_OTHER_STORE,
       existing_id: null,
+      ...archivedOf(record),
       issue: {
         field: key.field,
         code: IMPORT_EXISTING_CODES.otherStore,
-        message: otherStoreMessage(),
+        message: otherStoreMessage(record.active),
         severity: 'warning',
         match: { by: key.by, other_store: true },
       },

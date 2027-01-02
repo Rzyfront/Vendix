@@ -4,7 +4,7 @@ import { XlsxWorkerExtractor } from '../extract/tabular/xlsx.extractor';
 import { collect } from '../extract/tabular/tabular.fixtures-spec';
 import type { NormalizedColumn, NormalizedRow } from '../normalize/normalize.types';
 import { TableNormalizer } from '../normalize/table-normalizer';
-import { compileLayout, fieldReadings, isFileNumber, layoutRow, rowData, writtenTexts } from '../staging/staging-layout';
+import { compileLayout, fieldReadings, isFileNumber, layoutRow, rowData, shownNumberNotices, writtenTexts } from '../staging/staging-layout';
 import { stagedRow } from './staged-cells';
 
 /**
@@ -108,12 +108,43 @@ describe('cifras con decimales de Excel', () => {
     expect(dataOf(late, 10)).toMatchObject({ sku: 'SKU-10', quantity: '11', cost: '1010' });
   });
 
-  it('plata con formato de Excel: la cifra es la que se ve', async () => {
+  it('plata con formato de Excel: la cifra es la guardada', async () => {
     const table = await read(book(rows, (sheet) => {
       for (let r = 2; r <= TOTAL + 1; r++) sheet[`D${r}`].z = '"$"#,##0.00';
     }));
     expect(Number(dataOf(table, 10).cost)).toBe(1010);
-    expect(Number(dataOf(table, LATE).cost)).toBe(1234.57);
+    expect(Number(dataOf(table, LATE).cost)).toBe(1234.567);
+  });
+
+  /** Como dueño, quiero que entre el número que guarda mi Excel y que me avisen si la celda muestra otro. */
+  it.each<[stored: number, format: string, loaded: string, warned: boolean]>([
+    [12.5, '"$"#,##0', '12.5', true],
+    [0.85, '0', '0.85', true],
+    [16806.72, '"$"#,##0', '16806.72', true],
+    [16806.72, '"$"#,##0.00', '16806.72', false],
+    [0.4, '#,##0', '0.4', true],
+    [-5, '0;0', '-5', true],
+    [-5, '#,##0_);(#,##0)', '-5', false],
+    [1500, '"$"#,##0', '1500', false],
+    [0, '_("$"* #,##0_);_("$"* (#,##0);_("$"* "-"_);_(@_)', '0', false],
+  ])('%s con formato «%s» entra como %s (avisa: %s)', async (stored, format, loaded, warned) => {
+    const list = rows.slice(0, 20).map((r) => [...r]);
+    list[3][3] = stored;
+    const table = await read(book(list, (sheet) => (sheet['D5'].z = format)));
+    expect(Number(dataOf(table, 3).cost)).toBe(Number(loaded));
+    const ref = String(columnOf(table, 'Costo').index);
+    const notices = shownNumberNotices(stagedRow(table.rows[3], table.columns), compileLayout([]), [{ ref, field: 'cost', header: 'Costo' }], FIELDS);
+    expect(notices.map((n) => [n.field, n.code, n.severity])).toEqual(warned ? [['cost', 'number_shown_differs', 'warning']] : []);
+  });
+
+  it('un guion escrito en una columna de plata entra como 0 y se avisa', async () => {
+    const list = rows.slice(0, 20).map((r) => [...r]);
+    list[3][3] = '-';
+    const table = await read(book(list));
+    expect(Number(dataOf(table, 3).cost)).toBe(0);
+    const ref = String(columnOf(table, 'Costo').index);
+    const [notice] = shownNumberNotices(stagedRow(table.rows[3], table.columns), compileLayout([]), [{ ref, field: 'cost', header: 'Costo' }], FIELDS);
+    expect(notice).toMatchObject({ severity: 'warning', message: '«Costo» dice «-»: se carga como 0. Si no es cero, corrígelo.' });
   });
 
   it('1500 con formato de miles se ve «1,500» y queda guardado como número, también junto a «7,5» escrito', async () => {

@@ -749,6 +749,19 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       });
     });
 
+    it('«120» encuentra «000120», «FV-000120» y «#120», y al revés (QUI-1471)', async () => {
+      await within(async (w, h) => {
+        const row = (prefix: string, number: string) => [prefix, number, '2025-03-01', '52123456', 'Laura Gómez', '100'];
+        const { sets } = await w.keep(h.a, [
+          { ...YEAR_2025, lines: [['Prefijo', 'Factura', 'Fecha', 'NIT', 'Cliente', 'Total'], row('', '000120'), row('', 'FV-000120'), row('', '#120'), row('POS', '0120'), row('', '1200')] },
+        ]);
+        const find = async (number: string) => (await search(w, `/${sets[0]}/entries`, { number }).expect(200)).body.data.map((e: any) => e.document_number).sort();
+        const all = ['#120', '000120', 'FV-000120', 'POS-0120'];
+        expect([await find('120'), await find('#120'), await find('0120')]).toEqual([all, all, all]);
+        expect([await find('FV-120'), await find('POS-120')]).toEqual([['FV-000120'], ['POS-0120']]);
+      });
+    });
+
     it('mientras una importación no guarda sus filas, o no pudo, la página lo sabe; nadie más que quien puede verla (QUI-1471)', async () => {
       await within(async (w, h) => {
         const { run, sources } = await w.keep(h.a, [YEAR_2025]);

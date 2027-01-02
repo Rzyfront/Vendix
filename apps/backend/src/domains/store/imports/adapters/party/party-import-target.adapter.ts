@@ -162,6 +162,8 @@ export interface PartyReactivation {
   before: Record<string, unknown>;
   after: Record<string, unknown>;
   after_hash: string;
+  /** The record also joined the store of the run (a customer archived in another one): its item is `linked`. */
+  linked?: true;
 }
 
 type RawClient = {
@@ -397,7 +399,7 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     if (!config) return [];
     const reactivations = items.filter(
       (item) =>
-        item.action === 'updated' &&
+        (item.action === 'updated' || item.action === 'linked') &&
         item.entity_id !== null &&
         isReactivationBefore(item.before, config.archivedState),
     );

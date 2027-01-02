@@ -1311,7 +1311,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     });
   });
 
-  it('cuando hay hojas contables diferidas, muestra en Revisión que quedan en solo consulta para la siguiente entrega (B1)', async () => {
+  it('cuando hay hojas contables diferidas, muestra en Revisión que quedan en solo consulta (B1)', async () => {
     await open({
       tables: [
         importTableFixture(),
@@ -1331,7 +1331,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     });
     const notice = el().querySelector<HTMLElement>('[data-testid="accounting-deferred-notice"]');
     expect(notice).not.toBeNull();
-    expect(notice!.textContent).toContain('solo consulta para la siguiente entrega');
+    expect(notice!.textContent).toContain('todavía no cambian tu contabilidad');
     expect(notice!.textContent).toContain('Saldos iniciales');
     expect(notice!.textContent).toContain('Gastos');
   });

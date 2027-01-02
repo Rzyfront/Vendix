@@ -126,6 +126,9 @@ export class EmployeesBulkService {
     service: 'service',
     aprendiz: 'apprentice',
     apprentice: 'apprentice',
+    'obra o labor': 'obra_labor',
+    'obra labor': 'obra_labor',
+    obra_labor: 'obra_labor',
   };
 
   private readonly PAYMENT_FREQUENCY_MAP: Record<string, string> = {
