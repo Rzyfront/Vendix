@@ -141,5 +141,41 @@ describe('CreateAIConfigDto', () => {
 
       expect(errors.find((e) => e.property === 'settings')).toBeDefined();
     });
+
+    it.each([1024, 32768, 128000, 2_000_000])(
+      'accepts valid context_window_tokens (%i)',
+      async (contextWindow) => {
+        const dto = buildDto('https://openrouter.ai/api/v1');
+        dto.settings = { context_window_tokens: contextWindow };
+
+        await expect(validate(dto)).resolves.toHaveLength(0);
+      },
+    );
+
+    it.each([
+      ['below minimum (1023)', 1023],
+      ['zero', 0],
+      ['negative', -1024],
+      ['above maximum (2000001)', 2_000_001],
+      ['non-integer float', 32768.5],
+      ['numeric string', '128000'],
+      ['null', null],
+    ])('rejects invalid context_window_tokens: %s', async (_label, value) => {
+      const dto = buildDto('https://openrouter.ai/api/v1');
+      dto.settings = { context_window_tokens: value } as any;
+
+      const errors = await validate(dto);
+
+      expect(errors.find((e) => e.property === 'settings')).toBeDefined();
+    });
+
+    it('validates context_window_tokens on updates too', async () => {
+      const dto = new UpdateAIConfigDto();
+      dto.settings = { context_window_tokens: 512 };
+
+      const errors = await validate(dto);
+
+      expect(errors.find((e) => e.property === 'settings')).toBeDefined();
+    });
   });
 });

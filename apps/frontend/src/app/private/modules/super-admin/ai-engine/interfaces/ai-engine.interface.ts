@@ -113,6 +113,7 @@ export interface AIEngineConfig {
   settings?: {
     temperature?: number;
     maxTokens?: number;
+    context_window_tokens?: number;
     thinking?: boolean;
     model_type?: AIModelType;
     // Capacidades extra de un modelo multimodal, además del model_type
