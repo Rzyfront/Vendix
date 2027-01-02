@@ -3,6 +3,12 @@
 // colors as the landing's main nav so the user feels they're
 // in the same product when filing a complaint.
 
+@use '../../brand-palette' as brand;
+
+:host {
+  @include brand.brand-tokens;
+}
+
 .public-header {
   // The component relies on Tailwind utility classes for the
   // visual treatment (bg-white/80, backdrop-blur-xl, border-b,

@@ -5,8 +5,8 @@
   "scope": "/",
   "id": "/",
   "display": "standalone",
-  "theme_color": "#2F6F4E",
-  "background_color": "#2F6F4E",
+  "theme_color": "#29EC71",
+  "background_color": "#092D20",
   "icons": [
     {
       "src": "/icons/vendix-192.png",
