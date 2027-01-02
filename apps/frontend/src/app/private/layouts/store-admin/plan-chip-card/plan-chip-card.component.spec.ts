@@ -52,6 +52,19 @@ describe('QUI-1476 · tarjeta del chip del plan', () => {
     ]);
   });
 
+  it('muestra el plan de regalo mientras se usa', async () => {
+    const sub = { state: 'active', current_period_end: '2100-02-16T12:00:00', effective_price: 50000 };
+    const gift = (el: HTMLElement) =>
+      el.querySelector('[data-testid="plan-chip-gift"]')?.textContent?.trim();
+    expect(
+      gift(
+        await show({ ...sub, reward_plan: { id: 2, name: 'Pro' }, reward_plan_until: '2100-01-16T12:00:00' }),
+      ),
+    ).toBe('Regalo: plan Pro hasta el 16 ene.');
+    TestBed.resetTestingModule();
+    expect(gift(await show({ ...sub, reward_plan: null, reward_plan_until: null }))).toBeUndefined();
+  });
+
   it('en prueba o con la cancelación programada no promete un cobro', async () => {
     expect(billing(await show({ state: 'trial', trial_ends_at: '2100-01-16T12:00:00', effective_price: 50000 }))).toBe(
       'Prueba hasta el 16 ene.',

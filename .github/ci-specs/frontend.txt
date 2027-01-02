@@ -1037,6 +1037,8 @@
 **/stores/components/store-edit-modal/store-edit-modal.component.spec.ts
 **/stores/utils/store-update-payload.util.spec.ts
 **/subscription/components/ai-usage-detail/ai-usage-detail.component.spec.ts
+**/subscription/components/gift-notice/gift-notice.component.spec.ts
+**/subscription/components/plan-gifts/plan-gifts.component.spec.ts
 **/subscription/pages/checkout/checkout.billing-profile.spec.ts
 **/subscription/pages/my-subscription/my-subscription.topup-return.spec.ts
 **/subscription/pages/plans/plan-catalog.preselect.spec.ts

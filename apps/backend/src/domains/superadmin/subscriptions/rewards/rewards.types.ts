@@ -38,4 +38,6 @@ export interface RewardView extends RewardNoticeResult {
   valid_until: Date | null;
   granted_by: string | null;
   created_at: Date;
+  /** When the owner closed the notice in the panel of the store. */
+  seen_at: Date | null;
 }

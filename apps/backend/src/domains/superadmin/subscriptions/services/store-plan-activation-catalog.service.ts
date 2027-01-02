@@ -3,7 +3,11 @@ import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { SubscriptionBillingService } from '../../../store/subscriptions/services/subscription-billing.service';
-import { prepaidRenewal, readPaidPeriod } from '../../../store/subscriptions/types/reward-plan';
+import {
+  prepaidRenewal,
+  readPaidPeriod,
+  rewardTimeLeft,
+} from '../../../store/subscriptions/types/reward-plan';
 import { ActivateStorePlanPreviewDto } from '../dto/activate-store-plan-preview.dto';
 import {
   DAY_MS,
@@ -56,6 +60,7 @@ export class StorePlanActivationCatalogService {
       include: {
         plan: true,
         promotional_plan: true,
+        reward_plan: true,
         partner_override: { include: { base_plan: true } },
       },
     });
@@ -232,6 +237,11 @@ export class StorePlanActivationCatalogService {
       dto.starts_at,
       now,
     );
+    // QUI-1531: a better plan given to the store is used first; what it buys
+    // now ends that much later (see `giftFirst`).
+    const giftLeft = sub
+      ? rewardTimeLeft({ ...sub, state: 'active', paid_plan: plan }, now)
+      : 0;
     const quote = computeActivationQuote({
       pricing,
       subscriptionMetadata: sub?.metadata,
@@ -271,11 +281,11 @@ export class StorePlanActivationCatalogService {
 
       const end: Date | null = sub.current_period_end ?? null;
       if (sub.state === 'active' && end && end.getTime() > now.getTime()) {
-        const remaining =
+        const periodLeft =
           end.getTime() - now.getTime() + (await prepaidRenewal(this.prisma, sub));
         let estimated = D0;
         // QUI-1531: the days Vendix gave are lost too, but they are worth $0.
-        const paid = await readPaidPeriod(this.prisma, sub);
+        const paid = await readPaidPeriod(this.prisma, sub, now);
         const start = paid?.start ?? null;
         const paidEnd = paid?.end ?? end;
         if (start && paidEnd.getTime() > start.getTime()) {
@@ -283,11 +293,26 @@ export class StorePlanActivationCatalogService {
             .times(Math.max(0, paidEnd.getTime() - now.getTime()))
             .dividedBy(paid?.prepaid || paidEnd.getTime() - start.getTime());
         }
-        const days = Math.ceil(remaining / DAY_MS);
+        // The gift goes on after the purchase: only what it made wait is lost.
+        const given = periodLeft - (paidEnd.getTime() - now.getTime());
+        const days = Math.ceil(
+          (periodLeft - Math.min(giftLeft, Math.max(0, given))) / DAY_MS,
+        );
+        if (days > 0) {
+          warnings.push({
+            code: 'UNUSED_PERIOD_LOST',
+            message: `El período vigente tiene ${days} día(s) sin usar que se perderán (valor estimado ${money(estimated)}).`,
+            data: { days_remaining: days, estimated_value: money(estimated) },
+          });
+        }
+      }
+
+      if (giftLeft > 0) {
+        const days = Math.ceil(giftLeft / DAY_MS);
         warnings.push({
-          code: 'UNUSED_PERIOD_LOST',
-          message: `El período vigente tiene ${days} día(s) sin usar que se perderán (valor estimado ${money(estimated)}).`,
-          data: { days_remaining: days, estimated_value: money(estimated) },
+          code: 'GIFT_USED_FIRST',
+          message: `La tienda usa un regalo del plan ${sub.reward_plan.name} al que le quedan ${days} día(s). Lo usa primero: por eso el período termina ${days} día(s) después.`,
+          data: { days },
         });
       }
 
@@ -352,7 +377,7 @@ export class StorePlanActivationCatalogService {
       billing_cycle: plan.billing_cycle,
       is_free: quote.is_free,
       period_start: window.periodStart.toISOString(),
-      period_end: window.periodEnd.toISOString(),
+      period_end: new Date(window.periodEnd.getTime() + giftLeft).toISOString(),
       effective_price: quote.effective_price,
       pending_credit_applied: quote.pending_credit_applied,
       invoice_total: quote.invoice_total,

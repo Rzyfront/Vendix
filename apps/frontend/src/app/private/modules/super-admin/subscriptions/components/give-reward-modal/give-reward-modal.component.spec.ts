@@ -13,6 +13,7 @@ describe('GiveRewardModalComponent (QUI-1531)', () => {
     ai_topups: [{ code: 'small', name: 'Pequeña', tokens: 40_000_000, validity_days: 30 }],
     days: [15, 30],
     days_blocked_reason: null,
+    plans_blocked_reason: null,
     plans: [{ id: 7, name: 'Pro' }],
     reward_plan: null,
   };
@@ -168,6 +169,19 @@ describe('GiveRewardModalComponent (QUI-1531)', () => {
       .filter((option) => option.disabled)
       .map((option) => option.value);
     expect(off).toEqual(['plan_days', 'plan_upgrade']);
+  });
+
+  it('with an open invoice no days of any plan can be given', () => {
+    const reason = 'Tiene una factura por pagar.';
+    api.options.and.returnValue(
+      of({ ...options, days_blocked_reason: reason, plans_blocked_reason: reason }),
+    );
+    create();
+    expect(text()).toContain('Días de plan: Tiene una factura por pagar.');
+    const upgrade = modal()
+      .kindOptions()
+      .find((option) => option.value === 'plan_upgrade');
+    expect(upgrade?.disabled).toBeTrue();
   });
 
   it('searches the store among those with an active subscription', () => {
