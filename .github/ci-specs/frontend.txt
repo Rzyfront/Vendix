@@ -409,6 +409,7 @@
 **/orders/utils/order-payment-status.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/orders/utils/refund-interest.util.spec.ts
+**/orders/utils/short-order-number.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
