@@ -311,8 +311,8 @@ function countSheet(XLSX, ws, range) {
 
 /**
  * Rows of a sheet that reach the parent with some value, from its cells and
- * not from the rows built for the chunks. An error (#N/A) has no value: it is
- * handed over empty.
+ * not from the rows built for the chunks. An error (#N/A) has no value: a row
+ * with nothing else is handed over empty.
  */
 function countValueRows(XLSX, ws, range) {
   const data = ws['!data'];
@@ -441,6 +441,26 @@ function wholeNumberText(cell) {
   const text = String(Number(cell.v.toPrecision(15)));
   return /e/i.test(text) ? Number(text).toFixed(20).replace(/0+$/, '') : text;
 }
+/**
+ * «#N/A» is what the sheet says there: SheetJS hands errors over empty. A row
+ * with nothing else (a formula dragged past the data) stays blank, unless the
+ * file is read whole.
+ */
+function showErrors(XLSX, ws, range, r) {
+  const data = ws['!data'];
+  const failed = [];
+  let filled = !!opts.whole;
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    const cell = data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
+    if (cell && cell.t === 'e') failed.push(cell);
+    else if (!filled && cellHasValue(cell)) filled = true;
+  }
+  if (!filled) return;
+  for (const cell of failed) {
+    cell.v = cell.w = String(cell.w || '#ERROR!');
+    cell.t = 's';
+  }
+}
 function showWholeNumbers(XLSX, ws, range, from, to) {
   const data = ws['!data'];
   for (let r = from; r <= to; r++) {
@@ -448,12 +468,8 @@ function showWholeNumbers(XLSX, ws, range, from, to) {
       const cell = data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
       const text = wholeNumberText(cell);
       if (text !== null) cell.w = text;
-      // «#N/A» is what the sheet says there: SheetJS hands errors over empty.
-      if (opts.whole && cell && cell.t === 'e') {
-        cell.v = cell.w = String(cell.w || '#ERROR!');
-        cell.t = 's';
-      }
     }
+    showErrors(XLSX, ws, range, r);
   }
 }
 

@@ -933,6 +933,21 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect(await db().categories.count({ where: { store_id: a.store_id, name: { contains: tag, mode: 'insensitive' } } })).toBe(2);
   });
 
+  it('QUI-1471 · «#N/A» ni cambia ni borra lo que ya hay, con «Actualizar» ni con «Reemplazar»: la fila pide corregirlo', async () => {
+    const a = await createStore('A');
+    for (const choice of ['update', 'replace'] as const) {
+      const old = await supplier(a, { phone: '6011111111' });
+      const p = await preview(a, 'suppliers', ['code', 'name', 'phone'], [[old.code, old.name, '#N/A']]);
+      await chooseAll(a, p, choice);
+      const [row] = await rowsOf(a, p);
+      expect(row.action).toBe('error');
+      expect(codes(row)).toContain('sheet_error');
+      expect((await edit(a, p, 0, { phone: '6012222222' })).action).toBe('update');
+      await load(a, p);
+      expect((await photo('suppliers', [old.id]))[0]).toMatchObject({ phone: '6012222222' });
+    }
+  });
+
   it('precio y cantidad del mismo producto en una fila: cambian los dos, y deshacer devuelve los dos', async () => {
     const a = await createStore('A');
     const old = await product(a);

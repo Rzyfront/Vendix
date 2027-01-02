@@ -67,7 +67,7 @@ import {
   readsFigure,
   separatorUsesOf,
 } from './semantic-types';
-import { cellText, isCompanyText, isPersonNameText, parseNumberCell, parseQuantityCell } from './value-parsers';
+import { cellText, isCompanyText, isPersonNameText, parseNumberCell, parseQuantityCell, sheetErrorIn } from './value-parsers';
 
 export const NORMALIZER_DEFAULT_LOCALE = 'es-CO';
 /** Data rows sampled per table to decide the column types. */
@@ -291,6 +291,12 @@ export class TableNormalizerSession {
     // The text stays as the workbook shows it; the value is the number.
     for (const [column, value] of native) values[column] = value;
     const line: BufferedLine = { row_number: rowNumber, cells, values };
+    // «#N/A» says nothing of its column nor of the kind of row: it only comes back in the row (`emit`).
+    const failed = cells.flatMap((text, i): [number, string][] => (sheetErrorIn(text) === text ? [[i, text]] : []));
+    if (failed.length && failed.length < nonEmptyCount(cells)) {
+      line.errors = new Map(failed);
+      for (const [i] of failed) cells[i] = '';
+    }
     while (
       this.nextMerge < this.merges.length &&
       this.merges[this.nextMerge].first_row <= rowNumber
@@ -302,7 +308,7 @@ export class TableNormalizerSession {
     const fills: MergeFill[] = [];
     for (const merge of this.openMerges) {
       if (merge.first_row === rowNumber) {
-        merge.anchor = cells[merge.first_col] ?? '';
+        merge.anchor = line.errors?.get(merge.first_col) ?? cells[merge.first_col] ?? '';
         merge.anchorValue = values[merge.first_col];
       }
       if (!merge.anchor || merge.first_col >= MAX_MERGE_COLUMNS) continue;
@@ -331,7 +337,12 @@ export class TableNormalizerSession {
     const cells = [...line.cells];
     const values = [...(line.values ?? [])];
     const merged: number[] = [];
+    const errors = new Map(line.errors);
     for (const fill of fills) {
+      if (sheetErrorIn(fill.text) === fill.text) {
+        errors.set(fill.column, fill.text);
+        continue;
+      }
       if (isAddedUp(segment, fill)) {
         merged.push(fill.column);
         continue;
@@ -340,7 +351,7 @@ export class TableNormalizerSession {
       cells[fill.column] = fill.text;
       values[fill.column] = fill.value;
     }
-    return { row_number: line.row_number, cells, values, ...(merged.length ? { merged } : {}) };
+    return { row_number: line.row_number, cells, values, ...(merged.length ? { merged } : {}), ...(errors.size ? { errors } : {}) };
   }
 
   private acceptLine(line: SourceLine): void {
@@ -800,6 +811,10 @@ export class TableNormalizerSession {
     };
     columns.forEach((c, i) => {
       if (line.merged?.includes(c.source_index)) row.cells[i].merged = true;
+    });
+    columns.forEach((c, i) => {
+      const error = line.errors?.get(c.source_index);
+      if (error) row.cells[i] = { raw: error, value: null };
     });
     checkSeparateDv(columns, row.cells);
     const last = this.out[this.out.length - 1];

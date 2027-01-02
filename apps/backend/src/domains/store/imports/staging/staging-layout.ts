@@ -14,6 +14,7 @@ import {
   parseNumberCell,
   parseQuantityCell,
   parseRenderedNumber,
+  sheetErrorIn,
   unitOf,
 } from '../normalize/value-parsers';
 import type {
@@ -267,7 +268,8 @@ export function cellsOfColumn(ref: string, layout: Pick<CompiledLayout, 'merges'
 }
 
 function splitValue(value: string, separator: LayoutSeparator): string[] {
-  if (!value) return [value];
+  // «#N/A» is one thing, also split by «/».
+  if (!value || sheetErrorIn(value) === value) return [value];
   let parts: string[];
   if (separator === '  ') parts = value.split(/\s{2,}/);
   else if (typeof separator === 'string') parts = value.split(separator);
@@ -912,6 +914,34 @@ export function rowData(
     data[field] = unit === 'kg' ? figureText(text, reading) : kilosText(text, unit, reading);
   }
   return data;
+}
+
+/** The formula of a cell failed in the file. */
+export const SHEET_ERROR_CODE = 'sheet_error';
+
+/** The cells without the ones whose formula failed: «#N/A» is no name, no SKU and no figure. */
+export const withoutSheetErrors = (values: Readonly<Record<string, string>>): Record<string, string> =>
+  Object.fromEntries(Object.entries(values).map(([ref, text]) => [ref, sheetErrorIn(text) ? '' : text]));
+
+/**
+ * The fields of a row whose cell has an error of the sheet («#N/A»): it would
+ * load as empty and nobody would know. `values`: see {@link layoutRow}, so the
+ * person can write the value or leave the cell empty.
+ */
+export function sheetErrorIssues(
+  values: Readonly<Record<string, string>> | null,
+  columns: readonly (Pick<StagingColumn, 'ref' | 'field'> & Partial<Pick<StagingColumn, 'header'>>)[],
+): ImportRowIssue[] {
+  const out: ImportRowIssue[] = [];
+  const seen = new Set<string>();
+  for (const { ref, field, header } of values ? columns : []) {
+    const text = values![ref];
+    if (!field || !text || seen.has(field)) continue;
+    seen.add(field);
+    const error = sheetErrorIn(text);
+    if (error) out.push({ field, code: SHEET_ERROR_CODE, message: `${header ? `«${header}»` : 'La celda'} trae un error de la hoja de cálculo («${error}»). Escribe el valor o deja la celda vacía si no lo tienes.`, severity: 'error' });
+  }
+  return out;
 }
 
 /** What a cell shows is not what it stores: the person has to know which one is loaded. */

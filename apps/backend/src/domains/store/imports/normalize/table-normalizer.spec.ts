@@ -1565,3 +1565,30 @@ describe('TableNormalizer · el total que trae el archivo (u6-13, S26b)', () => 
     expect(read([HEADER, ...ROWS, ['Total', '', '', '400.000'], ['Total', '', '', '12.000.000']])).not.toHaveProperty('source_totals');
   });
 });
+
+describe('TableNormalizer · errores de la hoja de cálculo (QUI-1471)', () => {
+  const read = (rows: string[][], extra: Partial<NormalizeInput> = {}): NormalizedTable =>
+    normalizer.normalize({ table_key: 's1', locator: 'Productos', rows, ...extra })[0];
+  const HEADER = ['Código', 'Producto', 'Costo', 'Cantidad'];
+
+  it('la celda dice su error y no cambia cómo se leen su columna ni su tabla', () => {
+    const table = read([HEADER, ['A-1', 'Café', '#N/A', '10'], ['A-2', 'Té', '3.500,50', '#¡DIV/0!'], ['A-3', '#N/A', '#N/A', '4']]);
+    expect(table.rows.map((row) => row.cells.map((cell) => cell.raw))).toEqual([
+      ['A-1', 'Café', '#N/A', '10'],
+      ['A-2', 'Té', '3.500,50', '#¡DIV/0!'],
+      ['A-3', '#N/A', '#N/A', '4'],
+    ]);
+    expect(values(table, 'Costo')).toEqual([null, 3500.5, null]);
+    expect(column(table, 'Costo').semantic).toBe('money');
+  });
+
+  it('«Total» con un error al lado sigue siendo el total, no un producto', () => {
+    const table = read([HEADER, ['A-1', 'Café', '100', '10'], ['Total', '', '#N/A', '10']]);
+    expect(table.rows).toHaveLength(1);
+  });
+
+  it('un error combinado en varias filas sale en cada una', () => {
+    const table = read([HEADER, ['A-1', 'Café', '#N/A', '10'], ['A-2', 'Té', '', '5']], { merges: [{ first_row: 2, last_row: 3, first_col: 2, last_col: 2 }] });
+    expect(table.rows.map((row) => row.cells[column(table, 'Costo').index].raw)).toEqual(['#N/A', '#N/A']);
+  });
+});

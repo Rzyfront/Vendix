@@ -23,6 +23,8 @@ export interface SourceLine {
   values?: unknown[];
   /** Columns of a count merged over several rows: it stays in the first one, and nobody knows how much is of each. */
   merged?: number[];
+  /** What the cells whose formula failed say («#N/A»), by column: blank in `cells`. */
+  errors?: ReadonlyMap<number, string>;
 }
 
 /** Rows scanned to find the header (same window as the sheet parser). */

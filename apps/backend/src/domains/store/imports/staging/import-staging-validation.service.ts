@@ -109,7 +109,9 @@ import {
   tableColumns,
   virtualColumns,
   isFileNumber,
+  sheetErrorIssues,
   shownNumberNotices,
+  withoutSheetErrors,
   writtenTexts,
   type ColumnDecimals,
   type CompiledLayout,
@@ -321,6 +323,10 @@ const issue = (code: string, message: string, severity: 'error' | 'warning' = 'w
   message,
   severity,
 });
+
+/** Fields whose cell has an error of the sheet: what the target says of them («obligatorio») only repeats it. */
+const failedFields = (issues: readonly ImportRowIssue[]): ReadonlySet<string | undefined> =>
+  new Set(issues.filter((i) => i.severity === 'error' && i.field).map((i) => i.field));
 
 const DUPLICATE_ISSUE = issue('duplicate_in_file', 'Esta fila se repite en el archivo: solo se tiene en cuenta la otra.');
 /** What the row of a product says of how it is sold (u5-55): also when the person chose to bring it back. */
@@ -1690,8 +1696,8 @@ export class ImportStagingValidationService {
   /** Row → layout → field data + match key. Excluded rows keep their state. */
   private project(ctx: TableValidationContext, row: StagingRowRecord): StagingRowUpdate {
     const raw = readRaw(row.raw);
-    const values = layoutRow(row.row_ref, raw, ctx.layout, ctx.figures);
-    if (!values) {
+    const cells = layoutRow(row.row_ref, raw, ctx.layout, ctx.figures);
+    if (!cells) {
       return {
         id: row.id,
         raw: { ...raw, layout_dropped: true },
@@ -1703,7 +1709,8 @@ export class ImportStagingValidationService {
     const wasDropped = !!raw.layout_dropped;
     const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
     if (nextRaw) delete nextRaw.layout_dropped;
-    const written = writtenTexts(raw, ctx.layout);
+    const values = withoutSheetErrors(cells);
+    const written = withoutSheetErrors(writtenTexts(raw, ctx.layout));
     const read = withPersonRead(rowData(values, ctx.columns, ctx.fields, written, ctx.table.movement), ctx.columns);
     // A missing SKU or supplier code comes from another cell of the row
     // before anything compares it (R21-4).
@@ -1727,6 +1734,15 @@ export class ImportStagingValidationService {
       excluded: false,
       ...(nextRaw ? { raw: nextRaw } : {}),
     };
+  }
+
+  /** What the cells of a row say by themselves, whatever its target: an error of the sheet, or a figure that is not the one shown. */
+  private cellIssues(ctx: TableValidationContext, row: Pick<StagingRowRecord, 'row_ref' | 'raw'>): ImportRowIssue[] {
+    const raw = readRaw(row.raw);
+    return [
+      ...sheetErrorIssues(layoutRow(row.row_ref, raw, ctx.layout, ctx.figures), ctx.columns),
+      ...shownNumberNotices(raw, ctx.layout, ctx.columns, ctx.fields, ctx.table.movement),
+    ];
   }
 
   /** `data` with the units the row and the headers say (u5-55). */
@@ -2228,7 +2244,7 @@ export class ImportStagingValidationService {
       : validations.filter((v) => !byId.has(v.row_id)).map((v) => BigInt(v.row_id));
     const shownOf = new Map<number, ImportRowIssue[]>();
     for (const row of [...live, ...others.values(), ...(beside.length ? await this.rowsByIds(ctx.run.id, ctx.table.id, beside) : [])]) {
-      shownOf.set(Number(row.id), shownNumberNotices(readRaw(row.raw), ctx.layout, ctx.columns, ctx.fields, ctx.table.movement));
+      shownOf.set(Number(row.id), this.cellIssues(ctx, row));
     }
     const answered = validations.filter((v) => {
       const other = others.get(v.row_id);
@@ -2249,8 +2265,10 @@ export class ImportStagingValidationService {
             : existingNotices(others.get(v.row_id)?.errors)
           : [];
       const conflict = kept.some((i) => i.code === IMPORT_EXISTING_CODES.conflict);
-      const issues = [...kept, ...(v.issues ?? []).filter((i) => !conflict || !REACTIVATION_CODES.has(i.code))];
-      let status = kept.length > 0 ? statusOf(issues) : v.status;
+      const shown = v.action === 'skip' ? [] : (shownOf.get(v.row_id) ?? []);
+      const failed = failedFields(shown);
+      const issues = [...kept, ...(v.issues ?? []).filter((i) => (!conflict || !REACTIVATION_CODES.has(i.code)) && !failed.has(i.field))];
+      let status: ImportRowValidation['status'] = failed.size > 0 ? 'error' : kept.length > 0 ? statusOf(issues) : v.status;
       const action = status === 'error' && v.action !== 'skip' ? 'error' : v.action;
       if (row && row.action === 'skip' && v.action === 'skip') {
         // Kept out by the duplicate card: keep its warning (and its status).
@@ -2259,7 +2277,7 @@ export class ImportStagingValidationService {
         if (status === 'valid') status = statusOf(issues);
       }
       if (v.action !== 'skip') {
-        issues.push(...(shownOf.get(v.row_id) ?? []));
+        issues.push(...shown);
         if (status === 'valid') status = statusOf(issues);
       }
       const update: StagingRowUpdate = {
@@ -2341,7 +2359,9 @@ export class ImportStagingValidationService {
     const plans = await existing.planExisting(asPlanned, { mapped }, importReadCtx(this.prisma, ctx.run, RequestContextService.getContext() ?? {}));
     const updates = chosen.map((row): StagingRowUpdate => {
       const plan = plans.get(row.id);
-      const found = [...(issues.get(row.id) ?? []), ...(plan?.issues ?? []), ...shownNumberNotices(readRaw(row.record.raw), ctx.layout, ctx.columns, ctx.fields, ctx.table.movement)];
+      const cells = this.cellIssues(ctx, row.record);
+      const broken = failedFields(cells);
+      const found = [...[...(issues.get(row.id) ?? []), ...(plan?.issues ?? [])].filter((i) => !broken.has(i.field)), ...cells];
       const prior = Array.isArray(row.record.errors) ? (row.record.errors as ImportRowIssue[]) : [];
       const failed = found.some((i) => i.severity === 'error');
       const { issues: _issues, ...shown } = plan ?? { changes: [], issues: [] };

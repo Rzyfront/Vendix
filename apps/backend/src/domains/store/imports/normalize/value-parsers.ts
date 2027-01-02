@@ -29,6 +29,18 @@ export function cellText(raw: unknown): string {
   return String(raw).replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * What Excel, Google Sheets and LibreOffice write in a cell whose formula
+ * failed, in English and in Spanish («#N/A», «#¡DIV/0!», «Err:502»).
+ */
+const SHEET_ERROR =
+  /(?:^|\s)(#(?:N\/[AD]|[¡¿]?(?:DIV\/0|REF|VALUE|VALOR|NUM|NULL|NULO|ERROR|SPILL|DESBORDAMIENTO|CALC|CALCULO|FIELD|CAMPO|BLOCKED|CONNECT|UNKNOWN|BUSY)!|[¡¿]?(?:NAME|NOMBRE)\?|GETTING_DATA)|Err:\d{3})(?=\s|$)/i;
+
+/** The error a formula left in a cell, or `null`: it is no value of the field. */
+export function sheetErrorIn(text: string): string | null {
+  return SHEET_ERROR.exec(text)?.[1] ?? null;
+}
+
 // ─── Numbers, money, percent ────────────────────────────────────────────────
 
 const CURRENCY_TOKEN = /(us\$|cop|usd|eur|€|\$)/i;

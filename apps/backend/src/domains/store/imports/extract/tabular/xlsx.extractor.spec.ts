@@ -420,6 +420,19 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     expect(rowsOf(chunks, 's1').at(-1)).toEqual([]);
   });
 
+  it.each(['xlsx', 'biff8'] as const)('QUI-1471 · an error of the sheet next to other values comes as it says it (%s)', async (bookType) => {
+    const wb = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([['sku', 'costo', 'cantidad'], ['A', 0, 10], ['B', 3000, 0], [0, 0, 0]]);
+    const failed = (v: number, w: string) => ({ t: 'e' as const, v, w });
+    Object.assign(sheet, { B2: failed(42, '#N/A'), C3: failed(7, '#DIV/0!'), A4: failed(42, '#N/A'), B4: failed(42, '#N/A'), C4: failed(42, '#N/A') });
+    XLSX.utils.book_append_sheet(wb, sheet, 'Datos');
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(XLSX.write(wb, { type: 'buffer', bookType }) as Buffer), ctx));
+    expect(rowsOf(chunks).slice(0, 3)).toEqual([['sku', 'costo', 'cantidad'], ['A', '#N/A', '10'], ['B', '3000', '#DIV/0!']]);
+    // A formula dragged past the data is no row.
+    expect(rowsOf(chunks)[3] ?? []).toEqual([]);
+    expect(chunks.at(-1)!.value_rows).toBe(3);
+  });
+
   it('a hidden sheet does not count for the row cap, and it can be left out (u6-21a)', async () => {
     const small = withHidden({ Datos: [['sku'], ['A'], ['B']], Oculta: Array.from({ length: 30 }, (_, i) => [`x${i}`]) });
     const chunks = await collect(new XlsxWorkerExtractor().extract(input(small), { ...ctx, maxRows: 2 }));

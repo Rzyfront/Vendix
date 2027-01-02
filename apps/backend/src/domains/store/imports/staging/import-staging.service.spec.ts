@@ -313,6 +313,25 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(result.row?.cells.find((c) => c.column === '0')?.value).toBe('SKU-NEW');
   });
 
+  it('QUI-1471 · «#N/A» en una celda deja la fila con error y su motivo; vacía o corregida, se carga', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1, { qty: '#DIV/0!' }), productRow(2, { sku: '#N/A', name: '#N/A' }), productRow(3, { sku: '#N/A' }), productRow(4)]);
+    const said = () => rowsOf(w, tableId).map((r) => [r.action, r.status, r.errors.filter((e: any) => e.severity === 'error').map((e: any) => `${e.field}:${e.code}`)]);
+    const failed = said();
+    expect(failed[0].slice(0, 2)).toEqual(['error', 'error']);
+    expect(failed[0][2]).toEqual([expect.stringMatching(/:sheet_error$/)]);
+    expect(failed[1][2]).toEqual(['sku:sheet_error', 'name:sheet_error']);
+    // Two broken codes are not the same product twice.
+    expect(failed[2].slice(0, 2)).toEqual(['error', 'error']);
+    expect(failed[3]).toEqual(['create', 'valid', []]);
+    const [row] = rowsOf(w, tableId);
+    expect(row.errors[0].message).toMatch(/trae un error de la hoja de cálculo \(«#DIV\/0!»\)/);
+    expect(Object.values(row.data)).not.toContain('#DIV/0!');
+
+    await asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, row.row_ref, { revision: run.revision, cells: { '4': '' } }));
+    expect(said()[0]).toEqual(['create', 'valid', []]);
+  });
+
   it('un conflicto de versión responde 409 sin escribir', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
