@@ -844,8 +844,10 @@ export class WorkflowAgentStepService {
       if (receipt && !turn.receipts.some(told)) {
         turn.receipts.push(receipt);
       }
-      // What was told as done is done now.
-      if (turn.attempt?.notDone && workflowCapability(capability)?.kind === 'write') turn.attempt = null;
+      // What was told as done is done now — only when the write matches a sale/shipping action (not customer.create/add_note).
+      if (turn.attempt?.notDone && (ON_A_SALE.test(capability) || capability === 'vendix.envia.create_shipment')) {
+        turn.attempt = null;
+      }
       if (kind && turn.failed?.kind === kind) turn.failed = null;
       if (kind && turn.attempt?.kind === kind) turn.attempt = null;
       if (capability === CUSTOMER_CREATE_CAPABILITY && turn.attempt?.kind === 'booking') turn.attempt = null;

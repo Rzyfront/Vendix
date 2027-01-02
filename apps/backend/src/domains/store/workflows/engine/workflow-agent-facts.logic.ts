@@ -322,9 +322,9 @@ function stateTold(flat: string, saved: SavedRecord): Told | null {
   return found;
 }
 
-/** «$42.000», «42.000», «0 pesos», «50000 COP», «42 mil», «debes 99000», «un total de 42000». */
+/** «$42.000», «42.000», «0 pesos», «50000 COP», «COP 50000», «42 mil», «debes 99000», «un total de 42000». */
 export const ANY_MONEY =
-  /\$\s?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?( mil\b)?|(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?![.,]?\d)|\d+(?= (?:pesos|cop)\b))|\b(\d{1,3})( mil)\b|\b(?:total|valor|saldo|debes|debe|pagas|faltan?|por pagar|a pagar)(?: pagar)?(?: es| son| en)?(?: de)?:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,}|0\b)/g;
+  /(?:\$\s?|\bcop\s*\$?\s*)(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?( mil\b)?|(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?![.,]?\d)|\d+(?= (?:pesos|cop)\b))|\b(\d{1,3})( mil)\b|\b(?:total|valor|saldo|debes|debe|pagas|pagar|faltan?|por pagar|a pagar|cuesta|vale|queda en)(?: (?:pendiente|a pagar|por pagar|de tu pedido|del pedido|de la orden|pagar|es|son|en|de|un|el))*:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,}|0\b)/g;
 const OWED = /\b(?:saldo|deb(?:es|e)|pendientes?|faltan?|resta\p{L}*|por pagar|abono|abonaste)\b/u;
 
 /** Every amount of a sentence (already `plain`). */

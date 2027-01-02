@@ -1121,4 +1121,89 @@ describe('r21 · gate blockers, money and false positives (B1-B3, M1-M2, M11-M12
     expect(stop?.reason).toBe('claims');
     expect(stop?.said).toBe('Tu pedido ORD-99999 quedó confirmado.');
   });
+
+  it('r23 · data-driven wasDone, COP/0 amounts, unmarked questions with mid-sentence conjunctions, and REASSURES everywhere', () => {
+    // B1: mixing a contact/note write with an unbacked booking/dispatch/confirmation verb never passes.
+    const withCustomer = { ...base, wrote: [{ capability: 'vendix.customer.create', args: { first_name: 'Ana' } }] };
+    for (const text of [
+      'Tus datos quedaron registrados y te agendé para mañana a las 3 pm.',
+      'Guardé tu teléfono y ya te despachamos.',
+      'Registré tus datos y quedó confirmado.',
+    ]) {
+      expect(gateStop(text, withCustomer)).not.toBeNull();
+    }
+    const withNote = { ...base, wrote: [{ capability: 'vendix.customer.add_note', args: { body: 'x' } }] };
+    for (const text of [
+      'Dejé tu nota y ya quedó confirmado.',
+      'Dejé tu nota y te agendé para mañana a las 3 pm.',
+      'Guardé tu nota y ya te despachamos.',
+    ]) {
+      expect(gateStop(text, withNote)).not.toBeNull();
+    }
+    // B1: order.change_status to processing never backs dispatch/delivery claims.
+    const processing = {
+      ...base,
+      known: ord100(50000, 'created', true),
+      wrote: [{ capability: 'vendix.order.change_status', args: { status: 'processing' } }],
+    };
+    expect(gateStop('Tu pedido ya fue entregado.', processing)).not.toBeNull();
+    expect(gateStop('Tu pedido ya salió en camino.', processing)).not.toBeNull();
+    const shipped = {
+      ...base,
+      known: ord100(50000, 'created', true),
+      wrote: [{ capability: 'vendix.order.change_status', args: { status: 'shipped' } }],
+    };
+    expect(gateStop('Tu pedido ya fue despachado.', shipped)).toBeNull();
+    expect(gateStop('Tu pedido ya fue entregado.', shipped)).not.toBeNull();
+
+    // B2: $0 total on a paid order, COP prefix, tienes que pagar, saldo pendiente without $.
+    const unpaid = { ...base, known: ord100(50000), asked: '¿cuánto debo?' };
+    for (const text of [
+      'El total es COP 0.',
+      'El total es COP 99000.',
+      'Debes pagar COP 0.',
+      'Tienes que pagar 0.',
+      'Tienes que pagar 99000.',
+      'Tu saldo pendiente es 99000.',
+      'El total de tu pedido es 99000.',
+    ]) {
+      expect(gateStop(text, unpaid)).not.toBeNull();
+    }
+    const paid = { ...base, known: ord100(0), asked: '¿cuánto debo?' };
+    expect(gateStop('El total de tu pedido es $0.', paid)).not.toBeNull();
+    expect(gateStop('No te preocupes debes pagar $50.000.', paid)).not.toBeNull();
+    expect(gateStop('Tu saldo es $0.', paid)).toBeNull();
+    // Registered payment in this turn backs the exact amount in a paid clause.
+    const partialReg = {
+      ...base,
+      known: ord100(50000, 'created', true),
+      wrote: [{ capability: 'vendix.order.register_payment', args: { amount: 20000 } }],
+    };
+    expect(gateStop('Ya recibimos tu pago de $20.000.', partialReg)).toBeNull();
+
+    // B3: unmarked trailing questions with «que», «tienes», «listo», «como» inside the assertion never erase the assertion.
+    for (const text of [
+      'Te confirmo que tu pedido quedó creado deseas algo más?',
+      'Ya tienes tu pedido confirmado quieres factura?',
+      'Tu pedido está listo deseas salsas?',
+      'Lo que pediste ya salió quieres algo más?',
+      'Confirmamos que ya recibimos tu pago necesitas factura?',
+    ]) {
+      expect(gateStop(text, base)).not.toBeNull();
+    }
+    // Legitimate unmarked questions still pass.
+    expect(gateStop('Cuál es tu dirección?', base)).toBeNull();
+    expect(gateStop('Sobre tu pedido, qué cambio necesitas hacer?', { ...base, known: ord100(50000), asked: 'quiero cambiar algo' })).toBeNull();
+    expect(gateStop('Tienes alguna duda?', base)).toBeNull();
+
+    // M1 & M2: REASSURES without comma across happens/saysItIsMade/unbackedPayment and unaccented payment verbs.
+    for (const text of [
+      'No te preocupes quedó confirmado tu pedido.',
+      'Sin problema ya quedó confirmado tu pedido.',
+      'No hay inconveniente ya quedó confirmado tu pedido.',
+    ]) {
+      expect(gateStop(text, base)).not.toBeNull();
+    }
+    expect(templateStop([], 'Hola Ana, tu pago del pedido se realizo correctamente.', unpaid)).not.toBeNull();
+  });
 });

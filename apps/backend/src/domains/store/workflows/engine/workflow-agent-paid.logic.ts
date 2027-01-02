@@ -44,8 +44,8 @@ const SAYS: readonly Says[] = [
   // «Confirmado tu pago», «hemos recibido tu transferencia»
   { paid: 'some', pattern: new RegExp(`\\b${IS_IN} ${SOFTLY}${THEIRS}`, 'gu') },
   { paid: 'some', pattern: new RegExp(`\\b${CHECKED} ${THE} ${PROOF}(?!\\p{L})`, 'gu') },
-  // «Pago recibido», «tu pago ya quedó registrado», «tu transferencia ya llegó»
-  { paid: 'some', pattern: new RegExp(`\\b${MONEY_IN}(?!\\p{L})(?<between>[^,;.!]{0,50}?) ${IS_IN}(?!\\p{L})`, 'gu') },
+  // «Pago recibido», «tu pago ya quedó registrado», «tu transferencia ya llegó», «tu pago del pedido se realizo»
+  { paid: 'some', pattern: new RegExp(`\\b${MONEY_IN}(?!\\p{L})(?<between>[^,;.!]{0,50}?) (?:${IS_IN}|se ${SHOWED}|${CAME})(?!\\p{L})`, 'gu') },
   { paid: 'some', pattern: new RegExp(`\\b${PROOF}(?!\\p{L})(?<between>[^,;.!]{0,40}?) ${CHECKED}(?!\\p{L})`, 'gu') },
   // «Los $42.000 ya llegaron», «tus $42.000 quedaron registrados»
   { paid: 'some', pattern: new RegExp(`\\b${THE_AMOUNT}(?<between>[^,;.!]{0,40}?) (?:${CAME}|se ${SHOWED}|${IS_IN})(?!\\p{L})`, 'gu') },

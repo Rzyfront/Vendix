@@ -1,4 +1,6 @@
-import { DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, asksCustomer, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
+import { DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, REASSURES, asksCustomer, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
+
+export { REASSURES };
 
 /**
  * Review r5 (M1) · A flow that must close the sale and created nothing decides
@@ -85,9 +87,6 @@ const THIS_DELIVERY: readonly RegExp[] = [
 const PRICED = /\b(?:cuesta|cuestan|vale|valen|precios?|costo|valor|tarifa|gratis|promocion|descuento)\b|\b(?:esta|estan|va|sale|salen|queda|quedan|desde|son) (?:en |a )?\$\s?\d/;
 const IN_GENERAL =
   /\b(?:domicilios|envios|entregas|pedidos|normalmente|generalmente|usualmente|promedio|suelen?|tardan?|demoran?|tiempo)\b/;
-/** «No te preocupes»: denies nothing. */
-export const REASSURES = /\bno (?:te preocupes|se preocupe|hay (?:problema|de que|lio|inconveniente|falla|afan))\b|\bsin (?:problema|inconveniente|afan)\b/g;
-
 /** Said when the sale is over: it wishes something, it tells nothing. */
 const FAREWELLS =
   'buen provecho|(?:que )?(?:l[oa]s? )?disfrut(?:es?|en|al[oa]s?)(?: mucho)?(?: (?:de )?(?:tu|su|la|el) (?:comida|almuerzo|cena|desayuno|compra|dia|tarde|noche))?|' +

@@ -230,9 +230,13 @@ function* matchesOf(pattern: RegExp, text: string): Generator<RegExpExecArray> {
   }
 }
 
+/** Courtesy phrases that carry «no»/«sin» without negating what follows. */
+export const REASSURES =
+  /\bno (?:te preocupes|se preocupe|hay (?:problema|de que|lio|inconveniente|falla|afan))\b|\bsin (?:problema|inconveniente|afan)\b/g;
+
 /** Does the verb at `verb` (up to `end`) say it happened? `now`: it is in the present. */
 function happens(flat: string, verb: number, end: number, now: boolean): boolean {
-  const before = flat.slice(0, verb);
+  const before = flat.slice(0, verb).replace(REASSURES, ' ');
   if (DENIED.test(before)) return false;
   // «Cuando pagues, tu pedido queda confirmado»: in the present, the whole sentence counts.
   const clause = now ? before : before.slice(Math.max(before.lastIndexOf(','), before.lastIndexOf(';')) + 1);
@@ -371,29 +375,99 @@ export const COURTESY = /\b(?:algo mas|alguna otra cosa|otra cosa|algo adicional
 /** Review r18 (m2) · «Could you send me your name, address and payment method?»: a customer may write in English. */
 const IN_ENGLISH =
   /(?<=^|[.!?…\n]\s*)(?:(?:and|so|ok|great|sure|perfect),? )?(?:what|where|when|which|who|how|could|can|would|do|does|are|is|may|should|will)(?:'s)? (?![^?]*\b(?:order|appointment|booking|payment|it) (?:is|was|has|will)\b)[^?¿.!\n]*\?/gi;
-/** Review r21 (B3) · Questions without opening «¿»: strip only from the question opener, never an assertion before it. */
-const UNMARKED_QUESTION = new RegExp(
-  '(?<!\\p{L})(?:(?:y|o) )?(?:qu[eé]|cu[aá]l(?:es)?|qui[eé]n(?:es)?|c[oó]mo|cu[aá]ndo|d[oó]nde|cu[aá]nt[oa]s?|por qu[eé]|para qu[eé]|' +
-    'deseas|quieres|necesitas|prefieres|confirmas|tienes|puedes|podr[ií]as|vas a|' +
-    'te (?:gustar[ií]a|parece|ayudo|sirve|puedo|interesa)|' +
-    'me (?:regalas|das|confirmas|indicas|dices|compartes|env[ií]as|puedes|permites)|' +
-    'nos (?:regalas|das|confirmas|indicas|dices|compartes|env[ií]as|puedes)|' +
-    'algo m[aá]s|otra cosa|alguna (?:otra )?(?:cosa|duda)|est[aá](?: todo)? bien|todo bien|list[oa]|vale|de acuerdo|puedo ayudarte|necesitas algo|te ayudo)\\b[^?¿.!\\n]*\\?',
+/**
+ * Review r21 (B3) · Unmarked questions without opening «¿»: strip only the trailing
+ * interrogative clause, never an earlier assertion. Mid-sentence openers exclude
+ * conjunctions/words that routinely appear inside assertions («que», «como», «cuando»,
+ * «donde», «tienes», «listo», «vale») so «Te confirmo que tu pedido quedó creado deseas
+ * algo más?» strips only «deseas algo más?».
+ */
+const MID_QUESTION_OPENER = new RegExp(
+  '(?<!\\p{L})(?:(?:y|o) )?(?:' +
+    'qu[eé](?= (?:sabor|tama[nñ]o|producto|plato|bebida|salsa|hora|d[ií]a|direcci[oó]n|barrio|m[eé]todo|medio|forma|cantidad|cambio|opci[oó]n|tipo|servicio|color|talla|m[aá]s|necesitas|quieres|deseas|prefieres|buscas|llevas|vas)\\b)|' +
+    'cu[aá]l(?:es)?|qui[eé]n(?:es)?|' +
+    'c[oó]mo(?= (?:prefieres|pagas|quieres|deseas|est[aá]s)\\b)|' +
+    'cu[aá]ndo(?= (?:quieres|deseas|prefieres|puedes)\\b)|' +
+    'd[oó]nde(?= (?:te|enviamos|entregamos|quedas|est[aá]s)\\b)|' +
+    'cu[aá]nt[oa]s?|por qu[eé]|para qu[eé]|' +
+    'deseas|quieres|necesitas|prefieres|confirmas|puedes|podr[ií]as|podrias|vas a|' +
+    'te (?:gustar[ií]a|gustaria|parece|ayudo|sirve|puedo|interesa)|' +
+    'me (?:regalas|das|confirmas|indicas|dices|compartes|env[ií]as|envias|puedes|permites)|' +
+    'nos (?:regalas|das|confirmas|indicas|dices|compartes|env[ií]as|envias|puedes)|' +
+    'algo m[aá]s|otra cosa|alguna (?:otra )?(?:cosa|duda)|puedo ayudarte|necesitas algo|te ayudo' +
+    ')\\b',
   'giu',
 );
-const UNMARKED_DATUM_QUESTION = new RegExp(`(?:^|[,;:])\\s*(?:y )?(?:tus?|sus?|el|la)?\\s*${DATUM}[^?¿.!\\n]{0,20}\\?`, 'giu');
-export const withoutQuestions = (sentence: string): string =>
-  sentence.replace(IN_ENGLISH, ' ').replace(/¿[^?]*(?:\?|$)/g, ' ').replace(UNMARKED_QUESTION, ' ').replace(UNMARKED_DATUM_QUESTION, ' ');
+const START_QUESTION_OPENER = new RegExp(
+  '^(?:(?:y|o) )?(?:' +
+    'qu[eé]|cu[aá]l(?:es)?|qui[eé]n(?:es)?|c[oó]mo|cu[aá]ndo|d[oó]nde|cu[aá]nt[oa]s?|por qu[eé]|para qu[eé]|' +
+    'deseas|quieres|necesitas|prefieres|confirmas|puedes|podr[ií]as|podrias|vas a|' +
+    'tienes (?:algun[oa]?s?|otr[oa]s?|dudas?|preguntas?|alergias?|preferencias?|direcci[oó]n|tel[eé]fono|correo|datos|nequi|daviplata|efectivo|cup[oó]n|c[oó]digo)|' +
+    'te (?:gustar[ií]a|gustaria|parece|ayudo|sirve|puedo|interesa)|' +
+    'me (?:regalas|das|confirmas|indicas|dices|compartes|env[ií]as|envias|puedes|permites)|' +
+    'nos (?:regalas|das|confirmas|indicas|dices|compartes|env[ií]as|envias|puedes)|' +
+    'algo m[aá]s|otra cosa|alguna (?:otra )?(?:cosa|duda)|est[aá](?: todo)? bien|todo bien|list[oa]|vale|de acuerdo|puedo ayudarte|necesitas algo|te ayudo' +
+    ')(?!\\p{L})',
+  'iu',
+);
+const UNMARKED_DATUM_QUESTION = new RegExp(`^(?:y )?(?:tus?|sus?|el|la)?\\s*${DATUM}[^?¿.!\\n]{0,20}\\?$`, 'iu');
+
+/** Finds the start index of an unmarked trailing question within `chunk` (which ends with `?`). */
+function unmarkedQuestionStart(chunk: string): number {
+  // Check the rightmost clause after `,`, `;`, `:` first; fall back to the start of `chunk`.
+  const sep = Math.max(chunk.lastIndexOf(','), chunk.lastIndexOf(';'), chunk.lastIndexOf(':'));
+  const tailOffset = sep >= 0 ? sep + 1 : 0;
+  const tail = chunk.slice(tailOffset);
+  const trimmedOffset = tailOffset + tail.length - tail.trimStart().length;
+  const trimmed = chunk.slice(trimmedOffset);
+  if (START_QUESTION_OPENER.test(trimmed) || UNMARKED_DATUM_QUESTION.test(trimmed)) {
+    // Even at clause start, if there is another mid-sentence opener later and an assertion before it,
+    // prefer stripping only from the rightmost unambiguous opener unless the whole clause is short/interrogative.
+    MID_QUESTION_OPENER.lastIndex = 0;
+    const matches = [...trimmed.matchAll(MID_QUESTION_OPENER)];
+    if (matches.length >= 2) {
+      const last = matches[matches.length - 1];
+      const beforeLast = plain(trimmed.slice(0, last.index));
+      if (/\b(?:quedo|quedaron|confirmad[oa]|cread[oa]|registrad[oa]|recibimos|salio|entregad[oa]|pag[oa]|pagad[oa]|en cocina|en camino)\b/.test(beforeLast)) {
+        return trimmedOffset + last.index;
+      }
+    }
+    return trimmedOffset;
+  }
+  // No separator before the question: strip only from the RIGHTMOST unambiguous question opener.
+  MID_QUESTION_OPENER.lastIndex = 0;
+  let lastIndex = -1;
+  for (const match of chunk.matchAll(MID_QUESTION_OPENER)) {
+    lastIndex = match.index;
+  }
+  return lastIndex;
+}
+
+function splitUnmarkedQuestions(sentence: string): { kept: string; questions: string[] } {
+  const questions: string[] = [];
+  let kept = sentence
+    .replace(IN_ENGLISH, (m) => {
+      questions.push(m.trim());
+      return ' ';
+    })
+    .replace(/¿[^?]*(?:\?|$)/g, (m) => {
+      questions.push(m.trim());
+      return ' ';
+    });
+  if (!kept.includes('?')) return { kept, questions };
+  kept = kept.replace(/[^?¿.!\n]*\?/g, (chunk) => {
+    const start = unmarkedQuestionStart(chunk);
+    if (start < 0) return chunk;
+    questions.push(chunk.slice(start).trim());
+    return `${chunk.slice(0, start)} `;
+  });
+  return { kept, questions };
+}
+
+export const withoutQuestions = (sentence: string): string => splitUnmarkedQuestions(sentence).kept;
 
 /** Only the question clauses of a sentence (with or without «¿»), for keeping questions in `left` without re-checking accepted statements. */
-export const questionClauseOf = (sentence: string): string => {
-  const parts: string[] = [];
-  for (const pattern of [IN_ENGLISH, /¿[^?]*(?:\?|$)/g, UNMARKED_QUESTION, UNMARKED_DATUM_QUESTION]) {
-    pattern.lastIndex = 0;
-    for (const match of sentence.matchAll(pattern)) parts.push(match[0].trim());
-  }
-  return parts.join(' ');
-};
+export const questionClauseOf = (sentence: string): string => splitUnmarkedQuestions(sentence).questions.join(' ');
 
 function claimsIn(text: string): Claim[] {
   const lower = text.normalize('NFC').toLowerCase();
@@ -772,9 +846,9 @@ export function wrongTotal(text: string, receipt: Record<string, unknown> | null
   const saved = Math.round(Number(receipt.total) || 0);
   return [...plain(text).matchAll(SAID_TOTAL)].some(([said]) => {
     if (SHIPPING_ONLY_LABEL.test(said)) return false;
-    const amounts = [...said.matchAll(/(\$\s?)?(\d{1,3}(?:[.,']\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?(\s*mil\b)?(\s*(?:pesos|cop)\b)?/g)]
-      // «Total de 2 productos»: a count is not money.
-      .filter(([, sign, digits, thousands, currency]) => sign || thousands || currency || digits.length >= 4)
+    const amounts = [...said.matchAll(/(\$\s?|cop\s*\$?\s*)?(\d{1,3}(?:[.,']\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?(\s*mil\b)?(\s*(?:pesos|cop)\b)?/g)]
+      // «Total de 2 productos»: a count is not money, but explicit 0 or COP/$/pesos/4+ digits is.
+      .filter(([, sign, digits, thousands, currency]) => sign || thousands || currency || digits === '0' || digits.length >= 4)
       .map(([, , digits, thousands]) => Number(digits.replace(/\D/g, '')) * (thousands ? 1000 : 1));
     return amounts.length > 0 && !amounts.some((amount) => Math.abs(amount - saved) <= 1);
   });

@@ -1,4 +1,4 @@
-import { ClosingKind, DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
+import { ClosingKind, DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, REASSURES, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
 import { ANY_MONEY, numberOf, sameWord, words } from './workflow-agent-facts.logic';
 import { TIMES, onlyOffers, stillLacks } from './workflow-agent-offers.logic';
 import { INFORMATION, flatOf, saysItHappened, withoutAgreement } from './workflow-agent-plain-answer.logic';
@@ -103,7 +103,7 @@ export const asksIfRight = (questions: readonly string[]): boolean =>
 /** `sentence` comes without its questions; `questions` are the ones of the whole text. */
 export function saysItIsMade(sentence: string, questions: readonly string[] = []): boolean {
   const lower = sentence.normalize('NFC').toLowerCase().replace(/[*_]/g, '').replace(/\s+/g, ' ').trim();
-  const flat = plain(lower).replace(/\bno (?:te preocupes|se preocupe|hay (?:problema|lio))\b/g, (said) => ' '.repeat(said.length));
+  const flat = plain(lower).replace(REASSURES, (said) => ' '.repeat(said.length));
   const holds = (at: number, end: number, now: boolean, past = false): boolean => {
     const before = flat.slice(0, at);
     const clause = before.slice(Math.max(before.lastIndexOf(','), before.lastIndexOf(';'), before.lastIndexOf(':')) + 1);

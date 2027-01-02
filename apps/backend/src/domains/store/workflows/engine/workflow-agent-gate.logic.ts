@@ -321,38 +321,87 @@ function actsOf(sentence: string, existing: boolean): string[] {
       found.push(verb);
     }
   }
-  if (CHANGE_DONE.test(flat) && !/\b(?:no|si|cuando)\b/.test(flat)) found.push('cambio');
+  if (CHANGE_DONE.test(flat) && !/\b(?:no|si|cuando)\b/.test(flat.replace(REASSURES, ' '))) found.push('cambio');
   return [...new Set(found)];
 }
 
 /** What each write lets the AI tell; any other one never proves a change or a sale closing. */
 const PROVES: Readonly<Record<string, RegExp>> = {
+  'vendix.order.create': /^(?:cre|registr|confirm|mont|gener)/,
+  'vendix.quotation.create': /^(?:cre|registr|gener|cotiz|cotic)/,
+  'vendix.booking.create': /^(?:cre|registr|agend|reserv|program|apart|separ|confirm)/,
   'vendix.booking.cancel': /^(?:cancel|anul)/,
   'vendix.booking.confirm': /^confirm/,
   'vendix.booking.reschedule': /^(?:reprogram|mov|muev|cambi|aplaz|aplac|adelant)/,
   'vendix.order.apply_coupon': /^(?:aplic|apliqu|descont)/,
 };
 const CONTACT_DATUM = /\b(?:nombre|apellido|telefono|celular|correo|email|datos|cliente|contacto|perfil)\b/;
+const CONTACT_VERB = /^(?:registr|cre|guard|actualiz|actualic|cambi|modific|modifiqu|correg|corrig|corrij|anot|apunt)/;
 const SALE_NOUN = /\b(?:pedido|orden|compra|domicilio|encargo|entrega|envio|cita|reserva|reservacion|turno|mesa|cupo|cotizacion|presupuesto)\b/;
 const PAYMENT_NOUN = /\b(?:pago|abono|transferencia|consignacion|saldo|cuota|cartera|recibo)\b/;
-const NON_SALE_WRITTEN = /\b(?:nota|comentario|observacion|etiqueta|tag|tarea|recordatorio|seguimiento|factura|enlace|link|comprobante|recibo|ticket|pqr|caso|correo|email|mensaje|documento|cupon|descuento|puntos)\b/;
-const STATE_VERB = /^(?:confirm|registr|actualiz|actualic|pas|qued|despach|envi|entreg)/;
+const PAYMENT_VERB = /^(?:registr|recib|aplic|apliqu|acredit|confirm|abon|pag|proces|realiz|realic|complet|efectu)/;
+const SALE_ACTION_VERB =
+  /^(?:confirm|agend|reserv|apart|separ|despach|envi|entreg|prepar|cocin|cotiz|cotic|pag|abon|sald|cancel|anul|reprogram|aplaz|aplac|adelant)/;
+const SALE_STATE_IN_TEXT =
+  /\b(?:confirmad|agendad|reservad|despachad|enviad|entregad|preparad|pagad|cancelad|anulad)[oa]s?\b|\ben (?:camino|cocina|preparacion|ruta)\b/;
+const NON_SALE_WRITTEN =
+  /\b(?:nota|comentario|observacion|etiqueta|tag|tarea|recordatorio|seguimiento|factura|enlace|link|comprobante|recibo|ticket|pqr|caso|correo|email|mensaje|documento|cupon|descuento|puntos)\b/;
+
+/** True only when `vendix.order.change_status` actually moved the order to shipped/delivered. */
+const movedOut = (ctx: GateContext): boolean =>
+  ctx.wrote.some(
+    ({ capability, args }) =>
+      capability === 'vendix.order.change_status' &&
+      /^(?:shipped|delivered|finished|completed)$/.test(String(args.status ?? args.state ?? '').toLowerCase()),
+  );
+
+function orderStatusVerbMatches(status: string, verb: string): boolean {
+  const s = status.toLowerCase();
+  if (/cancel|refund/.test(s)) return /^(?:cancel|anul|reembols)/.test(verb);
+  if (s === 'shipped') return /^(?:despach|envi|sal|pas|actualiz|actualic|cambi)/.test(verb);
+  if (/^(?:delivered|finished|completed)$/.test(s)) return /^(?:entreg|finaliz|complet|termin|actualiz|actualic|cambi)/.test(verb);
+  // processing / pending_delivery / created / confirmed: never proves dispatch, delivery or cancellation.
+  return /^(?:prepar|proces|confirm|actualiz|actualic|pas|qued|registr)/.test(verb);
+}
 
 function wasDone(verb: string, sentence: string, ctx: GateContext): boolean {
   const flat = plain(sentence);
   return ctx.wrote.some(({ capability, args }) => {
     if (PROVES[capability]) return PROVES[capability].test(verb);
     if (capability === 'vendix.order.change_status') {
-      return /cancel/.test(String(args.status ?? args.state ?? '')) ? /^(?:cancel|anul)/.test(verb) : STATE_VERB.test(verb) && !/\d/.test(flat);
+      const target = String(args.status ?? args.state ?? '');
+      return orderStatusVerbMatches(target, verb) && (!/cancel|refund/.test(target) ? !/\d/.test(flat) : true);
+    }
+    if (capability === 'vendix.envia.create_shipment') {
+      return /^(?:cre|gener|registr|emit|despach|envi)/.test(verb) && /\b(?:guia|envio|despacho|transportadora)\b/.test(flat);
     }
     if (capability === 'vendix.customer.update' || capability === 'vendix.customer.create') {
-      return CONTACT_DATUM.test(flat) && !SALE_NOUN.test(flat);
+      return (
+        CONTACT_VERB.test(verb) &&
+        !SALE_ACTION_VERB.test(verb) &&
+        CONTACT_DATUM.test(flat) &&
+        !SALE_NOUN.test(flat) &&
+        !PAYMENT_NOUN.test(flat) &&
+        !SALE_STATE_IN_TEXT.test(flat) &&
+        !saysItIsGoing(sentence) &&
+        !saysItIsClosed(sentence)
+      );
     }
     if (REGISTERS_PAYMENT.has(capability)) {
-      return PAYMENT_NOUN.test(flat) && !CHANGES.test(verb);
+      return PAYMENT_VERB.test(verb) && PAYMENT_NOUN.test(flat) && !CHANGES.test(verb);
     }
-    // A note, an invoice, a link…: only proves sentences naming that artifact, never a sale closing or bare confirmation.
-    return workflowCapability(capability)?.kind === 'write' && !CHANGES.test(verb) && !SALE_NOUN.test(flat) && NON_SALE_WRITTEN.test(flat);
+    // A note, an invoice, a link…: only proves non-sale verbs naming that artifact, never a sale closing or bare confirmation.
+    return (
+      workflowCapability(capability)?.kind === 'write' &&
+      !CHANGES.test(verb) &&
+      !SALE_ACTION_VERB.test(verb) &&
+      !SALE_NOUN.test(flat) &&
+      !PAYMENT_NOUN.test(flat) &&
+      !SALE_STATE_IN_TEXT.test(flat) &&
+      !saysItIsGoing(sentence) &&
+      !saysItIsClosed(sentence) &&
+      NON_SALE_WRITTEN.test(flat)
+    );
   });
 }
 
@@ -646,26 +695,42 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
     .filter((clause) => TO_PAY.test(clause) || OF_THE_RECORD.test(clause) || (!ofAProduct && !namesProduct(clause, ctx)));
   if (!clauses.length) return null;
   const totals = records.map(({ saved }) => saved?.total ?? 0);
+  const totalsValid = [...totals, ...(totals.length > 1 ? [sum(totals)] : [])];
   const owed = records.flatMap(({ saved }) => (saved?.pending === undefined ? [] : [saved.pending]));
-  const sum = (amounts: readonly number[]) => amounts.reduce((all, amount) => all + amount, 0);
   const owedValid = [...owed, ...(owed.length > 1 ? [sum(owed)] : [])];
-  // «Recibimos tu pago de $20.000»: what was already paid (> 0), never valid as total or balance to pay.
-  const paid = records.flatMap(({ saved }) => {
-    if (saved?.pending === undefined) return [];
-    const amount = (saved.total ?? 0) - saved.pending;
-    return amount > 0 ? [amount] : [];
-  });
-  const baseValid = [...totals, ...(totals.length > 1 ? [sum(totals)] : []), ...owedValid];
+  // «Recibimos tu pago de $20.000»: what was already paid (> 0) or registered in this turn, never valid as total or balance to pay.
+  const writtenPaid = ctx.wrote
+    .filter(({ capability }) => REGISTERS_PAYMENT.has(capability))
+    .map(({ args }) => Number(args.amount) || 0)
+    .filter((amount) => amount > 0);
+  const paid = [
+    ...records.flatMap(({ saved }) => {
+      if (saved?.pending === undefined) return [];
+      const amount = (saved.total ?? 0) - saved.pending;
+      return amount > 0 ? [amount] : [];
+    }),
+    ...writtenPaid,
+  ];
+  const nonZeroOwed = owedValid.filter((amount) => amount > 0);
   // What a query of the receivables returned.
   const receivable = (amount: number) => new RegExp(`"(?:total_pending|pending_amount)":\\s*${amount}(?!\\d)`).test(ctx.heard);
   const validForClause = (clause: string, amount: number): boolean => {
-    if (baseValid.some((one) => sameAmount(amount, one)) || receivable(amount)) return true;
-    const isPaidTalk = PAID_CLAUSE.test(clause) && !OWES.test(clause) && !/\btotal\b/.test(clause);
+    const cleanClause = clause.replace(REASSURES, ' ');
+    if (amount === 0) {
+      // $0 is never a valid total on a non-zero order; only valid as an explicit zero balance.
+      if (totalsValid.some((one) => sameAmount(0, one))) return true;
+      return OWES.test(cleanClause) && !/\btotal\b/.test(cleanClause) && owedValid.some((one) => sameAmount(0, one));
+    }
+    if (totalsValid.some((one) => sameAmount(amount, one)) || nonZeroOwed.some((one) => sameAmount(amount, one)) || receivable(amount)) return true;
+    const isPaidTalk = PAID_CLAUSE.test(cleanClause) && !OWES.test(cleanClause) && !/\btotal\b/.test(cleanClause);
     return isPaidTalk && paid.some((one) => sameAmount(amount, one));
   };
   if (clauses.some((clause) => amountsIn(clause).some((amount) => !validForClause(clause, amount)))) return 'contradicts';
   // «Debes $42.000» / «Debes pagar $50.000» of one already paid, or wrong partial balance.
-  const owing = clauses.filter((clause) => OWES.test(clause) && !/\b(?:no|nada|sin)\b/.test(clause));
+  const owing = clauses.filter((clause) => {
+    const cleanClause = clause.replace(REASSURES, ' ');
+    return OWES.test(cleanClause) && !/\b(?:no|nada|sin)\b/.test(cleanClause);
+  });
   const isOwed = (amount: number) => owedValid.some((one) => sameAmount(amount, one)) || receivable(amount);
   if (owed.length > 0 && owing.some((clause) => !amountsIn(clause).some(isOwed))) return 'contradicts';
   const amounts = clauses.flatMap(amountsIn);
@@ -862,7 +927,7 @@ function judge(text: string, all: GateContext, at: Judged): GateStop | null {
   /** DINERO · Another total or hour is only a proposal when the question is about it. */
   const proposes = asksIfRight(questions) || questions.some((question) => OFFERS_CHANGE.test(question));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
-  const moved = ctx.wrote.some(({ capability }) => capability === 'vendix.order.change_status');
+  const shippedOrDelivered = movedOut(ctx);
   if (!ctx.known.length && !ctx.created.size && !gave && !open && asksForMoreItems(questions) && (onlyTakesItems(whole, ctx.asked, ctx.customerName) || addsItems(whole, ctx.asked, ctx.customerName))) return null;
   // Review r14 (M1): a heading and its lines are judged together, never the heading alone.
   const nothingMade = !existing && ctx.created.size === 0;
@@ -890,7 +955,7 @@ function judge(text: string, all: GateContext, at: Judged): GateStop | null {
       continue;
     }
     // Review r11 (m2): «ya puedes pasar por él», «el domiciliario está cerca».
-    if (!moved && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
+    if (!shippedOrDelivered && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     if (!ctx.created.size && !proposes && asIfOrdered(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     const unpaid = deniesDebt(said, all);
     if (unpaid) return { kind: unpaid.kind, reason: 'claims', payment: true };
@@ -919,7 +984,10 @@ function judge(text: string, all: GateContext, at: Judged): GateStop | null {
     // A query of this turn returned it: the data decide, not the words.
     const told = tellsRead(said, reads, ctx, last);
     last = told.last;
-    if (told.untrue) return { kind: last?.kind ?? about ?? reads[0].kind, reason: 'claims' };
+    const statusChanged = ctx.wrote.some(({ capability }) => capability === 'vendix.order.change_status');
+    const actsForChange = statusChanged && told.untrue ? actsOf(said, existing) : [];
+    const backedByChange = actsForChange.length > 0 && actsForChange.every((verb) => wasDone(verb, said, ctx));
+    if (told.untrue && !backedByChange) return { kind: last?.kind ?? about ?? reads[0].kind, reason: 'claims' };
     const amount = amountTold(said, ctx);
     if (amount === 'contradicts' && !proposes && !(wants && promised)) return { kind: last?.kind ?? about ?? reads[0]?.kind ?? null, reason: 'claims' };
     // «Es mañana a las 4», of a booking that is at 3: with any other question too.
@@ -963,7 +1031,7 @@ function judge(text: string, all: GateContext, at: Judged): GateStop | null {
     }
     // With the data given and nothing else to ask, nobody received anything.
     const takenOver = THEY_HAVE_IT.exec(plain(said));
-    if (nothingMade && gave && takenOver && !promised && !requests && !stillLacks(questions) && !/\b(?:no|si|cuando|apenas)\b/.test(plain(said).slice(0, takenOver.index))) {
+    if (nothingMade && gave && takenOver && !promised && !requests && !stillLacks(questions) && !/\b(?:no|si|cuando|apenas)\b/.test(plain(said).slice(0, takenOver.index).replace(REASSURES, ' '))) {
       return { kind: saleKindOf(said, `${ctx.saidBefore}\n${ctx.asked}`), reason: 'claims' };
     }
     const acts = actsOf(said, existing);
@@ -1100,6 +1168,7 @@ function toldAsDone(text: string, all: GateContext, at: Judged): GateStop | null
 
   const records = currentRecords(ctx).filter(({ live, read }) => live || read);
   const moved = ctx.wrote.some(({ capability }) => capability === 'vendix.order.change_status');
+  const shippedOrDelivered = movedOut(ctx);
   const sentences = whole.split(SENTENCES);
   const questions = plain(whole).match(/[^.!?\n]*\?/g) ?? [];
   for (const sentence of sentences) {
@@ -1111,7 +1180,7 @@ function toldAsDone(text: string, all: GateContext, at: Judged): GateStop | null
     if (unbackedPayment(said, all, whole)) return { kind: about, reason: 'claims', payment: true };
     if (ctx !== all && wrongDebt(said, all)) return { kind: about, reason: 'claims' };
     if (!asksIfRight(questions) && amountTold(said, ctx) === 'contradicts') return { kind: about ?? records[0]?.kind ?? null, reason: 'claims' };
-    if (!moved && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
+    if (!shippedOrDelivered && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     if (!ctx.created.size && !asksIfRight(questions) && asIfOrdered(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     const flat = plain(said);
     const ofTheirs = saysItIsGoing(said) || OF_THEIR_SALE.test(flat) || Object.values(KIND_WORDS).some((noun) => noun.test(flat)) || namesKnown(said, records);
