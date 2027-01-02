@@ -82,12 +82,14 @@ describe('QUI-1547 · WorkflowAgentTemplatesService', () => {
       name: 'carrusel',
       language: 'es_CO',
       category: 'UTILITY' as const,
-      body: { text: 'Hola {{1}}' },
+      header: null,
+      body: { text: 'Hola {{1}}', examples: ['Ana'] },
+      footer: null,
       buttons: [],
       carousel: {
         cards: [
-          { header: { format: 'IMAGE' as const }, body: { text: 'Total {{1}}' }, buttons: [] },
-          { header: { format: 'IMAGE' as const }, body: { text: 'Envío {{1}}' }, buttons: [] },
+          { header: { format: 'IMAGE' as const }, body: { text: 'Total {{1}}', examples: ['$50.000'] }, buttons: [] },
+          { header: { format: 'IMAGE' as const }, body: { text: 'Envío {{1}}', examples: ['Gratis'] }, buttons: [] },
         ],
       },
     };

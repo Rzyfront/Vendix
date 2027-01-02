@@ -231,7 +231,9 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
   it('an action on the chat customer needs the customer still linked to the chat', async () => {
     await expect(ask('vendix.customer.add_note', { body: 'x' })).resolves.toMatchObject({ status: 'done' });
     await expect(ask('vendix.customer.add_note', { body: 'y' }, 'auto', BETO)).resolves.toEqual(refused);
-    const pending = (await ask('vendix.order.create', { product_id: 1, quantity: 1 }, 'ask')) as { call_key: string };
+    const pending = (await ask('vendix.order.create', { items: [{ product_id: 1, quantity: 1 }] }, 'ask')) as {
+      call_key: string;
+    };
     chat().customer_id = BETO;
     await expect(approve(pending.call_key)).rejects.toMatchObject(approvalRefused);
     expect(ran()).toHaveBeenCalledTimes(1);

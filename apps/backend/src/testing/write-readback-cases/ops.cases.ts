@@ -331,9 +331,8 @@ export const OPS_CASES: ReadBackCase[] = [
           setTriggerPriority: jest.fn().mockResolvedValue([]),
         },
       }),
-    // Read twice: to find the flow and to know its place.
+    // Read once to resolve the flow and its current priority.
     before: [
-      { id: 3, name: 'Compras', status: 'active', trigger_priority: 2 },
       { id: 3, name: 'Compras', status: 'active', trigger_priority: 2 },
     ],
     saved: { id: 3, name: 'nombre-leido', trigger_priority: 1 },

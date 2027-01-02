@@ -33,8 +33,8 @@ describe('aiCallArgs (QUI-1547)', () => {
     expect(texts('vendix.order.create', { items: [{ product_id: 9, quantity: 1, name: '   ' }] })).toEqual([
       'Productos: 1 x Producto #9',
     ]);
-    expect(texts('vendix.whatsapp.reply_template', { template: 'saludo', values: {} })).toEqual([
-      expect.stringContaining('saludo'),
-    ]);
+    const emptyValues = texts('vendix.whatsapp.reply_template', { template: 'saludo', values: {} });
+    expect(emptyValues.length).toBe(1);
+    expect(emptyValues[0]).toContain('saludo');
   });
 });

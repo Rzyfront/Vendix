@@ -264,8 +264,9 @@ export class WorkflowWhatsappDiagnosisService {
         select: { id: true },
         take: phone ? 10 : 50,
       });
-      conversationIds = found.map((c) => c.id);
-      if (conversationIds.length === 0) return [];
+      const ids = found.map((c) => c.id);
+      if (ids.length === 0) return [];
+      conversationIds = ids;
     } else if (input.conversation_id !== undefined) {
       conversationIds = [input.conversation_id];
     }

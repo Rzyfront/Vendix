@@ -4831,8 +4831,18 @@ describe('OrdersService', () => {
         expect(owed).toHaveLength(1);
         expect(Number(owed[0].data.remaining_balance)).toBe(129);
         expect(owed[0].where).toEqual({
-          id: 500, store_id: 1, total_paid: 0, remaining_balance: { gt: 0 },
-          OR: [{ payment_form: null }, { payment_form: { not: '2' } }],
+          id: 500,
+          store_id: 1,
+          total_paid: 0,
+          AND: [
+            { OR: [{ payment_form: null }, { payment_form: { not: '2' } }] },
+            {
+              OR: [
+                { remaining_balance: { gt: 0 } },
+                { delivery_type: 'home_delivery', grand_total: 0 },
+              ],
+            },
+          ],
         });
       } finally {
         contextSpy.mockRestore();
@@ -7717,7 +7727,18 @@ describe('OrdersService', () => {
         const total = mockPrismaService.orders.update.mock.calls.map(([arg]: any[]) => arg.data.grand_total).find((value) => value != null);
         expect(Number(total)).toBeGreaterThan(0);
         expect(mockPrismaService.orders.updateMany).toHaveBeenCalledWith({
-          where: expect.objectContaining({ id: 700, total_paid: 0, remaining_balance: { gt: 0 } }),
+          where: expect.objectContaining({
+            id: 700,
+            total_paid: 0,
+            AND: expect.arrayContaining([
+              {
+                OR: [
+                  { remaining_balance: { gt: 0 } },
+                  { delivery_type: 'home_delivery', grand_total: 0 },
+                ],
+              },
+            ]),
+          }),
           data: { remaining_balance: total },
         });
       });
