@@ -47,6 +47,7 @@ describe('Avisos de falla de Vendix Print', () => {
   let announceSent: jasmine.Spy;
   let issues: ReturnType<typeof signal<KitchenPrintIssue[]>>;
   let kitchen: jasmine.SpyObj<Pick<KitchenPrintLiveService, 'retry' | 'printHere' | 'confirmPrinted' | 'discard' | 'refresh'>>;
+  let confirmChoice: jasmine.Spy;
   let printGatewayHtml: jasmine.Spy;
 
   /** Las consultas van en promesas que la estabilidad de Angular no espera. */
@@ -98,10 +99,13 @@ describe('Avisos de falla de Vendix Print', () => {
     api.retry.and.returnValue(of(job({ status: 'pending' })));
     api.cancel.and.returnValue(of(job({ status: 'cancelled' })));
     api.confirmPrinted.and.returnValue(of(job({ status: 'printed' })));
-    toast = jasmine.createSpyObj<ToastService>('toast', ['error']);
+    toast = jasmine.createSpyObj<ToastService>('toast', ['error', 'success']);
     announceSent = jasmine.createSpy().and.resolveTo();
     issues = signal<KitchenPrintIssue[]>([]);
     kitchen = jasmine.createSpyObj('kitchen', ['retry', 'printHere', 'confirmPrinted', 'discard', 'refresh']);
+    kitchen.discard.and.callFake(async (id) => issues.update((all) => all.filter((i) => i.id !== id)));
+    kitchen.refresh.and.resolveTo();
+    confirmChoice = jasmine.createSpy('confirmChoice').and.resolveTo('confirm');
     kitchen.retry.and.resolveTo();
     kitchen.printHere.and.resolveTo(true);
     TestBed.configureTestingModule({
@@ -126,7 +130,7 @@ describe('Avisos de falla de Vendix Print', () => {
         { provide: KitchenPrintLiveService, useValue: { ...kitchen, issues, status: () => ({ device: null }) } },
         { provide: DocumentPrintService, useValue: { printGatewayHtml } },
         { provide: ToastService, useValue: toast },
-        { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
+        { provide: DialogService, useValue: { confirm: () => Promise.resolve(true), confirmChoice } },
         { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
       ],
     });
@@ -298,5 +302,120 @@ describe('Avisos de falla de Vendix Print', () => {
     button('Descartar')!.click();
     await settle();
     expect(api.cancel).toHaveBeenCalledOnceWith(1);
+  });
+
+  describe('«Descartar todo»', () => {
+    const comanda = (id: number): KitchenPrintIssue => ({
+      id, order_id: id, order_number: `ORD${id}`, kind: 'comanda', status: 'failed',
+      error_code: null, error_message: null, created_at: '2026-12-01T15:00:00.000Z',
+    });
+    const discardButton = () =>
+      page().querySelector<HTMLButtonElement>('[data-testid="discard-all-prints"] button');
+    /** Dos comandas y dos impresiones; el servidor recuerda lo que se descarta. */
+    const showFour = async () => {
+      let jobs = [job({ id: 1 }), job({ id: 2, title: 'Recibo' })];
+      issues.set([comanda(9), comanda(10)]);
+      await show(jobs);
+      api.jobs.and.callFake(() => of(jobs));
+      api.cancel.and.callFake((id) => {
+        jobs = jobs.filter((j) => j.id !== id);
+        return of(null);
+      });
+    };
+    const until = async (done: () => boolean) => {
+      for (let i = 0; i < 100 && !done(); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      await settle();
+    };
+    const nothingDiscarded = () => {
+      expect(api.cancel).not.toHaveBeenCalled();
+      expect(kitchen.discard).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    };
+
+    it('sin nada por descartar no aparece', async () => {
+      await show([]);
+      expect(discardButton()).toBeNull();
+    });
+
+    it('si se cancela o se cierra la primera confirmación, no descarta nada', async () => {
+      await showFour();
+      expect(discardButton()!.textContent).toContain('Descartar todo (4)');
+      for (const [i, choice] of ['cancel', 'dismiss'].entries()) {
+        confirmChoice.and.resolveTo(choice);
+        discardButton()!.click();
+        await settle();
+        expect(confirmChoice).toHaveBeenCalledTimes(i + 1);
+      }
+      expect(confirmChoice.calls.mostRecent().args[0].message).toContain('2 comandas y 2 impresiones');
+      nothingDiscarded();
+    });
+
+    it('si se cancela la segunda, tampoco', async () => {
+      await showFour();
+      confirmChoice.and.returnValues(Promise.resolve('confirm'), Promise.resolve('cancel'));
+      discardButton()!.click();
+      await until(() => confirmChoice.calls.count() === 2);
+      expect(confirmChoice.calls.mostRecent().args[0]).toEqual(
+        jasmine.objectContaining({ confirmText: 'Sí, descartar todo', confirmVariant: 'danger' }),
+      );
+      nothingDiscarded();
+      expect(discardButton()!.disabled).toBeFalse();
+    });
+
+    it('con las dos confirmaciones descarta todas una sola vez, aunque se toque dos veces', async () => {
+      await showFour();
+      discardButton()!.click();
+      discardButton()!.click();
+      await until(() => toast.success.calls.any());
+      expect(confirmChoice).toHaveBeenCalledTimes(2);
+      expect(kitchen.discard.calls.allArgs()).toEqual([[9], [10]]);
+      expect(api.cancel.calls.allArgs()).toEqual([[1], [2]]);
+      expect(toast.success.calls.mostRecent().args[0]).toBe('Se descartaron 4.');
+      expect(discardButton()).toBeNull();
+      expect(page().textContent).toContain('Todo salió');
+    });
+
+    it('mientras descarta queda bloqueado, con la lista', async () => {
+      await showFour();
+      let finish!: () => void;
+      kitchen.discard.and.returnValue(new Promise<void>((resolve) => (finish = resolve)));
+      issues.set([comanda(9)]);
+      await settle();
+      discardButton()!.click();
+      await until(() => kitchen.discard.calls.any());
+      expect(discardButton()!.disabled).toBeTrue();
+      expect(page().querySelector('app-print-jobs-list')!.closest('[inert]')).not.toBeNull();
+      finish();
+      await until(() => toast.success.calls.any());
+      expect(page().querySelector('[inert]')).toBeNull();
+    });
+
+    it('si una falla sigue con las demás y dice cuántas quedaron', async () => {
+      await showFour();
+      kitchen.discard.withArgs(9).and.rejectWith(new Error('sin red'));
+      discardButton()!.click();
+      await until(() => toast.error.calls.any());
+      expect(api.cancel).toHaveBeenCalledTimes(2);
+      expect(toast.error.calls.mostRecent().args[0]).toBe(
+        'Se descartaron 3. 1 quedó sin descartar. Vuelve a intentar.',
+      );
+      expect(discardButton()!.textContent).toContain('Descartar todo (1)');
+    });
+
+    it('la que salió mientras tanto no cuenta como descartada ni como pendiente', async () => {
+      await showFour();
+      kitchen.discard.withArgs(9).and.callFake(async () => {
+        issues.update((all) => all.filter((i) => i.id !== 9));
+        throw new HttpErrorResponse({ status: 409 });
+      });
+      discardButton()!.click();
+      await until(() => toast.success.calls.any());
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.success.calls.mostRecent().args[0]).toBe(
+        'Se descartaron 3. 1 ya no estaba pendiente.',
+      );
+    });
   });
 });
