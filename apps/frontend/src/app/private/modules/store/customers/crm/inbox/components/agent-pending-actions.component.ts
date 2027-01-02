@@ -2,12 +2,14 @@ import { Component, DestroyRef, computed, effect, inject, input, output, signal,
 import { firstValueFrom } from 'rxjs';
 import { IconComponent, ToastService } from '../../../../../../../shared/components';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
-import { workflowCapability } from '../../../../../../../shared/workflows/contract/workflow-contract';
+import { aiCallArgs } from '../../../../../../../shared/workflows/ai-call-args.util';
 import { CrmAgentPendingAction } from '../crm-inbox.interface';
 import { CrmInboxService } from '../crm-inbox.service';
 import { timeLabel } from '../crm-inbox.utils';
 
 const MAX_VALUE_LENGTH = 60;
+/** The products of an order are what the person approves: cut much later. */
+const MAX_LINES_LENGTH = 600;
 const MAX_REASON_LENGTH = 300;
 
 /**
@@ -195,11 +197,10 @@ export class AgentPendingActionsComponent {
    * capability catalog (H13, review r1); an unknown argument keeps its key.
    */
   protected summary(action: CrmAgentPendingAction): string {
-    const entries = Object.entries(action.args ?? {});
-    if (entries.length === 0) return 'Sin datos adicionales';
-    const inputs = workflowCapability(action.capability)?.inputs ?? {};
-    return entries
-      .map(([key, value]) => `${inputs[key]?.label ?? key}: ${this.short(value)}`)
+    const args = aiCallArgs(action.capability, action.args);
+    if (args.length === 0) return 'Sin datos adicionales';
+    return args
+      .map(({ key, label, value }) => `${label}: ${this.short(value, key === 'items' ? MAX_LINES_LENGTH : MAX_VALUE_LENGTH)}`)
       .join(' · ');
   }
 
@@ -208,10 +209,8 @@ export class AgentPendingActionsComponent {
     if (target instanceof HTMLInputElement) this.reason.set(target.value);
   }
 
-  private short(value: unknown): string {
-    const text =
-      value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
-    return text.length > MAX_VALUE_LENGTH ? `${text.slice(0, MAX_VALUE_LENGTH - 1)}…` : text;
+  private short(text: string, max: number): string {
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
   }
 
   private async load(id: number): Promise<void> {

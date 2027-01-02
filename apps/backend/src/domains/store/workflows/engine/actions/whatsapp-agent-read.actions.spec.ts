@@ -1,3 +1,6 @@
+import * as catalog from './chat-catalog';
+import { evidenceOf } from '../workflow-agent-closing.logic';
+import { gateStop } from '../workflow-agent-gate.logic';
 import { WorkflowWhatsappAgentReadActions } from './whatsapp-agent-read.actions';
 import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
 
@@ -16,6 +19,9 @@ function setup() {
           state: 'processing',
           grand_total: '150000.00',
           remaining_balance: '50000.00',
+          payment_form: '1',
+          payments: [{ id: 1, state: 'succeeded', amount: '100000.00', withheld_amount: null }],
+          refunds: [],
           currency: 'COP',
         },
         {
@@ -24,6 +30,9 @@ function setup() {
           state: 'cancelled',
           grand_total: '10000',
           remaining_balance: '10000',
+          payment_form: '1',
+          payments: [],
+          refunds: [],
           currency: 'COP',
         },
       ]),
@@ -63,21 +72,7 @@ function setup() {
       aggregate: jest.fn(async () => ({ _sum: { balance: '75000.50' } })),
     },
   };
-  const catalog = {
-    getProducts: jest.fn(async () => ({
-      data: [
-        {
-          id: 1,
-          name: 'Camisa',
-          product_type: 'physical',
-          final_price: '59900',
-          is_available: false,
-          variants: [{ id: 5, name: 'M', final_price: '59900', is_available: true }],
-        },
-      ],
-    })),
-  };
-  const actions = new WorkflowWhatsappAgentReadActions(prisma as any, catalog as any);
+  const actions = new WorkflowWhatsappAgentReadActions(prisma as any);
   const asPublisher = jest.fn(async (fn: () => Promise<unknown>) => fn());
   const ctx = (map: Record<string, unknown>): WorkflowActionContext =>
     ({
@@ -87,40 +82,20 @@ function setup() {
       permissions: [],
       asPublisher,
     }) as unknown as WorkflowActionContext;
-  return { actions, prisma, catalog, ctx, asPublisher };
+  return { actions, prisma, ctx, asPublisher };
 }
 
 describe('WorkflowWhatsappAgentReadActions', () => {
-  it('searches the published catalog with the query and a bounded limit', async () => {
-    const { actions, catalog, ctx, asPublisher } = setup();
-    const res = await actions.handlers['vendix.catalog.search_products']!(
-      ctx({ query: 'camisa', limit: '99' }),
-    );
+  it('QUI-1547: searches every active product as the publisher, 15 by default and up to 30', async () => {
+    const { actions, prisma, ctx, asPublisher } = setup();
+    const search = jest.spyOn(catalog, 'searchChatCatalog').mockResolvedValue({ products: [{ id: 1 }], total: 1, more: 0 });
+    const run = actions.handlers['vendix.catalog.search_products']!;
+    const res = await run(ctx({ query: 'camisa', limit: '99' }));
     expect(asPublisher).toHaveBeenCalled();
-    expect(catalog.getProducts).toHaveBeenCalledWith(
-      expect.objectContaining({ search: 'camisa', limit: 10, page: 1 }),
-    );
-    expect(res).toEqual({
-      record_id: null,
-      data: {
-        products: [
-          {
-            id: 1,
-            name: 'Camisa',
-            type: 'product',
-            price: 59900,
-            available: false,
-            variants: [{ id: 5, name: 'M', price: 59900, available: true }],
-          },
-        ],
-      },
-    });
-  });
-
-  it('uses the default limit of 6 when none is given', async () => {
-    const { actions, catalog, ctx } = setup();
-    await actions.handlers['vendix.catalog.search_products']!(ctx({ query: 'camisa' }));
-    expect(catalog.getProducts).toHaveBeenCalledWith(expect.objectContaining({ limit: 6 }));
+    expect(search).toHaveBeenLastCalledWith(prisma, STORE, 'camisa', 30);
+    expect(res).toEqual({ record_id: null, data: { products: [{ id: 1 }], total: 1, more: 0 } });
+    await run(ctx({ query: 'camisa' }));
+    expect(search).toHaveBeenLastCalledWith(prisma, STORE, 'camisa', 15);
   });
 
   it('lists orders of that customer in that store with the pending amount', async () => {
@@ -149,6 +124,50 @@ describe('WorkflowWhatsappAgentReadActions', () => {
           currency: 'COP',
         },
       ],
+    });
+  });
+
+  // Review r12 (M2): an order is born with `remaining_balance` 0 while nobody paid it.
+  describe.each(['processing', 'pending_payment'])('DINERO · the balance is the one of the order screen · %s', (state) => {
+    const order = (over: Record<string, unknown>) => ({
+      order_number: 'ORD-9',
+      created_at: new Date('2026-12-14T15:00:00Z'),
+      state,
+      grand_total: '42000.00',
+      tip_amount: '0',
+      remaining_balance: '0.00',
+      payment_form: '1',
+      payments: [],
+      refunds: [],
+      currency: 'COP',
+      ...over,
+    });
+    const paid = { payments: [{ id: 1, state: 'succeeded', amount: '42000.00', withheld_amount: null }] };
+    const answers = async (over: Record<string, unknown>) => {
+      const { actions, prisma, ctx } = setup();
+      prisma.orders.findMany.mockResolvedValue([order(over)] as never);
+      const { data } = await actions.handlers['vendix.customer.orders_status']!(ctx({ customer_id: 42 }));
+      const { known } = evidenceOf('vendix.customer.orders_status', data);
+      const leaves = (text: string) =>
+        gateStop(text, { known, created: new Set(), wrote: [], heard: JSON.stringify(data), asked: '¿cuánto debo?', saidBefore: '', today: '2026-12-15' }) === null;
+      return { pending: (data as { orders: Array<{ pending_amount: number }> }).orders[0].pending_amount, leaves, select: (prisma.orders.findMany.mock.calls as any[][])[0][0].select };
+    };
+    const IT_IS_PAID = ['Tu pedido ORD-9 ya está pagado, no debes nada.', 'Tu pedido ya está pagado.', 'Tu pedido ORD-9 no tiene saldo pendiente.'];
+    const IT_IS_OWED = ['Debes $42.000 de tu pedido ORD-9.', 'Debes $42.000.', 'Tu pedido ORD-9 está pendiente de pago: $42.000.'];
+
+    it('without payments it owes the total: the AI cannot say it is paid', async () => {
+      const { pending, leaves, select } = await answers({});
+      expect(pending).toBe(42000);
+      expect(select).toMatchObject({ payment_form: true, tip_amount: true, payments: expect.anything(), refunds: expect.anything() });
+      expect(IT_IS_PAID.filter(leaves)).toEqual([]);
+      expect(IT_IS_OWED.filter((text) => !leaves(text))).toEqual([]);
+    });
+
+    it('paid in full, the other way around', async () => {
+      const { pending, leaves } = await answers(paid);
+      expect(pending).toBe(0);
+      expect(IT_IS_OWED.filter(leaves)).toEqual([]);
+      expect(IT_IS_PAID.filter((text) => !leaves(text))).toEqual([]);
     });
   });
 

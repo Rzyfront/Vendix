@@ -88,6 +88,7 @@ src/ai-engine/tools/domains/store-list.factory.spec.ts
 src/ai-engine/tools/domains/store-lists.tools.spec.ts
 src/ai-engine/tools/domains/support-document.tool.spec.ts
 src/ai-engine/tools/domains/vex-blocks.tools.spec.ts
+src/ai-engine/tools/domains/workflow-definition-diff.spec.ts
 src/ai-engine/tools/domains/workflows.tools.spec.ts
 src/ai-engine/tools/domains/write-readback.spec.ts
 src/ai-engine/tools/domains/writes.tools.spec.ts
@@ -133,6 +134,7 @@ src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts
 src/common/utils/country-code.util.spec.ts
 src/common/utils/start-read.util.spec.ts
+src/common/workflows/contract/workflow-capability-catalog.spec.ts
 src/common/workflows/contract/workflow-contract.parity.spec.ts
 src/common/workflows/contract/workflow-expression.spec.ts
 src/common/workflows/contract/workflow-triggers.spec.ts
@@ -263,6 +265,7 @@ src/domains/store/consultations/consultations.service.spec.ts
 src/domains/store/coupons/coupon-by-line.sites.spec.ts
 src/domains/store/coupons/coupon-usage.util.spec.ts
 src/domains/store/coupons/coupons.service.spec.ts
+src/domains/store/customers/crm/agent/crm-agent-state.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
 src/domains/store/customers/customers-bulk-edit.controller.spec.ts
 src/domains/store/customers/customers-bulk-edit.service.spec.ts
@@ -756,6 +759,9 @@ src/domains/store/workflows/definitions/workflow-ai-step-test.service.spec.ts
 src/domains/store/workflows/definitions/workflow-definitions.service.spec.ts
 src/domains/store/workflows/definitions/workflow-migration.service.spec.ts
 src/domains/store/workflows/definitions/workflow-simulator.service.spec.ts
+src/domains/store/workflows/engine/actions/chat-catalog-match.util.spec.ts
+src/domains/store/workflows/engine/actions/chat-catalog.spec.ts
+src/domains/store/workflows/engine/actions/chat-delivery-collection.spec.ts
 src/domains/store/workflows/engine/actions/connectors.actions.spec.ts
 src/domains/store/workflows/engine/actions/documents-issue.actions.spec.ts
 src/domains/store/workflows/engine/actions/documents-sign.actions.spec.ts
@@ -766,7 +772,10 @@ src/domains/store/workflows/engine/actions/operations.actions.spec.ts
 src/domains/store/workflows/engine/actions/people.actions.spec.ts
 src/domains/store/workflows/engine/actions/purchasing.actions.spec.ts
 src/domains/store/workflows/engine/actions/sales.actions.spec.ts
+src/domains/store/workflows/engine/actions/whatsapp-agent-read.actions.spec.ts
+src/domains/store/workflows/engine/actions/whatsapp-agent.actions.spec.ts
 src/domains/store/workflows/engine/capabilities/capability-tools.spec.ts
+src/domains/store/workflows/engine/capabilities/chat-customer.guard.spec.ts
 src/domains/store/workflows/engine/producers/finance.producers.spec.ts
 src/domains/store/workflows/engine/producers/inventory.producers.spec.ts
 src/domains/store/workflows/engine/producers/invoice-void.producers.spec.ts
@@ -775,6 +784,12 @@ src/domains/store/workflows/engine/producers/purchase-payment.producers.spec.ts
 src/domains/store/workflows/engine/workflow-action-registry.spec.ts
 src/domains/store/workflows/engine/workflow-actions.spec.ts
 src/domains/store/workflows/engine/workflow-advanced-engine.spec.ts
+src/domains/store/workflows/engine/workflow-agent-closing.logic.spec.ts
+src/domains/store/workflows/engine/workflow-agent-gate.logic.spec.ts
+src/domains/store/workflows/engine/workflow-agent-gate.reviews.spec.ts
+src/domains/store/workflows/engine/workflow-agent-plain-answer.logic.spec.ts
+src/domains/store/workflows/engine/workflow-agent-step.service.spec.ts
+src/domains/store/workflows/engine/workflow-agent-templates.service.spec.ts
 src/domains/store/workflows/engine/workflow-ai-media.spec.ts
 src/domains/store/workflows/engine/workflow-ai-step.spec.ts
 src/domains/store/workflows/engine/workflow-assignment.access.spec.ts
@@ -808,6 +823,7 @@ src/domains/store/workflows/inbound/workflow-inbound-admin.spec.ts
 src/domains/store/workflows/inbound/workflow-inbound-receiver.service.spec.ts
 src/domains/store/workflows/inbound/workflow-inbound.controller.spec.ts
 src/domains/store/workflows/inbound/workflow-mailbox-receiver.service.spec.ts
+src/domains/store/workflows/inbound/workflow-whatsapp-diagnosis.service.spec.ts
 src/domains/store/workflows/inbox/workflow-inbox.service.spec.ts
 src/domains/store/workflows/instances/workflow-instance-debug.service.spec.ts
 src/domains/store/workflows/instances/workflow-instances.service.spec.ts

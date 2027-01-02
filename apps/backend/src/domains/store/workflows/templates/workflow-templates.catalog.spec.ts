@@ -126,6 +126,7 @@ describe('workflow templates catalog', () => {
     // Nothing that writes runs by itself except passing the chat or ending the turn.
     const auto = (agent.tools ?? []).filter((x) => x.mode === 'auto').map((x) => x.capability);
     expect(auto).toEqual([
+      'vendix.whatsapp.reply_template',
       'vendix.catalog.search_products',
       'vendix.customer.orders_status',
       'vendix.customer.bookings_status',
@@ -133,6 +134,8 @@ describe('workflow templates catalog', () => {
       'vendix.whatsapp.handoff',
       'vendix.whatsapp.end_turn',
     ]);
+    // QUI-1547: out of the box it creates nothing: a person gets the data and confirms.
+    expect(agent.on_close).toBe('handoff');
     const to = (on: string) => stage('responder').transitions?.find((x) => x.on === on)?.to;
     expect(to('limit')).toBe('pasar');
     expect(to('error')).toBe('pasar');

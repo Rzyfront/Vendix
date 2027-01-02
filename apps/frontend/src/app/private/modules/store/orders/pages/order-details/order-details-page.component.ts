@@ -5685,8 +5685,10 @@ export class OrderDetailsPageComponent {
     latitude?: string | number | null;
     longitude?: string | number | null;
   }): void {
-    const id = addr.id != null ? Number(addr.id) : null;
-    if (id == null || isNaN(id)) return;
+    // QUI-1547 — la dirección de un pedido de chat es solo texto (sin fila que
+    // editar): se abre precargada y al guardar se crea y se asigna a la orden.
+    const parsed = addr.id != null ? Number(addr.id) : NaN;
+    const id = isNaN(parsed) ? null : parsed;
     const lat = addr.latitude != null ? Number(addr.latitude) : null;
     const lng = addr.longitude != null ? Number(addr.longitude) : null;
     this.editingAddressId.set(id);

@@ -1,9 +1,13 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { WorkflowAssigneeDef } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
-import { CrmConversationsService } from '../../../customers/crm/conversations/crm-conversations.service';
+import {
+  CRM_AI_ORIGIN_KEY,
+  CrmConversationsService,
+} from '../../../customers/crm/conversations/crm-conversations.service';
 import { CrmAgentStateService } from '../../../customers/crm/agent/crm-agent-state.service';
 import { WorkflowAiService, WORKFLOW_WA_AGENT_APP_KEY } from '../../ai/workflow-ai.service';
+import { NOT_TOLD_NOTE } from '../workflow-agent-closing.logic';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
 import { NotificationsService } from '../../../notifications/notifications.service';
 import { activeStoreStaffUserWhere } from '../../../customers/crm/shared/crm-access';
@@ -16,6 +20,7 @@ import {
   WorkflowActionInputError,
   WorkflowActionResult,
   actionInputs,
+  must,
 } from './workflow-action.types';
 
 /** Messages of the chat the summary reads (newest last). */
@@ -47,6 +52,7 @@ export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
     @Optional() private readonly notifications?: NotificationsService,
   ) {
     this.handlers = {
+      'vendix.whatsapp.reply_template': (ctx) => this.replyTemplate(ctx),
       'vendix.whatsapp.handoff': (ctx) => this.handoff(ctx),
       'vendix.whatsapp.end_turn': (ctx) => this.endTurn(ctx),
     };
@@ -97,13 +103,20 @@ export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
           : `La IA pasó el chat ${who}.`,
       );
       if (notice) {
-        await this.conversations
+        const sent = await this.conversations
           .sendAutomatic(conversationId, notice, { origin_name: instance.title })
-          .catch((e: Error) =>
+          .catch((e: Error) => {
             this.logger.warn(
               `Hand-off notice to the customer of conversation ${conversationId} not sent: ${e?.message}`,
-            ),
-          );
+            );
+            return null;
+          });
+        // QUI-1547: the 24 hours are over or it failed: the person must know it.
+        if (sent === null) {
+          await this.conversations
+            .addSystemNote(conversationId, NOT_TOLD_NOTE)
+            .catch((e: Error) => this.logger.warn(`Note of conversation ${conversationId} failed: ${e?.message}`));
+        }
       }
     });
     if (assignee !== null) await this.notifyAssignee(instance.store_id, assignee, conversationId, instance.title);
@@ -136,6 +149,36 @@ export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
     } catch (e) {
       this.logger.warn(`Hand-off notification of conversation ${conversationId} failed: ${(e as Error)?.message}`);
     }
+  }
+
+  /**
+   * QUI-1547 · The answer of the AI is an approved template. «Responder con
+   * IA» already checked the chat and counted the reply; here the template is
+   * checked again and queued. `record_id` is the message.
+   */
+  private async replyTemplate(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const conversationId = await this.conversationOf(ctx);
+    const i = actionInputs('vendix.whatsapp.reply_template', ctx.map);
+    const name = must(i.text('template', 120), 'template');
+    const language = must(i.text('language', 10), 'language');
+    const values = ctx.map.values;
+    const parameters =
+      values && typeof values === 'object' && !Array.isArray(values)
+        ? Object.entries(values as Record<string, unknown>).map(([key, value]) => ({ key, value: String(value) }))
+        : [];
+    const flow = await this.prisma.withoutScope().workflow_definitions.findFirst({
+      where: { id: ctx.instance.definition_id, store_id: ctx.instance.store_id },
+      select: { name: true },
+    });
+    const messageId = await ctx.asPublisher(() =>
+      this.conversations.sendAutomaticTemplate(
+        conversationId,
+        { name, language, parameters },
+        { origin_key: CRM_AI_ORIGIN_KEY, origin_name: flow?.name ?? ctx.instance.title },
+      ),
+    );
+    if (!messageId) throw new Error('La plantilla no se pudo enviar en este chat.');
+    return { record_id: messageId };
   }
 
   /** Ends the AI turn: wait for the next message, keep quiet N minutes, or until resumed. */

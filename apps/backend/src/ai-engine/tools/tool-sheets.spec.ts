@@ -27,8 +27,10 @@ import {
  * Vex loads a file, now with the whole sheet of the others.
  * 614_000: the ten tools of the loyalty card (about 10_200), a whole area Vex
  * did not have. They only reach the stores where Vendix offers it.
+ * 624_000: the ten workflows tools (about 10_000) that let an external AI set up,
+ * publish and diagnose a flow without opening the screen.
  */
-const CATALOG_WEIGHT_BASE = 614_000;
+const CATALOG_WEIGHT_BASE = 624_000;
 const MAX_GROWTH = 0.02;
 
 /** Shared words (4+ letters) over all words of two sheets. */

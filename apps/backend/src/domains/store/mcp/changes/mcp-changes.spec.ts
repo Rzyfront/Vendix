@@ -279,6 +279,32 @@ describe('cambios que propone una IA externa', () => {
   const approve = (id: number, extra: object = {}) => as(() => changes.approve(id), extra);
   const codeOf = (work: Promise<unknown>) => work.then(() => 'ok', (error) => error.errorCode);
 
+  it('un flujo se propone con sus listas vacías y con un resumen largo, pero no con uno sin fin', async () => {
+    let told = 9_000;
+    registry.registerMany([
+      {
+        ...registry.get('update_product_price')!,
+        name: 'workflows_update_draft',
+        parameters: {
+          type: 'object',
+          properties: { definition_id: { type: 'number' }, definition: { type: 'object' } },
+          required: ['definition'],
+        },
+        preview: async () => ({
+          status: 'ok',
+          target: 'Flujo de compras',
+          changes: [{ field: 'stages', label: 'Etapas', from: null, to: 'a'.repeat(told) }],
+        }),
+      },
+    ]);
+    const datos = { definition_id: 4, definition: { stages: [{ key: 'revision', fields: [] }], roles: [] } };
+    const ok = await propose(datos, 'workflows_update_draft');
+    expect(ok).toMatchObject({ isError: false });
+    expect(JSON.parse(ok.text).datos.cambio).toEqual(expect.any(Number));
+    told = 31_000;
+    expect(await propose(datos, 'workflows_update_draft')).toMatchObject({ isError: true });
+  });
+
   it('propone, la persona aprueba y queda aplicado como ella', async () => {
     const client = await connect();
     const { tools } = await client.listTools();

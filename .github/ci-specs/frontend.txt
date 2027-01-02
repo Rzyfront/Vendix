@@ -411,6 +411,7 @@
 **/orders/utils/order-payment-status.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/orders/utils/refund-interest.util.spec.ts
+**/orders/utils/short-order-number.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
@@ -899,6 +900,7 @@
 **/shared/utils/status-tone.util.spec.ts
 **/shared/utils/store-slug-availability.validator.spec.ts
 **/shared/utils/whatsapp-username.util.spec.ts
+**/shared/workflows/ai-call-args.util.spec.ts
 **/store-delivery/state/active-route.store.spec.ts
 **/store-delivery/utils/unprinted-tickets.util.spec.ts
 **/store/accounting/accounting.component.spec.ts

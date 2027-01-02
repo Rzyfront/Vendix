@@ -1,3 +1,4 @@
+import { WorkflowActionInputError, WorkflowNeedsPersonError } from '../actions/workflow-action.types';
 import { WorkflowDefinitionV1, workflowCapability } from '@common/workflows/contract';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
@@ -10,6 +11,7 @@ import {
   capabilityToolParameters,
   maxToolCalls,
   offeredCapabilityTools,
+  offeredInputs,
   toolCallKey,
 } from './capability-tools';
 import { AI_TOOL_EVENT, RECEIVABLE_METHOD_ERROR, SCOPE_MISSING_ERROR } from './workflow-capability-tools.service';
@@ -74,6 +76,43 @@ describe('QUI-1225 · capability → AI tool (pure)', () => {
     expect(capabilityArgsToMap(TASK, '').ok).toBe(true);
     expect(capabilityArgsToMap(TASK, '{nope').ok).toBe(false);
     expect(capabilityArgsToMap(TASK, '[1]').ok).toBe(false);
+  });
+
+  describe('QUI-1547: the order of a chat', () => {
+    const ORDER = workflowCapability('vendix.order.create')!;
+    const offer = (fixed?: Record<string, string>, conversation = true) =>
+      offeredCapabilityTools(
+        { tools: [{ capability: ORDER.key, mode: 'auto', ...(fixed && { inputs: fixed }) }] },
+        [ORDER.permission],
+        { conversation },
+      )[0];
+    const inputs = (tool: ReturnType<typeof offer>) => offeredInputs(tool.definition);
+
+    it('takes a list of products, and never the price', () => {
+      const names = inputs(offer());
+      expect(names).toEqual(expect.arrayContaining(['items', 'contact_name', 'delivery_address', 'payment_method']));
+      expect(names).not.toEqual(expect.arrayContaining(['product_id']));
+      expect(names).not.toContain('unit_price');
+      // Out of a chat the tool is the same as before.
+      expect(inputs(offer(undefined, false))).not.toContain('items');
+      expect(inputs(offer(undefined, false))).toContain('product_id');
+    });
+
+    it('drops what was not offered and reads the lines as numbers', () => {
+      const read = capabilityArgsToMap(
+        ORDER,
+        JSON.stringify({ items: [{ product_id: '7', quantity: 2, notes: ' sin sal ', unit_price: 1 }], unit_price: 1, customer_id: 9 }),
+        ['items', 'contact_name'],
+      );
+      expect(read).toEqual({ ok: true, map: { items: [{ product_id: 7, quantity: 2, notes: 'sin sal' }] } });
+    });
+
+    it.each([[[]], ['x'], [[{ product_id: 7 }]], [[{ product_id: 7, quantity: 1.5 }]], [[{ product_id: -1, quantity: 1 }]]])(
+      'refuses lines it cannot read: %j',
+      (items) => {
+        expect(capabilityArgsToMap(ORDER, JSON.stringify({ items }), ['items']).ok).toBe(false);
+      },
+    );
   });
 
   it('keys a call by stage entry, capability and arguments (order of keys does not matter)', () => {
@@ -398,6 +437,33 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
     // An auto call never waits for a person: no signal.
     await call('auto', JSON.stringify({ amount: 2, expense_date: '2026-12-13', description: 'Auto' }));
     expect(signal.changed).toHaveBeenCalledTimes(4);
+  });
+
+  it('QUI-1547: wrong data may be corrected by the AI; what needs a person may not', async () => {
+    const fail = (cause: Error) =>
+      kit.capabilityExecutor.runCapability.mockRejectedValueOnce(Object.assign(new WorkflowNonRetryableError(cause.message), { cause }));
+    fail(new WorkflowActionInputError('Falta elegir la variante.'));
+    await expect(call('auto')).resolves.toMatchObject({ status: 'failed', fixable: true });
+    fail(new WorkflowNeedsPersonError('Se vende por peso.'));
+    await expect(call('auto')).resolves.toEqual({ status: 'failed', error: 'Se vende por peso.' });
+  });
+
+  it('QUI-1547: a template a person approves counts as a reply of the AI, once', async () => {
+    const counted = jest.spyOn(kit.capabilityTools as any, 'countReply').mockResolvedValue(undefined);
+    const TEMPLATE = workflowCapability('vendix.whatsapp.reply_template')!;
+    const asked = (await kit.capabilityTools.call({
+      instance: instance(),
+      stageKey: 'inicio',
+      tool: offeredCapabilityTools({ tools: [{ capability: TEMPLATE.key, mode: 'ask' }] }, [TEMPLATE.permission])[0],
+      rawArgs: JSON.stringify({ template: 'saludo', language: 'es' }),
+    })) as { call_key: string };
+    expect(counted).not.toHaveBeenCalled();
+    await kit.capabilityTools.confirmPending(instance().id, asked.call_key, approver([TEMPLATE.permission]));
+    expect(counted).toHaveBeenCalledTimes(1);
+    // Any other approval is not a reply.
+    const other = (await call('ask')) as { call_key: string };
+    await kit.capabilityTools.confirmPending(instance().id, other.call_key, approver());
+    expect(counted).toHaveBeenCalledTimes(1);
   });
 
   it('ask → confirm needs the capability permission (the owner holds all)', async () => {

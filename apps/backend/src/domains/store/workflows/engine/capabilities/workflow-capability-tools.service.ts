@@ -7,23 +7,37 @@ import {
   findStage,
   workflowCapability,
 } from '@common/workflows/contract';
+import { variantLabel } from '../../../customers/crm/chat-orders/chat-bookings.service';
+import { CrmAgentStateService } from '../../../customers/crm/agent/crm-agent-state.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { receivablePaymentMethod } from '../actions/sales.actions';
-import type { WorkflowActionResult, WorkflowChargeTicket } from '../actions/workflow-action.types';
+import {
+  WorkflowActionInputError,
+  WorkflowNeedsPersonError,
+  type WorkflowActionResult,
+  type WorkflowChargeTicket,
+} from '../actions/workflow-action.types';
 import { WorkflowActionsExecutor } from '../workflow-actions.executor';
 import { WorkflowEngineService } from '../workflow-engine.service';
 import {
   WorkflowIdempotencyConflict,
   WorkflowInstanceRow,
+  WorkflowNonRetryableError,
   WorkflowTx,
   WorkflowUnconfirmedEffectError,
 } from '../workflow-engine.types';
 import { WorkflowEventsService } from '../workflow-events.service';
 import { systemIdempotencyKey } from '../workflow-idempotency';
-import { OfferedCapabilityTool, capabilityArgsToMap, toolCallKey } from './capability-tools';
+import {
+  OfferedCapabilityTool,
+  capabilityArgsToMap,
+  offeredInputs,
+  toolCallKey,
+} from './capability-tools';
 import { CHAT_CUSTOMER_ERROR, ChatCallCheck, checkChatCall } from './chat-customer.guard';
 import { conversationOfInstance } from '../../inbound/workflow-whatsapp-conversation';
 import { WorkflowWhatsappPendingSignal } from '../../inbound/workflow-whatsapp-pending.signal';
+import { repliesCap } from '../workflow-agent-step.logic';
 
 /** History entries of the AI tool calls (append-only timeline). */
 export const AI_TOOL_EVENT = {
@@ -44,10 +58,20 @@ export type AiToolCallOutcome =
       data?: unknown;
       /** The order a person just charged by approving: their screen prints its ticket. */
       ticket_cobro?: WorkflowChargeTicket;
+      /** QUI-1547: what a write created, as saved (kept with the call). */
+      receipt?: Record<string, unknown>;
+      /** QUI-1547: the action already left its own note in the chat. */
+      noted?: boolean;
     }
   | { status: 'pending_approval'; call_key: string }
   | { status: 'rejected'; call_key: string }
-  | { status: 'failed'; error: string; refused?: AiToolRefusal };
+  | {
+      status: 'failed';
+      error: string;
+      refused?: AiToolRefusal;
+      /** QUI-1547: wrong input; the AI may correct it or ask the customer. */
+      fixable?: boolean;
+    };
 
 /**
  * H2 (review r2): why a requested call never reached the capability. These
@@ -164,6 +188,8 @@ export class WorkflowCapabilityToolsService {
     // QUI-1215 (P1 A): marks the WhatsApp chat in the inbox; optional for the
     // specs and kits that wire the service by hand.
     @Optional() private readonly pendingSignal?: WorkflowWhatsappPendingSignal,
+    // QUI-1547: an approved template is a reply of the AI too.
+    @Optional() private readonly agentState?: CrmAgentStateService,
   ) {}
 
   /** Permissions of the publisher of the instance's version (tools offered). */
@@ -193,7 +219,11 @@ export class WorkflowCapabilityToolsService {
     if (cap.kind === 'read' && cap.scope_input && !isScopeId(input.inject?.[cap.scope_input])) {
       return { status: 'failed', error: SCOPE_MISSING_ERROR, refused: 'scope_missing' };
     }
-    const parsed = capabilityArgsToMap(cap, input.rawArgs);
+    const parsed = capabilityArgsToMap(
+      cap,
+      input.rawArgs,
+      input.chat ? offeredInputs(tool.definition) : undefined,
+    );
     if (!parsed.ok) return { status: 'failed', error: parsed.error, refused: 'invalid_args' };
     let map: Record<string, unknown> = { ...parsed.map, ...(tool.fixed ?? {}), ...(input.inject ?? {}) };
     if (input.chat) {
@@ -205,6 +235,38 @@ export class WorkflowCapabilityToolsService {
       );
       if (!check.ok) return { status: 'failed', error: CHAT_CUSTOMER_ERROR, refused: 'not_chat_customer' };
       map = check.map;
+      // Review r21 (M4): a WhatsApp chat flow with a fixed product still goes
+      // through the chat sale path (unpaid_delivery, delivery/contact/payment,
+      // sellable catalog and 30-min deduplication).
+      if (
+        (cap.key === 'vendix.order.create' || cap.key === 'vendix.quotation.create') &&
+        map['items'] === undefined &&
+        map['product_id'] !== undefined
+      ) {
+        const productId = Number(map['product_id']);
+        const quantity = Number(map['quantity']);
+        const rawVariant = map['product_variant_id'];
+        const variantId =
+          rawVariant === undefined || rawVariant === null || rawVariant === '' ? undefined : Number(rawVariant);
+        if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(quantity) || quantity <= 0) {
+          return {
+            status: 'failed',
+            error: 'product_id y quantity deben ser números enteros mayores que cero.',
+            refused: 'invalid_args',
+          };
+        }
+        if (variantId !== undefined && (!Number.isInteger(variantId) || variantId <= 0)) {
+          return {
+            status: 'failed',
+            error: 'product_variant_id debe ser un número entero mayor que cero.',
+            refused: 'invalid_args',
+          };
+        }
+        map = {
+          ...map,
+          items: [{ product_id: productId, quantity, ...(variantId !== undefined && { product_variant_id: variantId }) }],
+        };
+      }
     }
     if (
       cap.key === 'vendix.receivable.register_payment' &&
@@ -222,7 +284,7 @@ export class WorkflowCapabilityToolsService {
     const done = this.find(ledger, callKey, 'done');
     if (done) {
       if (cap.kind !== 'read') {
-        return { status: 'done', record_id: recordIdOf(done), repeated: true };
+        return { status: 'done', record_id: recordIdOf(done), repeated: true, ...receiptOf(done) };
       }
       // QUI-1225 (F3): a read (search, stock) changes nothing and its rows are
       // never stored, so it is looked up again instead of answered from the
@@ -354,7 +416,7 @@ export class WorkflowCapabilityToolsService {
   /** What one call ended in, from its ledger rows. */
   private outcomeOf(ledger: LedgerRow[], callKey: string): AiToolCallOutcome {
     const done = this.find(ledger, callKey, 'done');
-    if (done) return { status: 'done', record_id: recordIdOf(done), repeated: true };
+    if (done) return { status: 'done', record_id: recordIdOf(done), repeated: true, ...receiptOf(done) };
     if (this.find(ledger, callKey, 'rejected')) return { status: 'rejected', call_key: callKey };
     if (this.count(ledger, callKey, 'started') > this.count(ledger, callKey, 'failed')) {
       return { status: 'failed', error: INTERRUPTED_ERROR };
@@ -400,7 +462,30 @@ export class WorkflowCapabilityToolsService {
         can_decide: !!viewer && (!!viewer.isOwner || viewer.permissions.includes(cap.permission)),
       });
     }
-    return pending;
+    return this.withProductNames(instance.store_id, pending);
+  }
+
+  /** QUI-1547: the approver reads the products by name; the call itself keeps only its ids. */
+  private async withProductNames(storeId: number, pending: AiToolPendingCall[]): Promise<AiToolPendingCall[]> {
+    const linesOf = (call: AiToolPendingCall) => (Array.isArray(call.args.items) ? call.args.items.filter(isObj) : []);
+    const ids = new Set(pending.flatMap(linesOf).map((line) => Number(line.product_id)).filter(Number.isInteger));
+    if (ids.size === 0) return pending;
+    const rows = (await this.prisma.products.findMany({
+      where: { store_id: storeId, id: { in: [...ids] } },
+      select: { id: true, name: true, product_variants: { select: { id: true, name: true, sku: true, attributes: true } } },
+    })) as Array<{ id: number; name: string; product_variants: Array<Parameters<typeof variantLabel>[0] & { id: number }> }>;
+    const products = new Map(rows.map((row) => [row.id, row]));
+    return pending.map((call) => {
+      const lines = linesOf(call);
+      if (lines.length === 0) return call;
+      const items = lines.map((line) => {
+        const product = products.get(Number(line.product_id));
+        if (!product) return line;
+        const variant = product.product_variants.find((v) => v.id === Number(line.product_variant_id));
+        return { ...line, name: variant ? `${product.name} - ${variantLabel(variant)}` : product.name };
+      });
+      return { ...call, args: { ...call.args, items } };
+    });
   }
 
   /**
@@ -435,7 +520,7 @@ export class WorkflowCapabilityToolsService {
     }
     const map = check.map;
     try {
-      return await this.runLedgered(
+      const outcome = await this.runLedgered(
         instance,
         stageKey,
         cap,
@@ -445,8 +530,30 @@ export class WorkflowCapabilityToolsService {
         { type: 'user', id: approver.userId },
         'ask',
       );
+      if (cap.key === 'vendix.whatsapp.reply_template' && outcome.status === 'done' && !outcome.repeated) {
+        await this.countReply(instance, stageKey);
+      }
+      return outcome;
     } finally {
       await this.pendingSignal?.changed(instance.store_id, instance.id);
+    }
+  }
+
+  /** The approved template already left: it only counts against the cap (best effort). */
+  private async countReply(instance: WorkflowInstanceRow, stageKey: string): Promise<void> {
+    try {
+      const conversationId = await conversationOfInstance(this.prisma as never, instance.store_id, instance.id);
+      if (!conversationId) return;
+      let cap: number | undefined;
+      const version = await this.prisma.workflow_versions.findFirst({
+        where: { id: instance.version_id, store_id: instance.store_id },
+        select: { definition: true },
+      });
+      const stage = version ? findStage(version.definition as WorkflowDefinitionV1, stageKey) : undefined;
+      if (stage?.agent) cap = repliesCap(stage.agent);
+      await this.agentState?.countReply(instance.store_id, conversationId, cap);
+    } catch (e) {
+      this.logger.warn(`Reply of request ${instance.id} not counted: ${(e as Error)?.message}`);
     }
   }
 
@@ -478,7 +585,7 @@ export class WorkflowCapabilityToolsService {
     if (!isChat && !stageGone) return { ok: true, map };
     const conversationId = await conversationOfInstance(this.prisma as never, instance.store_id, instance.id);
     if (!isChat && !conversationId) return { ok: true, map };
-    return checkChatCall(this.prisma, { storeId: instance.store_id, conversationId }, cap, map);
+    return checkChatCall(this.prisma, { storeId: instance.store_id, conversationId }, cap, map, true);
   }
 
   /** A person rejects a pending call: it never runs. */
@@ -552,7 +659,10 @@ export class WorkflowCapabilityToolsService {
       Object.entries(args).filter(
         ([k, v]) =>
           ['string', 'number', 'boolean'].includes(typeof v) ||
-          (cap.inputs[k]?.type === 'assignee' && isObj(v)),
+          (cap.inputs[k]?.type === 'assignee' && isObj(v)) ||
+          // QUI-1547: the products or values of a chat call, bounded when asked.
+          (cap.chat_inputs[k]?.shape === 'lines' && Array.isArray(v)) ||
+          (cap.chat_inputs[k]?.shape === 'values' && isObj(v)),
       ),
     ) as Record<string, unknown>;
     const stageKey = String((pending as LedgerRow & { from_stage_key?: string }).from_stage_key ?? instance.current_stage_key);
@@ -635,7 +745,7 @@ export class WorkflowCapabilityToolsService {
         ...(e instanceof WorkflowUnconfirmedEffectError ? { unconfirmed: true } : {}),
       });
       this.logger.warn(`AI tool ${cap.key} failed on instance ${instance.id}: ${error}`);
-      return { status: 'failed', error };
+      return { status: 'failed', error, ...(isFixable(cap, e) && { fixable: true }) };
     }
     // The effect happened. Recording it is outside the catch on purpose: if
     // this write fails, the call stays "started" without a result and a retry
@@ -647,12 +757,15 @@ export class WorkflowCapabilityToolsService {
       args: map,
       record_id: result.record_id,
       ...(result.warnings?.length && { warnings: result.warnings }),
+      ...(result.receipt && { receipt: result.receipt }),
     });
     return {
       status: 'done',
       record_id: result.record_id,
       ...(result.data !== undefined && { data: result.data }),
       ...(mode === 'ask' && result.ticket_cobro && { ticket_cobro: result.ticket_cobro }),
+      ...(result.receipt && { receipt: result.receipt }),
+      ...(result.noted && { noted: true }),
     };
   }
 
@@ -802,6 +915,22 @@ function resultCount(data: unknown): number {
     return 1;
   }
   return data === undefined || data === null ? 0 : 1;
+}
+
+/**
+ * QUI-1547: an input the AI can correct (a product without its variant, a
+ * missing address), or a time the agenda does not have free.
+ */
+function isFixable(cap: WorkflowCapability, e: unknown): boolean {
+  const cause = e instanceof WorkflowNonRetryableError ? e.cause : e;
+  if (cause instanceof WorkflowNeedsPersonError) return false;
+  if (cause instanceof WorkflowActionInputError) return true;
+  return cap.key.startsWith('vendix.booking.') && e instanceof WorkflowNonRetryableError && !!cause;
+}
+
+/** QUI-1547: what the call created, kept with it. */
+function receiptOf(row: LedgerRow): { receipt?: Record<string, unknown> } {
+  return isObj(row.payload) && isObj(row.payload.receipt) ? { receipt: row.payload.receipt } : {};
 }
 
 function recordIdOf(row: LedgerRow): number | null {

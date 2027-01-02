@@ -56,7 +56,7 @@ import { McpChangeNoticesService } from './mcp-change-notices.service';
 import {
   assertChangeData,
   DO_IT_IN_VENDIX,
-  dropEmpty,
+  cleanArgs,
   MCP_CHANGES,
   proposableTool,
   refusedArgs,
@@ -150,7 +150,7 @@ export class McpChangesService {
     // En Configuración un dato vacío es un cambio (quitar un texto) y las fichas
     // dicen qué se acepta.
     const is_config = McpConfigService.isChange(action);
-    const args = is_config ? structuredClone(given) : dropEmpty(structuredClone(given));
+    const args = is_config ? structuredClone(given) : cleanArgs(action, structuredClone(given));
     const refused = is_config ? null : refusedArgs(action, args);
     if (refused) return no('DATA_NOT_ALLOWED', refused);
 
@@ -328,9 +328,11 @@ export class McpChangesService {
       return settings;
     }
     const effect = await this.catalogSummary(change);
-    if (effect && effect.length > MAX_SUMMARY) {
+    const { max_summary, too_long } = MCP_CHANGES[change.action];
+    if (effect && effect.length > (max_summary ?? MAX_SUMMARY)) {
       throw new NotApprovable(
-        'Es demasiado largo para una sola aprobación. Divídelo en grupos más pequeños y propón cada uno.',
+        too_long ??
+          'Es demasiado largo para una sola aprobación. Divídelo en grupos más pequeños y propón cada uno.',
       );
     }
     return effect;
