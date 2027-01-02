@@ -7,12 +7,13 @@ import { formatStoreDate, resolveStoreTimezone } from '@common/utils/store-timez
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { mergeStoreSettingsWithDefaults } from '../../../settings/defaults/default-store-settings';
 import { booksReader } from '../../accounting/shared-books';
+import { hiddenPayrollTables } from '../../archive/import-archive-payroll';
 import { IMPORT_TARGET_LABELS } from '../../classify/cascade/target-labels';
 import { importScopedTx, tenantWhere } from '../../common/import-tenant-sql';
 import { IMPORT_ENABLED_SCOPE } from '../../contracts/import-decisions';
 import { IMPORT_PERMISSIONS, IMPORT_RUN_ACTIVE_STATUSES, type ImportRunStatus, type ImportTargetKey } from '../../contracts/imports-contract';
 import { tableLabel } from '../../outcomes/import-row-outcomes.service';
-import type { ImportRunTally } from '../../outcomes/import-row-outcomes.types';
+import { IMPORT_OUTCOME_CODES, type ImportRunTally } from '../../outcomes/import-row-outcomes.types';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import type { StagingRunRecord } from '../../staging/staging.types';
 import { importCanReadTarget } from '../import-report-permissions';
@@ -452,12 +453,17 @@ export class ReconciliationService {
             : baseStatus === 'match' && (rest.length > 0 || hasUnreadableRuns)
               ? 'no_data'
               : baseStatus;
+    // A sheet the person left out is missing too, unless another import of the migration brought it.
+    const shaOf = new Map<number, string | null>(sources.map((source) => [source.id, source.sha256]));
+    const leftOut = (group: (typeof consult)[number], kind: string): boolean =>
+      group.code === IMPORT_OUTCOME_CODES.tableSkipped &&
+      !stored.some((r) => r.run_id !== group.run_id && r.tables.some((table) => table.target_key === kind || (table.table_key === group.table_key && table.sha256 === shaOf.get(group.source_id))));
     const not_loaded = [
       ...new Set(
         consult.flatMap((group) => {
           const table = byKey.get(`${group.run_id}:${group.source_id}:${group.table_key}`);
           const kind = table?.target_key ?? table?.deferred_kind;
-          const waits = !!kind && !table?.unsupported_kind && (group.outcome === 'out_of_scope' || ACCOUNTING_KINDS.has(kind));
+          const waits = !!kind && !table?.unsupported_kind && (group.outcome === 'out_of_scope' || ACCOUNTING_KINDS.has(kind) || leftOut(group, kind));
           return waits ? [tableLabel(table)] : [];
         }),
       ),
@@ -532,7 +538,7 @@ export class ReconciliationService {
     return readable;
   }
 
-  private async missing(migration: Pick<Migration, 'run' | 'run_ids' | 'solved' | 'currency'>, line: string, offset: number, limit: number): Promise<{ data: ReconciliationMissingRow[]; total: number }> {
+  private async missing(migration: Pick<Migration, 'run' | 'run_ids' | 'found' | 'solved' | 'currency'>, line: string, offset: number, limit: number): Promise<{ data: ReconciliationMissingRow[]; total: number }> {
     const viewer = this.access.context();
     const { run, run_ids } = migration;
     if (run_ids.length === 0) return { data: [], total: 0 };
@@ -541,21 +547,32 @@ export class ReconciliationService {
     const [runs, sources, tables] = rows.length === 0 ? [[], [], []] : await Promise.all([
       this.prisma.import_runs.findMany({ where: { id: { in: run_ids } }, select: { id: true, public_id: true, number: true } }),
       this.prisma.import_sources.findMany({ where: { run_id: { in: run_ids } }, select: { id: true, file_name: true } }),
-      this.prisma.import_tables.findMany({ where: { run_id: { in: run_ids } }, select: { run_id: true, source_id: true, table_key: true, locator: true } }),
+      this.prisma.import_tables.findMany({
+        where: { run_id: { in: run_ids } },
+        select: { id: true, run_id: true, source_id: true, table_key: true, locator: true, target_key: true, deferred_kind: true, unsupported_kind: true, is_payroll: true, column_map: true, decided_by: true },
+      }),
     ]);
+    const tableOf = (row: (typeof rows)[number]) => tables.find((t) => t.run_id === row.run_id && t.source_id === row.source_id && t.table_key === row.table_key);
+    // A sheet of employees moved to another module still asks for the permission of Nómina: its rows count, their names stay out.
+    const shown = new Set(rows.map(tableOf));
+    const payroll = new Set<bigint>();
+    for (const from of migration.found.filter((r) => rows.some((row) => row.run_id === r.id))) {
+      for (const id of await hiddenPayrollTables(this.prisma, from, tables.filter((t) => t.run_id === from.id && shown.has(t)), viewer)) payroll.add(id);
+    }
     return {
       total: rows[0]?.total ?? 0,
       data: rows.map((row) => {
         const from = runs.find((r) => r.id === row.run_id);
+        const table = tableOf(row);
         return {
           line,
           line_label: lineLabel(line),
           import_public_id: from?.public_id ?? '',
           import_number: from?.number ?? 0,
           file_name: sources.find((source) => source.id === row.source_id)?.file_name ?? '',
-          locator: tables.find((t) => t.run_id === row.run_id && t.source_id === row.source_id && t.table_key === row.table_key)?.locator ?? '',
+          locator: table?.locator ?? '',
           row_number: row.row_number,
-          document: row.document,
+          document: table && payroll.has(table.id) ? null : row.document,
           amount: isCountLine(line) || row.amount === null ? null : new Prisma.Decimal(row.amount).toFixed(),
           amount_text: isCountLine(line) ? null : row.amount === null ? 'No se pudo leer' : figureText(row.amount, isMoneyLine(line), migration.currency),
           outcome: row.outcome,

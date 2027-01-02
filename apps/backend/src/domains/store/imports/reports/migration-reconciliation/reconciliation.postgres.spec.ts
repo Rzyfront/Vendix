@@ -283,6 +283,33 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(view.subtitle).toContain('Todavía falta en Vendix, y quedó solo para consultar: Cartera de clientes inicial y Gastos.');
   });
 
+  it('QUI-1471 · una hoja que se dejó sin importar falta en Vendix, salvo que otra importación la traiga', async () => {
+    const store = await createStore();
+    const job = await settle(store, [{ target: 'products', rows: [{ name: 'Café' }] }], { 's1:1': 'applied' });
+    const tenant = { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id };
+    const { id: source_id } = await db().import_sources.findFirstOrThrow({ where: { run_id: job.run_id } });
+    await db().import_tables.create({ data: { ...tenant, source_id, table_key: 'k1', locator: 'Clientes', status: 'skipped', target_key: 'customers' } });
+    await db().import_row_outcomes.create({ data: { ...tenant, source_id, table_key: 'k1', row_number: 1, outcome: 'excluded', failure_code: 'table_skipped' } });
+    expect((await view(store, job)).not_loaded).toEqual(['Clientes']);
+
+    const other = await settle(store, [{ target: 'customers', rows: [{ first_name: 'Ana' }] }], { 's1:1': 'applied' });
+    const { id: migration_id } = await db().import_migrations.create({ data: { store_id: store.store_id, organization_id: store.organization_id, created_by: store.user_id } });
+    await db().import_runs.updateMany({ where: { id: { in: [job.run_id, other.run_id] } }, data: { migration_id } });
+    expect((await view(store, job)).not_loaded).toEqual([]);
+  });
+
+  it('QUI-1471 · los nombres de una hoja de empleados pasada a Clientes piden el permiso de Nómina', async () => {
+    const store = await createStore();
+    const job = await settle(store, [{ target: 'customers', rows: [{ first_name: 'Ana', last_name: 'Ruiz' }], bad: [1] }], {});
+    await db().import_tables.updateMany({ where: { run_id: job.run_id }, data: { is_payroll: true } });
+    const names = async (extra: Partial<RequestContext> = {}) => (await as(store, () => report.rows(job.public_id, { line: 'customers' }), extra)).data.map((row) => row.document);
+    expect(await names()).toEqual(['Ana Ruiz']);
+    const { id: user_id } = await user(store.organization_id, 'sin-nomina');
+    const reader = ['store:imports:read', 'store:customers:read'];
+    expect(await names({ user_id, permissions: reader })).toEqual([null]);
+    expect(await names({ user_id, permissions: [...reader, 'store:payroll:employees:read', 'store:payroll:runs:read'] })).toEqual(['Ana Ruiz']);
+  });
+
   it('aceptación: $12.400.000 en el archivo y $12.350.000 cargados son −$50.000 y la factura que no entró; sin total de origen no dice que cuadra', async () => {
     const store = await createStore();
     const job = await load(store, [portfolio(store)]);
