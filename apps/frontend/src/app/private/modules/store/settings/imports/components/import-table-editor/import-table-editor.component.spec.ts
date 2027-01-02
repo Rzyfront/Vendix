@@ -478,6 +478,30 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
       .find((entry) => entry.textContent?.includes('Guardar cambios'))!
       .click();
     expect(edits.map((edit) => edit.cells)).toEqual([{ '1': 'CR-L' }]);
+
+    // QUI-1471: it was not saved, so what was written stays there to try again.
+    edits[0].settled!(false);
+    fixture.detectChanges();
+    await settle();
+    expect(fixture.componentInstance.formOpen()).toBeTrue();
+    expect(form.querySelector('[role="alert"]')!.textContent).toContain('Lo que escribiste sigue aquí');
+    expect(form.querySelectorAll('input')[1].value).toBe('CR-L');
+    // Also when the form is closed from its «x» and the row is opened again.
+    fixture.componentInstance.formOpen.set(false);
+    fixture.detectChanges();
+    await settle();
+    fixture.componentInstance.formOpen.set(true);
+    fixture.detectChanges();
+    await settle();
+    expect(form.querySelectorAll('input')[1].value).toBe('CR-L');
+
+    Array.from(form.querySelectorAll('button'))
+      .find((entry) => entry.textContent?.includes('Guardar cambios'))!
+      .click();
+    expect(edits.length).toBe(2);
+    edits[1].settled!(true);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.formOpen()).toBeFalse();
   });
 
   it('en el teléfono: ningún aviso de una celda se queda por fuera de la tarjeta', () => {

@@ -320,7 +320,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     const ignored = await accept('PATCH', '/tables/10/columns/1', { decisions: [], status: 'ready', can_confirm: true });
     expect(ignored.request.body).toEqual({ revision: 7, field: null });
     expect(el().querySelector('#import-decisions-title')).toBeNull();
-    expect(text('[data-testid="ignored-columns"]')).toContain('1 columna no se importa');
+    expect(text('[data-testid="ignored-columns"]')).toMatch(/1 columna no se importa: «[^»]+»\. La ves en Columnas/);
   });
 
   it('«Ya existen»: filtra en el servidor y cada fila dice por qué, enlaza y muestra qué cambiaría', async () => {

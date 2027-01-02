@@ -778,6 +778,46 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
 
   // ─── Retry rows with errors ─────────────────────────────────────────────
 
+  it('QUI-1471 · tras «Continuar» fallan filas nuevas: «Corregir ahora» lleva solo esas, también con la vista previa del hijo ya borrada', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products', { failSku: 'Z-2' })]);
+      const { run, job } = await setupRun(h, h.a, skus('Z', 3));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      const retry = () => asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      const rowsOf = async (public_id: string) =>
+        (await h.tx.$queryRawUnsafe<any[]>(
+          `SELECT s.data ->> 'sku' AS sku, r.id, s.row_number FROM import_staging_rows s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1::uuid ORDER BY s.row_number`,
+          public_id,
+        ));
+      const first = await retry();
+      const [taken] = await rowsOf(first.public_id);
+      expect(taken.sku).toBe('Z-2');
+      await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'completed', completed_at = now() WHERE id = $1`, taken.id);
+
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET status = 'error' WHERE run_id = $1 AND data ->> 'sku' = 'Z-3'`, run.id);
+      const second = await retry();
+      expect(second.public_id).not.toBe(first.public_id);
+      const next = await rowsOf(second.public_id);
+      expect(next.map((row) => row.sku)).toEqual(['Z-3']);
+      // Still open: the same one. Loaded, and nothing new failed: the last one.
+      expect((await retry()).public_id).toBe(second.public_id);
+      await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'completed', completed_at = now() WHERE id = $1`, next[0].id);
+      expect((await retry()).public_id).toBe(second.public_id);
+
+      // Their previews are purged: the results still tell which rows they took.
+      for (const row of [taken, next[0]]) {
+        await h.tx.$executeRawUnsafe(
+          `INSERT INTO import_row_outcomes (run_id, store_id, organization_id, source_id, table_key, row_number, outcome, updated_at)
+            SELECT t.run_id, t.store_id, t.organization_id, t.source_id, t.table_key, $2::int, 'created', now() FROM import_tables t WHERE t.run_id = $1 ON CONFLICT DO NOTHING`,
+          row.id, row.row_number,
+        );
+        await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE run_id = $1`, row.id);
+      }
+      expect((await retry()).public_id).toBe(second.public_id);
+      expect(await count(h, 'import_runs WHERE parent_run_id = $1', run.id)).toBe(2);
+    });
+  });
+
   it('«Reintentar filas con error» crea un run hijo ready con solo esas filas; repetir responde el mismo hijo', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [widgetHandler('products', { failSku: 'Y-2' })]);

@@ -68,6 +68,27 @@ const LIVE_CHILD_STATUSES: readonly ImportRunStatus[] = [
 ];
 const CHILD_UNDONE_STATUSES: readonly ImportRunStatus[] = ['reverted', 'cancelled', 'expired'];
 
+/**
+ * Rows `s` of an import that failed and that none of its `children` took: by
+ * their preview or, once it is purged, by their results.
+ */
+function rowsToRetry(store_id: number, parent_id: number, children: readonly number[]): Prisma.Sql {
+  const failed = Prisma.sql`s."status" = 'error' AND s."excluded" = false`;
+  if (children.length === 0) return failed;
+  const store = { store_id };
+  const ids = Prisma.sql`ANY(${[...children]}::int[])`;
+  return Prisma.sql`${failed} AND (s."table_id", s."row_number") NOT IN (
+    SELECT mine."id", took."row_number" FROM (
+      SELECT t."source_id", t."table_key", r."row_number" FROM "import_staging_rows" r
+        JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
+        WHERE r."run_id" = ${ids} AND ${tenantSql(store, 'r')}
+      UNION SELECT o."source_id", o."table_key", o."row_number" FROM "import_row_outcomes" o WHERE o."run_id" = ${ids} AND ${tenantSql(store, 'o')}
+    ) took
+    JOIN "import_sources" theirs ON theirs."id" = took."source_id" AND ${tenantSql(store, 'theirs')}
+    JOIN "import_sources" own ON own."run_id" = ${parent_id} AND own."sha256" = theirs."sha256" AND ${tenantSql(store, 'own')}
+    JOIN "import_tables" mine ON mine."run_id" = ${parent_id} AND mine."source_id" = own."id" AND mine."table_key" = took."table_key" AND ${tenantSql(store, 'mine')})`;
+}
+
 export const IMPORT_RUN_CONTROL_AUDIT_ACTIONS = {
   cancelRequested: 'import.cancel_requested',
   continuationStopped: 'import.continuation_stopped',
@@ -522,7 +543,8 @@ export class ImportRunControlService {
    * Revisar opens with them. No file is copied: the child's sources keep the
    * metadata and point at the parent's kept original (D21). Retrying again
    * answers the child that already took the rows (alive or loaded), so the
-   * same rows are never applied twice.
+   * same rows are never applied twice; the ones that failed afterwards (the
+   * parent went on with «Continuar») go in a child of their own.
    */
   async retryErrors(publicId: string): Promise<{ public_id: string; number: number }> {
     const ctx = this.tenant();
@@ -542,7 +564,7 @@ export class ImportRunControlService {
           tx,
           importScopedSql`SELECT "id" FROM "import_runs" WHERE "id" = ${parent.id} AND ${tenantSql(store)} FOR UPDATE`,
         );
-        const existing = await tx.import_runs.findFirst({
+        const children = await tx.import_runs.findMany({
           where: tenantWhere(store, {
             parent_run_id: parent.id,
             OR: [
@@ -550,23 +572,26 @@ export class ImportRunControlService {
               { completed_at: { not: null }, status: { notIn: [...CHILD_UNDONE_STATUSES] } },
             ],
           }),
-          select: { id: true, public_id: true, number: true },
+          select: { id: true, public_id: true, number: true, status: true },
           orderBy: { id: 'desc' },
         });
-        if (existing) return { child: existing, created: false };
+        const alive = children.find((child) => LIVE_CHILD_STATUSES.includes(child.status as ImportRunStatus));
+        if (alive) return { child: alive, created: false };
 
-        const errorRows = { run_id: parent.id, status: 'error', excluded: false };
-        const tables = await tx.import_staging_rows.groupBy({
-          by: ['table_id'],
-          where: tenantWhere(store, errorRows),
-          _count: { _all: true },
-        });
+        const fresh = rowsToRetry(parent.store_id, parent.id, children.map((child) => child.id));
+        const tables = (await importScopedQueryRaw<{ table_id: bigint; rows: number }[]>(
+          tx,
+          importScopedSql`SELECT s."table_id", COUNT(*)::int AS rows FROM "import_staging_rows" s
+            WHERE s."run_id" = ${parent.id} AND ${tenantSql(store, 's')} AND ${fresh} GROUP BY s."table_id"`,
+        )).map((table) => ({ table_id: BigInt(table.table_id), rows: Number(table.rows) }));
+        // Another import already took every one of them: that one is where they are corrected.
+        if (tables.length === 0 && children.length > 0) return { child: children[0], created: false };
         if (tables.length === 0) {
           throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'No hay filas con error para reintentar.');
         }
 
         const number = await nextImportRunNumber(tx, parent.store_id);
-        const total = tables.reduce((sum, t) => sum + t._count._all, 0);
+        const total = tables.reduce((sum, t) => sum + t.rows, 0);
         const created = await tx.import_runs.create({
           data: {
             number,
@@ -600,7 +625,7 @@ export class ImportRunControlService {
             sourceId = await this.copySource(tx, parent, created.id, table.source_id);
             sourceMap.set(table.source_id, sourceId);
           }
-          const count = tables.find((t) => t.table_id === table.id)?._count._all ?? 0;
+          const count = tables.find((t) => t.table_id === BigInt(table.id))?.rows ?? 0;
           const copy = await tx.import_tables.create({
             data: {
               run_id: created.id,
@@ -646,7 +671,7 @@ export class ImportRunControlService {
                      ${withoutStage}, s."edited", false, 0, s."extraction_confidence", now(), now()
               FROM "import_staging_rows" s
               WHERE s."run_id" = ${parent.id} AND s."table_id" = ${table.id} AND ${tenantSql(store, 's')}
-                AND s."status" = 'error' AND s."excluded" = false`,
+                AND ${fresh}`,
           );
           // Not rows of the file: the ones of its bookings are counted there (u6-38).
           if (!isAdvancesTable(table)) await this.saveRetryLedger(tx, parent.store_id, created.id, copy.id);

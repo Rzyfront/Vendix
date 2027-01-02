@@ -47,12 +47,15 @@ import type { ImportCellsEdit, ImportEditorRow } from './table-editor-model';
             (valueChange)="set(cell.column.ref, $event)"
           />
         }
+        @if (failed()) {
+          <p role="alert" class="text-sm text-error">{{ copy.rowNotSaved }}</p>
+        }
         <button type="submit" class="hidden" tabindex="-1" aria-hidden="true"></button>
       </form>
       <div slot="footer" class="flex justify-end gap-2">
-        <app-button variant="ghost" size="sm" (clicked)="isOpen.set(false)">{{ copy.cancel }}</app-button>
+        <app-button variant="ghost" size="sm" (clicked)="cancel()">{{ copy.cancel }}</app-button>
         @if (!readOnly()) {
-          <app-button variant="outline" size="sm" (clicked)="save()">{{ copy.saveRow }}</app-button>
+          <app-button variant="outline" size="sm" [loading]="saving()" (clicked)="save()">{{ copy.saveRow }}</app-button>
         }
       </div>
     </app-modal>
@@ -69,13 +72,27 @@ export class ImportRowFormComponent {
 
   readonly copy = IMPORT_REVIEW_COPY;
   readonly values = signal<Readonly<Record<string, string>>>({});
+  readonly saving = signal(false);
+  readonly failed = signal(false);
+  /** Row whose changes were not saved: opening it again brings them back. */
+  private unsaved: string | null = null;
   private readonly rowRef = computed(() => (this.isOpen() ? (this.row()?.row.row_ref ?? null) : null));
 
   constructor() {
     effect(() => {
-      this.rowRef();
-      untracked(() => this.values.set({}));
+      const ref = this.rowRef();
+      untracked(() => {
+        if (ref === null || ref === this.unsaved) return;
+        this.unsaved = null;
+        this.values.set({});
+        this.failed.set(false);
+      });
     });
+  }
+
+  cancel(): void {
+    this.unsaved = null;
+    this.isOpen.set(false);
   }
 
   fieldOf(key: string | null): ImportReviewField | null {
@@ -89,13 +106,26 @@ export class ImportRowFormComponent {
   save(event?: Event): void {
     event?.preventDefault();
     const row = this.row();
-    if (!row || this.readOnly()) return;
+    if (!row || this.readOnly() || this.saving()) return;
     const cells = Object.fromEntries(
       Object.entries(this.values()).filter(
         ([ref, value]) => value !== row.cells.find((cell) => cell.column.ref === ref)?.value,
       ),
     );
-    this.isOpen.set(false);
-    if (Object.keys(cells).length > 0) this.edited.emit({ row: row.row, cells });
+    if (Object.keys(cells).length === 0) return this.cancel();
+    const ref = row.row.row_ref;
+    this.saving.set(true);
+    this.failed.set(false);
+    this.unsaved = ref;
+    this.edited.emit({ row: row.row, cells, settled: (saved) => this.settle(ref, saved) });
+  }
+
+  private settle(ref: string, saved: boolean): void {
+    this.saving.set(false);
+    this.failed.set(!saved);
+    if (!saved || this.unsaved !== ref) return;
+    this.unsaved = null;
+    this.values.set({});
+    if (this.rowRef() === ref) this.isOpen.set(false);
   }
 }

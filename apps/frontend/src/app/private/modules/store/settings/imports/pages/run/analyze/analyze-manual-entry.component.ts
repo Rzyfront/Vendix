@@ -21,6 +21,7 @@ import {
 import { ImportPagePhotoComponent } from '../../../components/import-manual-entry/import-page-photo.component';
 import type { ImportPageReader } from '../../../components/import-page-viewer/import-page-viewer.component';
 import { ImportTableEditorComponent } from '../../../components/import-table-editor/import-table-editor.component';
+import type { ImportCellsEdit } from '../../../components/import-table-editor/table-editor-model';
 import { IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { importTableName, importTablePage } from '../review/review-model';
@@ -56,7 +57,7 @@ import { ReviewStore } from '../review/review.store';
               [manual]="true"
               [busy]="review.saving()"
               [readOnly]="review.readOnly()"
-              (cellsEdited)="review.editRow(table.id, $event.row, $event.cells)"
+              (cellsEdited)="saveCells(table.id, $event)"
               (addRow)="addRow(table.id)"
               (removeRow)="review.removeRow(table.id, $event)"
               (pageChange)="review.setPage($event)"
@@ -104,6 +105,10 @@ export class AnalyzeManualEntryComponent {
       source: sources.find((source) => source.source_id === table.source_id) ?? null,
     };
   });
+
+  saveCells(tableId: string, edit: ImportCellsEdit): void {
+    void this.review.editRow(tableId, edit.row, edit.cells).then((saved) => edit.settled?.(saved));
+  }
 
   constructor() {
     // A row just added is written at once, when its page arrives.

@@ -21,7 +21,7 @@ import { buildReconciliationPdf } from './reconciliation.pdf';
 import { RepeatedCache } from './reconciliation.cache';
 import { MAX_REPEATED, NO_REPEATED, repeatedRecords, type RepeatedRecords } from './reconciliation.records';
 import { figureText, lineLabel, missingReasonText, overallStatus, reconcile, shareRows, type CountedRun, unreadFiles } from './reconciliation.rules';
-import { consultGroups, fixableRuns, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration, sharedRecords, unsolvedTargets } from './reconciliation.store';
+import { UNCOMPARED_TARGETS, consultGroups, fixableRuns, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration, sharedRecords, unsolvedTargets } from './reconciliation.store';
 import {
   RECONCILIATION_TARGETS,
   baseOf,
@@ -47,8 +47,6 @@ const MAX_CANDIDATES = 100;
 const SHARED_BOOKS: readonly ImportTargetKey[] = ['journal_entries', 'opening_balances'];
 /** What the business owes, is owed and spent: without it, it is not whole here. */
 const ACCOUNTING_KINDS: ReadonlySet<string> = new Set<ImportTargetKey>(['expenses', 'receivables_opening', 'payables_opening', 'opening_balances', 'journal_entries', 'wallets_opening', 'layaway_opening']);
-/** Lists with no line of their own: without saying so, «Cuadra» would seem to be also of them. */
-const UNCOMPARED_TARGETS: readonly ImportTargetKey[] = ['suppliers', 'employees'];
 /** Nothing of these stayed in the store. */
 const LEFT_NOTHING = ['cancelled', 'expired', 'failed'];
 
@@ -398,6 +396,7 @@ export class ReconciliationService {
       .filter((target) => !readable.has(target) && every.some((table) => table.target_key === target));
     if (hidden.length > 0) notices.push(`Tu usuario no puede ver ${listed(hidden.map((target) => IMPORT_TARGET_LABELS[target]))}: ${hidden.length === 1 ? 'su total no está' : 'sus totales no están'} aquí.`);
 
+    // Without saying so, «Cuadra» would seem to be also of them.
     const uncompared = UNCOMPARED_TARGETS.filter((target) => tables.some((table) => table.target_key === target));
     if (uncompared.length > 0) {
       const names = listed(uncompared.map((target) => IMPORT_TARGET_LABELS[target]));

@@ -975,7 +975,7 @@ interface RereadAsk {
                           />
                         </ng-template>
                       </app-import-table-editor>
-                      @if (creates() || ignoredColumns() > 0) {
+                      @if (creates() || ignoredColumns().length > 0) {
                         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-xs text-text-secondary md:px-4">
                           @if (creates(); as text) {
                             <div class="min-w-0">
@@ -993,7 +993,7 @@ interface RereadAsk {
                               }
                             </div>
                           }
-                          @if (ignoredColumns() > 0) {
+                          @if (ignoredColumns().length > 0) {
                             <p data-testid="ignored-columns">{{ copy.ignoredColumns(ignoredColumns()) }}</p>
                           }
                           @if (table.target && !review.readOnly()) {
@@ -1933,9 +1933,9 @@ export class ReviewStepComponent {
   });
   readonly ignoredColumns = computed(
     () =>
-      (this.review.columns()?.columns ?? []).filter(
-        (column) => column.field === null && !this.undecided().has(column.column),
-      ).length,
+      (this.review.columns()?.columns ?? []).flatMap((column, index) =>
+        column.field === null && !this.undecided().has(column.column) ? [column.header || this.copy.columnUnnamed(index + 1)] : [],
+      ),
   );
 
   // ─── Document of the table ────────────────────────────────────────────────
@@ -2302,7 +2302,8 @@ export class ReviewStepComponent {
 
   onCells(edit: ImportCellsEdit): void {
     const table = this.review.table();
-    if (table) void this.review.editRow(table.table_id, edit.row, edit.cells);
+    if (!table) return edit.settled?.(false);
+    void this.review.editRow(table.table_id, edit.row, edit.cells).then((saved) => edit.settled?.(saved));
   }
 
   onExcluded(change: { row: ImportReviewRow; excluded: boolean }): void {

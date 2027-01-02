@@ -405,8 +405,8 @@ export const IMPORT_REVIEW_COPY = {
       : names.length === 1
         ? `Nueva: ${listOf(names)} se crea al cargar`
         : `Nuevas: ${listOf(names, true)} se crean al cargar`,
-  ignoredColumns: (n: number): string =>
-    `${plural(n, 'columna no se importa', 'columnas no se importan')}: ${n === 1 ? 'la ves' : 'las ves'} en Columnas`,
+  ignoredColumns: (names: readonly string[]): string =>
+    `${plural(names.length, 'columna no se importa', 'columnas no se importan')}: ${listOf(names)}. ${names.length === 1 ? 'La ves' : 'Las ves'} en Columnas`,
   undecidedColumn: 'Elige qué es',
   exclude: 'Excluir',
   include: 'Incluir',
@@ -419,8 +419,9 @@ export const IMPORT_REVIEW_COPY = {
   editCell: (header: string, row: number): string => `${header}, fila ${row}`,
   gridHelp: 'Muévete con las flechas. Enter corrige la celda y Esc cancela. En «Qué hacer», Enter entra a las opciones, izquierda y derecha las recorren y Esc vuelve. Alt y flecha abajo va al siguiente pendiente',
   saveRow: 'Guardar cambios',
+  rowNotSaved: 'No se guardó. Lo que escribiste sigue aquí: inténtalo de nuevo.',
   emptyCell: 'Sin dato',
-  derived: { sku: 'Usamos el código de barras como SKU', code: 'Usamos el NIT como código del proveedor' } as Readonly<
+  derived: { sku: 'Usamos el código de barras como SKU', code: 'Usamos el NIT como código del proveedor', phone: 'Lo tomamos del celular' } as Readonly<
     Record<string, string>
   >,
   derivedOther: 'Lo tomamos de otro dato de la fila',

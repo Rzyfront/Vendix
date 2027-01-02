@@ -128,6 +128,8 @@ export interface ImportAddedLine {
 export interface ImportCellsEdit {
   row: ImportReviewRow;
   cells: Record<string, string | null>;
+  /** The form waits for it: what the person wrote stays there until it is saved. */
+  settled?: (saved: boolean) => void;
 }
 
 /** Mapped columns and the ones waiting for an answer; what is not imported stays in «Columnas». */

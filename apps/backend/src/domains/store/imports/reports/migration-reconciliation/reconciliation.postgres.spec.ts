@@ -1081,4 +1081,30 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(fixed.status).toBe('match');
     expect(fixed.notices.join(' ')).not.toContain('que no se cargaron');
   });
+
+  it.each([
+    ['suppliers', 'Proveedores', { name: 'Lácteos del Valle', tax_id: '900123456-7' }, { name: 'LACTEOS VALLE SAS', tax_id: '900.123.456' }, { name: 'Lácteos del Valle', tax_id: '800555666' }],
+    ['employees', 'Empleados', { full_name: 'Ana Pérez Gómez', document_number: '52987601' }, { first_name: 'Ana', last_name: 'Pérez', document_number: '52.987.601' }, { full_name: 'Ana Pérez Gómez', document_number: '1018222333' }],
+  ])('QUI-1471 · %s: el que falló y se cargó corregido con otro archivo deja de pedir «Revisar»', async (target, label, failed, corrected, another) => {
+    const store = await createStore();
+    const people = (rows: Row[]): Sheet[] => [{ target: 'products', movement: 'create', rows: [{ name: 'A' }] }, { target, movement: 'create', rows }];
+    const first = await settle(store, people([failed]), { 's1:1': 'applied', 's2:1': 'error' });
+    const pending = `${label} que no se cargaron`;
+    expect((await view(store, first)).notices.join(' ')).toContain(pending);
+
+    // Another one with the same name and another document: the first one is still missing.
+    const other = await settle(store, [{ target, movement: 'create', rows: [another] }], { 's1:1': 'applied' });
+    expect((await as(store, () => report.group(first.public_id, [other.public_id]))).notices.join(' ')).toContain(pending);
+
+    const fixed = await settle(store, [{ target, movement: 'create', rows: [corrected] }], { 's1:1': 'applied' });
+    const both = await as(store, () => report.group(first.public_id, [fixed.public_id]));
+    expect(both.notices.join(' ')).not.toContain('que no se cargaron');
+
+    // What tells them apart is no value of the file, and it goes when the person asks to be erased.
+    const document = String(Object.values(failed)[1]);
+    const kept = async () => (await db().import_row_outcomes.findMany({ where: { run_id: first.run_id, table_key: 's2' } })).map((row: any) => row.record);
+    expect(JSON.stringify(await kept())).not.toContain(document.slice(0, 8));
+    await forgetDocument(db(), store.store_id, [document]);
+    expect((await kept())[0].own).toEqual({ k: [] });
+  });
 });

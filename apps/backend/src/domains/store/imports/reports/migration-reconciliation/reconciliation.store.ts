@@ -28,6 +28,8 @@ const TARGETS: readonly ImportTargetKey[] = [
   'products', 'customers', 'inventory_adjustments', 'org_inventory_adjustments', 'inventory_batches', 'receivables_opening',
   'payables_opening', 'wallets_opening', 'layaway_opening', 'opening_balances', 'journal_entries',
 ];
+/** What the report does not add up: it only says whether some row of theirs is missing. */
+export const UNCOMPARED_TARGETS: readonly ImportTargetKey[] = ['suppliers', 'employees'];
 const LOADED = ['created', 'updated', 'unchanged'];
 /** Not a row of the list, or its stock is the one of another row of the file. */
 const NOT_ITS_OWN: string[] = ['total_row', 'zero_balance', IMPORT_OUTCOME_CODES.stockInBatches, IMPORT_OUTCOME_CODES.batchNotChosen];
@@ -118,6 +120,8 @@ const rowKeys = (secret: RecordKey | null): Prisma.Sql => {
     Prisma.sql`jsonb_build_object('k', to_jsonb(array_remove(ARRAY[${Prisma.join(names)}]::text[], NULL)), 'p', ${fingerprint(secret, party, PART_CHARS)}, 'd', ${fingerprint(secret, date, PART_CHARS)})`;
   return Prisma.sql`CASE s."target_key"
     WHEN 'customers' THEN jsonb_build_object('own', ${keysOf([key('doc:', taxId('document_number')), key('mail:', plain('email')), key('name:', customerName)], taxId('document_number'))})
+    WHEN 'suppliers' THEN jsonb_build_object('own', ${keysOf([key('doc:', taxId('tax_id')), key('code:', plain('code')), key('name:', plain('name'))], taxId('tax_id'))})
+    WHEN 'employees' THEN jsonb_build_object('own', ${keysOf([key('doc:', taxId('document_number')), key('name:', customerName)], taxId('document_number'))})
     WHEN 'products' THEN jsonb_build_object('own', ${keysOf([key('sku:', plain('sku')), key('bar:', plain('barcode')), key('name:', plain('name'))], plain('sku'))},
       'stock', ${keysOf([key('sku:', plain('sku')), Prisma.sql`CASE WHEN ${text('sku')} = '' THEN ${key('name:', size)} END`])})
     WHEN 'receivables_opening' THEN jsonb_build_object('own', ${keysOf([key('', plain('document_number'))], taxId('party_tax_id'), isoDate(text('due_date')))})
@@ -301,6 +305,29 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
 }
 
 /**
+ * Who each row of suppliers and employees is: the report adds nothing up of
+ * them, and it still has to know that one that failed came corrected in
+ * another file ({@link unsolvedTargets}).
+ */
+async function keepWhoTheyAre(tx: Db, run: Run): Promise<void> {
+  const secret = recordKey(run.store_id);
+  if (!secret) return;
+  const store = { store_id: run.store_id };
+  await importScopedExecuteRaw(
+    tx,
+    importScopedSql`UPDATE "import_row_outcomes" o SET "record" = jsonb_strip_nulls(r.keys) || '{"said": {}}'::jsonb
+      FROM (
+        SELECT s."source_id", s."table_key", s."row_number", ${rowKeys(secret)} AS keys FROM (
+          SELECT t."source_id", t."table_key", t."target_key", x."row_number", x."data", NULL::text AS entry_voucher, NULL::text AS entry_on
+          FROM "import_tables" t JOIN "import_staging_rows" x ON x."table_id" = t."id" AND x."run_id" = t."run_id" AND ${tenantSql(store, 'x')}
+          WHERE t."run_id" = ${run.id} AND ${tenantSql(store, 't')} AND t."target_key" = ANY(${[...UNCOMPARED_TARGETS]}::text[])
+        ) s
+      ) r
+      WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."source_id" = r."source_id" AND o."table_key" = r."table_key" AND o."row_number" = r."row_number"`,
+  );
+}
+
+/**
  * What the load left in Vendix, by table and line: its own receipts, read in
  * its transaction.
  */
@@ -418,6 +445,7 @@ async function writeReconciliation(tx: Db, run: Run, step: Step): Promise<void> 
   const [files, loaded] = tables.length
     ? await withoutLoops(tx, async () => [await step(() => fileLines(tx, run)), await step(() => vendixLines(tx, run))] as const)
     : [[], []];
+  await withoutLoops(tx, () => step(() => keepWhoTheyAre(tx, run)));
   const wholes = await wholeTables(tx, run.store_id, tables.map((table) => table.origin_ref), step);
   const totals = new Map<string, string | null>();
   for (const { table_id, retry, target_key, column_map, source_totals, layout_ops, decided_by, staged } of tables) {
@@ -661,7 +689,9 @@ export function retriedFigures(db: Reader, store_id: number, runIds: readonly nu
 
 /**
  * Modules of `tables` with rows that did not load and that no later import of
- * the group brought in: one corrected with «Corregir ahora» is solved.
+ * the group brought in: one corrected with «Corregir ahora» is solved, and so
+ * is the one that came right in another file, known by its document, its code
+ * or its name (never with two different documents).
  */
 export async function unsolvedTargets(db: Reader, store_id: number, runIds: readonly number[], tables: readonly { table_key: string; target_key: string | null }[]): Promise<ImportTargetKey[]> {
   const targets = [...new Set(tables.flatMap((table) => table.target_key ?? []))];
@@ -670,19 +700,27 @@ export async function unsolvedTargets(db: Reader, store_id: number, runIds: read
     db,
     // Each row with the last import that loaded it, in one pass: as an `EXISTS` Postgres goes through all of them for each one.
     importScopedSql`WITH results AS MATERIALIZED (
-        SELECT o."run_id", o."source_id", o."table_key", o."outcome",
+        SELECT o."id", o."run_id", o."source_id", o."table_key", o."outcome", c."sha256", o."record" #> '{own,k}' AS keys, o."record" #>> '{own,p}' AS party,
           MAX(o."run_id") FILTER (WHERE o."outcome" = ANY(${[...LOADED, 'existing']}::text[])) OVER (PARTITION BY c."sha256", o."table_key", o."row_number") AS loaded_in
         FROM "import_row_outcomes" o
         JOIN "import_sources" c ON c."id" = o."source_id" AND c."run_id" = o."run_id"
         WHERE o."run_id" = ANY(${[...runIds]}::int[]) AND ${tenantSql({ store_id }, 'o')}
           AND o."table_key" = ANY(${[...new Set(tables.map((table) => table.table_key))]}::text[])
       ), failed AS MATERIALIZED (
-        SELECT DISTINCT "run_id", "source_id", "table_key" FROM results
-        WHERE "outcome" IN ('error', 'pending') AND COALESCE(loaded_in, 0) < "run_id"
+        SELECT * FROM results WHERE "outcome" IN ('error', 'pending') AND COALESCE(loaded_in, 0) < "run_id"
+      ), known AS MATERIALIZED (
+        SELECT r."id", r."run_id", r."sha256", r.party, r."outcome", k.key, t."target_key"
+        FROM results r JOIN "import_tables" t ON t."run_id" = r."run_id" AND t."source_id" = r."source_id" AND t."table_key" = r."table_key"
+          CROSS JOIN LATERAL jsonb_array_elements_text(r.keys) AS k(key)
+        WHERE t."target_key" = ANY(${targets}::text[]) AND ${tenantSql({ store_id }, 't')}
+      ), elsewhere AS (
+        SELECT DISTINCT f."id" FROM known f
+        JOIN known y ON y.key = f.key AND y."target_key" = f."target_key" AND y."sha256" <> f."sha256" AND y."run_id" >= f."run_id"
+        WHERE f."outcome" IN ('error', 'pending') AND y."outcome" = ANY(${[...LOADED, 'existing']}::text[]) AND (f.party IS NULL OR y.party IS NULL OR f.party = y.party)
       )
       SELECT DISTINCT t."target_key" FROM failed f
       JOIN "import_tables" t ON t."run_id" = f."run_id" AND t."source_id" = f."source_id" AND t."table_key" = f."table_key"
-      WHERE t."target_key" = ANY(${targets}::text[]) AND ${tenantSql({ store_id }, 't')}`,
+      WHERE t."target_key" = ANY(${targets}::text[]) AND ${tenantSql({ store_id }, 't')} AND f."id" NOT IN (SELECT e."id" FROM elsewhere e)`,
   );
   return found.map((row) => row.target_key).sort();
 }
