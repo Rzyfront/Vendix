@@ -74,7 +74,11 @@ export type AIImageGenerationMode =
  * pipe (FB-01), so only the known keys are type-checked, and only when
  * present.
  */
+export const AI_CONTEXT_WINDOW_MIN_TOKENS = 1024;
+export const AI_CONTEXT_WINDOW_MAX_TOKENS = 2_000_000;
+
 export interface AIConfigSettings {
+  context_window_tokens?: number;
   embedding_model?: string;
   dimensions?: number;
   encoding_format?: string;
@@ -116,6 +120,15 @@ export class AIConfigSettingsKeysConstraint
     if (value === undefined || value === null) return true;
     if (typeof value !== 'object' || Array.isArray(value)) return false;
     const settings = value as Record<string, unknown>;
+    if (
+      settings.context_window_tokens !== undefined &&
+      (typeof settings.context_window_tokens !== 'number' ||
+        !Number.isInteger(settings.context_window_tokens) ||
+        settings.context_window_tokens < AI_CONTEXT_WINDOW_MIN_TOKENS ||
+        settings.context_window_tokens > AI_CONTEXT_WINDOW_MAX_TOKENS)
+    ) {
+      return false;
+    }
     if (
       settings.embedding_model !== undefined &&
       !isNonEmptyString(settings.embedding_model, 255)
@@ -163,7 +176,9 @@ export class AIConfigSettingsKeysConstraint
 
   defaultMessage(args: ValidationArguments): string {
     return (
-      `${args.property} has an invalid key: embedding_model and ` +
+      `${args.property} has an invalid key: context_window_tokens must be ` +
+      `an integer between ${AI_CONTEXT_WINDOW_MIN_TOKENS} and ` +
+      `${AI_CONTEXT_WINDOW_MAX_TOKENS}, embedding_model and ` +
       `encoding_format must be non-empty strings, dimensions must be a ` +
       `positive integer, image_generation_mode must be one of ` +
       `${AI_IMAGE_GENERATION_MODES.join(', ')}, image_model must be a ` +

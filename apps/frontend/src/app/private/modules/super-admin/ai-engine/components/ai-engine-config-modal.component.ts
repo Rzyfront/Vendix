@@ -12,9 +12,12 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
+  AbstractControl,
   ReactiveFormsModule,
   FormBuilder,
+  FormControl,
   FormGroup,
+  ValidationErrors,
   Validators,
 } from '@angular/forms';
 import {
@@ -46,6 +49,58 @@ import {
   SelectorComponent,
   SelectorOption,
 } from '../../../../../shared/components/index';
+
+export const CONTEXT_WINDOW_MIN_TOKENS = 1024;
+export const CONTEXT_WINDOW_MAX_TOKENS = 2_000_000;
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 32_768;
+
+function formatTokenCount(value: number): string {
+  return Math.trunc(value)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function parseOptionalInteger(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && Number.isInteger(parsed) ? parsed : null;
+}
+
+function parseOptionalPositiveNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Validates `settings.context_window_tokens`: optional (empty = engine
+ * fallback of 32,768), integer between 1,024 and 2,000,000 tokens.
+ */
+export function contextWindowValidator(
+  control: AbstractControl,
+): ValidationErrors | null {
+  const raw = control.value;
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'string' && raw.trim() === '') return null;
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    return { integer: true };
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || !Number.isInteger(num)) {
+    return { integer: true };
+  }
+  if (num < CONTEXT_WINDOW_MIN_TOKENS) {
+    return { min: { min: CONTEXT_WINDOW_MIN_TOKENS, actual: num } };
+  }
+  if (num > CONTEXT_WINDOW_MAX_TOKENS) {
+    return { max: { max: CONTEXT_WINDOW_MAX_TOKENS, actual: num } };
+  }
+  return null;
+}
 
 /**
  * T5 (R21): the engine prices a call with `settings.pricing` (USD per 1k
@@ -340,25 +395,46 @@ export function applyPricingPerMillion(
           </div>
 
           <!-- Settings Row -->
-          <div class="grid grid-cols-2 gap-4">
-            <app-input
-              formControlName="temperature"
-              label="Temperatura"
-              type="number"
-              placeholder="0.7"
-              [control]="form.get('temperature')"
-              [disabled]="isSubmitting()"
-              helpText="0 = preciso, 2 = creativo"
-            ></app-input>
+          <div class="space-y-2">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <app-input
+                formControlName="temperature"
+                label="Temperatura"
+                type="number"
+                placeholder="0.7"
+                [control]="form.get('temperature')"
+                [disabled]="isSubmitting()"
+                helpText="0 = preciso, 2 = creativo"
+              ></app-input>
 
-            <app-input
-              formControlName="max_tokens"
-              label="Max Tokens"
-              type="number"
-              placeholder="1024"
-              [control]="form.get('max_tokens')"
-              [disabled]="isSubmitting()"
-            ></app-input>
+              <app-input
+                formControlName="max_tokens"
+                label="Max Tokens"
+                type="number"
+                placeholder="1024"
+                [control]="form.get('max_tokens')"
+                [disabled]="isSubmitting()"
+              ></app-input>
+
+              <app-input
+                formControlName="context_window_tokens"
+                label="Ventana de contexto (tokens)"
+                type="number"
+                placeholder="32768"
+                [min]="contextWindowMin"
+                [max]="contextWindowMax"
+                [step]="1"
+                [control]="contextWindowControl"
+                [error]="contextWindowError()"
+                [disabled]="isSubmitting()"
+                helperText="Cuánto contexto puede leer el modelo (entrada + salida). Si se deja vacío, 32.768."
+              ></app-input>
+            </div>
+            @if (maxTokensWarning(); as warning) {
+              <p class="text-xs text-amber-600" role="alert">
+                {{ warning }}
+              </p>
+            }
           </div>
 
           <!-- Precio por modelo (T5, R21): respaldo cuando el proveedor no informa el costo -->
@@ -636,6 +712,46 @@ export class AIEngineConfigModalComponent implements OnChanges {
   private currentTurnDetection = signal<string>('');
   private extraCapabilities = signal<AIModelType[]>([]);
 
+  protected readonly contextWindowMin = CONTEXT_WINDOW_MIN_TOKENS;
+  protected readonly contextWindowMax = CONTEXT_WINDOW_MAX_TOKENS;
+  private readonly contextWindowRaw = signal<unknown>(null);
+  private readonly contextWindowErrors = signal<ValidationErrors | null>(null);
+  private readonly maxTokensRaw = signal<unknown>(null);
+
+  readonly contextWindowError = computed<string>(() => {
+    const errors = this.contextWindowErrors();
+    if (!errors) return '';
+    if (errors['integer']) {
+      return 'Debe ser un número entero.';
+    }
+    if (errors['min']) {
+      return `Debe ser al menos ${formatTokenCount(CONTEXT_WINDOW_MIN_TOKENS)} tokens.`;
+    }
+    if (errors['max']) {
+      return `No puede superar ${formatTokenCount(CONTEXT_WINDOW_MAX_TOKENS)} tokens.`;
+    }
+    return 'El valor es inválido.';
+  });
+
+  readonly maxTokensWarning = computed<string | null>(() => {
+    if (this.contextWindowErrors()) return null;
+    const maxTokens = parseOptionalPositiveNumber(this.maxTokensRaw());
+    if (maxTokens === null) return null;
+    const configuredWindow = parseOptionalInteger(this.contextWindowRaw());
+    const effectiveWindow = configuredWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+    if (maxTokens < effectiveWindow) return null;
+    if (configuredWindow === null) {
+      return `Max Tokens (${formatTokenCount(maxTokens)}) es mayor o igual que la ventana de contexto por defecto (${formatTokenCount(DEFAULT_CONTEXT_WINDOW_TOKENS)}). Configura una ventana mayor o reduce Max Tokens.`;
+    }
+    return `Max Tokens (${formatTokenCount(maxTokens)}) es mayor o igual que la ventana de contexto (${formatTokenCount(configuredWindow)}). Deja margen para la entrada o reduce Max Tokens.`;
+  });
+
+  get contextWindowControl(): FormControl<number | string | null> {
+    return this.form.get('context_window_tokens') as FormControl<
+      number | string | null
+    >;
+  }
+
   isAudio = computed(() => this.currentModelType() === 'audio');
   isSpeech = computed(
     () =>
@@ -685,6 +801,10 @@ export class AIEngineConfigModalComponent implements OnChanges {
     saved_key: [''],
     temperature: [null],
     max_tokens: [null],
+    context_window_tokens: [
+      null as number | string | null,
+      [contextWindowValidator],
+    ],
     price_input_per_m: [null as number | null, [Validators.min(0)]],
     price_output_per_m: [null as number | null, [Validators.min(0)]],
     price_speech_per_m: [null as number | null, [Validators.min(0)]],
@@ -708,6 +828,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
     this.form.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((value) => {
+        this.syncTokenSignals();
         if (value.saved_key !== this.savedKeyId()) {
           this.savedKeyId.set(value.saved_key || '');
           this.chosenKeyId = this.savedKeyId();
@@ -883,6 +1004,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
         api_key_ref: '',
         temperature: c.settings?.temperature ?? null,
         max_tokens: c.settings?.maxTokens ?? null,
+        context_window_tokens: c.settings?.context_window_tokens ?? null,
         ...pricingPerMillion(c.settings),
         is_default: c.is_default,
         is_active: c.is_active,
@@ -893,6 +1015,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
       });
       this.syncExtraCapabilities(c);
       this.syncAudioSignals();
+      this.syncTokenSignals();
     } else if (this.isOpen() && this.prefill()) {
       const p = this.prefill()!;
       this.form.patchValue({
@@ -906,6 +1029,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
         api_key_ref: '',
         temperature: p.settings?.temperature ?? null,
         max_tokens: p.settings?.maxTokens ?? null,
+        context_window_tokens: p.settings?.context_window_tokens ?? null,
         ...pricingPerMillion(p.settings),
         is_default: false,
         is_active: p.is_active,
@@ -916,6 +1040,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
       });
       this.syncExtraCapabilities(p);
       this.syncAudioSignals();
+      this.syncTokenSignals();
     } else if (this.isOpen() && !this.config()) {
       this.resetForm();
     }
@@ -937,6 +1062,12 @@ export class AIEngineConfigModalComponent implements OnChanges {
       settings['maxTokens'] = Number(raw.max_tokens);
     } else {
       delete settings['maxTokens'];
+    }
+    const contextWindow = parseOptionalInteger(raw.context_window_tokens);
+    if (contextWindow !== null) {
+      settings['context_window_tokens'] = contextWindow;
+    } else {
+      delete settings['context_window_tokens'];
     }
     applyPricingPerMillion(
       settings,
@@ -1002,6 +1133,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
       saved_key: '',
       temperature: null,
       max_tokens: null,
+      context_window_tokens: null,
       price_input_per_m: null,
       price_output_per_m: null,
       price_speech_per_m: null,
@@ -1024,6 +1156,14 @@ export class AIEngineConfigModalComponent implements OnChanges {
     this.modelOptions.set([]);
     this.extraCapabilities.set([]);
     this.syncAudioSignals();
+    this.syncTokenSignals();
+  }
+
+  private syncTokenSignals(): void {
+    const contextCtrl = this.form.get('context_window_tokens');
+    this.contextWindowRaw.set(contextCtrl?.value ?? null);
+    this.contextWindowErrors.set(contextCtrl?.errors ?? null);
+    this.maxTokensRaw.set(this.form.get('max_tokens')?.value ?? null);
   }
 
   /**
