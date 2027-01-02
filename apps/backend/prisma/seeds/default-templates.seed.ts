@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { VENDIX_BRAND_COLORS } from '../../src/common/constants/vendix-brand-colors';
 import { getPrismaClient } from './shared/client';
 
 /**
@@ -111,9 +112,9 @@ export async function seedDefaultTemplates(prisma?: PrismaClient) {
           logo_url: null,
           favicon_url: null,
           colores: {
-            primary_color: '#3B82F6',
-            secondary_color: '#10B981',
-            accent_color: '#F59E0B',
+            primary_color: VENDIX_BRAND_COLORS.primary,
+            secondary_color: VENDIX_BRAND_COLORS.secondary,
+            accent_color: VENDIX_BRAND_COLORS.accent,
           },
         },
         general: {

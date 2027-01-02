@@ -53,6 +53,15 @@ describe('StoreCreateModalComponent · slug derivado del nombre (QUI-1003)', () 
     expect(cmp.storeForm.get('slug')).toBeNull();
   });
 
+  it('la vista previa elige letra legible sobre cada color', () => {
+    const cmp = setup();
+
+    expect(cmp.labelOn('#29EC71', '#29EC71')).toBe('#0F172A');
+    expect(cmp.labelOn('#092D20', '#092D20')).toBe('#FFFFFF');
+    // Mientras se escribe un color a medias se usa el de respaldo.
+    expect(cmp.labelOn('#29E', '#092D20')).toBe('#FFFFFF');
+  });
+
   it('con sólo el nombre (con tildes) el formulario es válido y no verifica ningún slug', () => {
     const cmp = setup();
 

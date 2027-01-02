@@ -225,8 +225,9 @@
   --color-text-primary: #182334;
   --color-text-secondary: #4a5a70;
   --color-text-muted: #a8b4c5;
-  /* Blanco sobre el verde Vendix da 1.6:1; el verde ejecutivo, 9.5:1. */
-  --color-text-on-primary: #092d20;
+  /* Blanco sobre el verde Vendix da 1.6:1; el verde ejecutivo, 9.5:1. Con otra
+     marca, la letra que ThemeService calculó para ella (también en la web comercial). */
+  --color-text-on-primary: var(--readable-on-primary, #092d20);
   --color-text-on-secondary: #ffffff;
   --vx-on-secondary: var(--color-text-on-secondary);
   /* Example for text on primary buttons */

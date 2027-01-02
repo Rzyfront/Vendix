@@ -27,7 +27,7 @@ import { AuthFacade } from './auth.facade';
 describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229)', () => {
   function setup(
     authService: Partial<AuthService> = {},
-    { isVendixDomain = true, applyBranding = (): void => undefined } = {},
+    { isVendixDomain = true, applyBranding = (): void => undefined, domainConfig = null as unknown } = {},
   ) {
     localStorage.removeItem('vendix_auth_state');
     const actions$ = new Subject<Action>();
@@ -42,14 +42,14 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
         { provide: ToastService, useValue: { error: () => undefined } },
         {
           provide: TenantFacade,
-          useValue: { isVendixDomain$: of(isVendixDomain), domainConfig$: of(null) },
+          useValue: { isVendixDomain$: of(isVendixDomain), domainConfig$: of(domainConfig) },
         },
         { provide: NavigationService, useValue: {} },
         { provide: ConfigFacade, useValue: {} },
         { provide: AuthFacade, useValue: { user: signal(null) } },
         { provide: AppConfigService, useValue: {} },
         { provide: ThemeService, useValue: { applyThemePreferences: () => undefined, applyBranding } },
-        { provide: ManifestService, useValue: {} },
+        { provide: ManifestService, useValue: { applyManifest: () => undefined } },
         { provide: OnboardingWizardService, useValue: {} },
         { provide: TokenRefreshTimerService, useValue: {} },
         { provide: PlanIntentRedirectService, useValue: {} },
@@ -103,6 +103,30 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
         muted: VENDIX_BRAND_COLORS.textMuted,
       },
     });
+    sub.unsubscribe();
+  });
+
+  it('al guardar un ajuste, el fondo y los textos propios del dominio se conservan', () => {
+    const applyBranding = jasmine.createSpy('applyBranding');
+    const { actions$, effects } = setup({}, {
+      isVendixDomain: false,
+      applyBranding,
+      domainConfig: {
+        customConfig: { branding: { background_color: '#F4F4F4', text_color: '#222222' } },
+      },
+    });
+    const sub = effects.applyBrandingFromStoreSettings$.subscribe();
+
+    actions$.next({
+      type: AuthActions.updateStoreSettingsSuccess.type,
+      store_settings: { app: { primary_color: '#123456', secondary_color: '#654321' } },
+    } as Action);
+
+    const { colors } = applyBranding.calls.mostRecent().args[0];
+    expect(colors.primary).toBe('#123456');
+    expect(colors.background).toBe('#F4F4F4');
+    expect(colors.text.primary).toBe('#222222');
+    expect(colors.surface).toBe(VENDIX_BRAND_COLORS.surface);
     sub.unsubscribe();
   });
 

@@ -131,6 +131,18 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
     expect(inline('--readable-on-primary').toUpperCase()).toBe('#FFFFFF');
   });
 
+  for (const brand of ['#29EC71', '#2F6F4E', '#1E1B4B']) {
+    it(`página comercial: la letra sobre ${brand} se lee`, async () => {
+      document.documentElement.setAttribute('data-ui-marketing', '');
+      service.applyMode('light', false);
+      await service.applyBranding(branding(brand));
+
+      expect(
+        ColorUtils.contrastRatio(computed('--color-text-on-primary'), computed('--color-primary')),
+      ).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+
   it('recalcula al cambiar de marca, sin arrastrar el tono anterior', async () => {
     service.applyMode('light', false);
     await service.applyBranding(branding('#FACC15'));

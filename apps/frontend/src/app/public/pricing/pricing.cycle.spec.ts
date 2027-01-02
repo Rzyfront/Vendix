@@ -58,6 +58,15 @@ describe('PricingComponent billing cycles (SEO-OPS-18)', () => {
     expect(text).not.toContain('COP969,000');
   });
 
+  it('la opción elegida lleva letra legible sobre el verde, no blanca', () => {
+    const selected = (fixture.nativeElement as HTMLElement).querySelectorAll('[role="tab"][aria-selected="true"]');
+    expect(selected.length).toBe(2);
+    selected.forEach((tab) => {
+      expect(tab.classList).toContain('text-[var(--color-text-on-primary)]');
+      expect(tab.classList).not.toContain('text-white');
+    });
+  });
+
   it('dice la moneda y la prueba sin tarjeta', () => {
     const terms = (fixture.nativeElement as HTMLElement).querySelector('[data-testid="pricing-terms"]');
     expect(terms?.textContent).toContain('pesos colombianos (COP)');

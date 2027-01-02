@@ -518,7 +518,7 @@ export class WelcomeStepComponent implements OnInit {
   // --- State signals ---
   readonly primaryColor = signal('#29EC71');
   readonly secondaryColor = signal('#092D20');
-  readonly accentColor = signal('#06b6d4');
+  readonly accentColor = signal('#97FFC6');
 
   /** Currently selected business type (for two-step selection UX) */
   selectedType: 'STORE' | 'ORGANIZATION' | null = null;
@@ -537,7 +537,7 @@ export class WelcomeStepComponent implements OnInit {
           // Usar colores del branding dinámico si existen, sino usar los de Vendix
           this.primaryColor.set(config.branding.colors.primary || '#29EC71');
           this.secondaryColor.set(config.branding.colors.secondary || '#092D20');
-          this.accentColor.set(config.branding.colors.accent || '#06b6d4');
+          this.accentColor.set(config.branding.colors.accent || '#97FFC6');
         }
       });
   }

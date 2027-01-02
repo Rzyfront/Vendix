@@ -802,18 +802,20 @@ export class AuthEffects {
           if (!storeSettings?.app) return;
 
           const app = storeSettings.app;
+          // Fondo y textos con los que cargó el dominio: los mismos que tras recargar.
+          const loaded = domainConfig?.customConfig?.branding;
           this.themeService.applyBranding({
             logo: { url: app.logo_url || '', alt: app.name || 'Store' },
             colors: {
               primary: app.primary_color,
               secondary: app.secondary_color,
               accent: app.accent_color || VENDIX_BRAND_COLORS.accent,
-              background: VENDIX_BRAND_COLORS.background,
-              surface: VENDIX_BRAND_COLORS.surface,
+              background: loaded?.background_color || VENDIX_BRAND_COLORS.background,
+              surface: loaded?.surface_color || VENDIX_BRAND_COLORS.surface,
               text: {
-                primary: VENDIX_BRAND_COLORS.text,
-                secondary: VENDIX_BRAND_COLORS.textSecondary,
-                muted: VENDIX_BRAND_COLORS.textMuted,
+                primary: loaded?.text_color || VENDIX_BRAND_COLORS.text,
+                secondary: loaded?.text_secondary_color || VENDIX_BRAND_COLORS.textSecondary,
+                muted: loaded?.text_muted_color || VENDIX_BRAND_COLORS.textMuted,
               },
             },
             fonts: { primary: 'Inter' },

@@ -36,6 +36,7 @@ import {
   ToggleComponent,
   TooltipComponent,
 } from '../../../../../shared/components/index';
+import { VENDIX_BRAND_COLORS } from '../../../../../core/constants/vendix-brand-colors';
 import { ToastService } from '../../../../../shared/components/index';
 import { ImageUploadService } from '../../../../../shared/services/image-upload.service';
 import { dataUrlToFile } from '../../../../../shared/utils/data-url.util';
@@ -142,9 +143,9 @@ export class OrganizationEditModalComponent {
 
   /** Live preview values for the branding tab — update as the user types. */
   readonly logoPreviewUrl = signal<string | null>(null);
-  readonly brandPrimary = signal<string>('#1A2B3C');
-  readonly brandSecondary = signal<string>('#7C3AED');
-  readonly brandAccent = signal<string>('#F59E0B');
+  readonly brandPrimary = signal<string>(VENDIX_BRAND_COLORS.primary);
+  readonly brandSecondary = signal<string>(VENDIX_BRAND_COLORS.secondary);
+  readonly brandAccent = signal<string>(VENDIX_BRAND_COLORS.accent);
 
   /** Logo upload flow — visibility of the image-source-modal. */
   readonly logoModalOpen = signal<boolean>(false);
@@ -467,9 +468,9 @@ export class OrganizationEditModalComponent {
     // Seed the live-preview signals so the brand card and slug preview are
     // correct on the very first render (without waiting for the user to type).
     this.logoPreviewUrl.set(logoUrl);
-    this.brandPrimary.set(colorPrimary ?? '#1A2B3C');
-    this.brandSecondary.set(colorSecondary ?? '#7C3AED');
-    this.brandAccent.set(colorAccent ?? '#F59E0B');
+    this.brandPrimary.set(colorPrimary ?? VENDIX_BRAND_COLORS.primary);
+    this.brandSecondary.set(colorSecondary ?? VENDIX_BRAND_COLORS.secondary);
+    this.brandAccent.set(colorAccent ?? VENDIX_BRAND_COLORS.accent);
     this.slugPreviewUrl.set((detail.slug ?? '').trim());
     this.formDirty.set(false);
 
@@ -556,9 +557,9 @@ export class OrganizationEditModalComponent {
     // Clear the live-preview signals so a future open starts from the
     // default placeholders rather than lingering values.
     this.logoPreviewUrl.set(null);
-    this.brandPrimary.set('#1A2B3C');
-    this.brandSecondary.set('#7C3AED');
-    this.brandAccent.set('#F59E0B');
+    this.brandPrimary.set(VENDIX_BRAND_COLORS.primary);
+    this.brandSecondary.set(VENDIX_BRAND_COLORS.secondary);
+    this.brandAccent.set(VENDIX_BRAND_COLORS.accent);
     this.slugPreviewUrl.set('');
     this.formDirty.set(false);
     this.partnerExpanded.set(false);
