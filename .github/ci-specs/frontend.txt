@@ -1126,6 +1126,7 @@
 **/workflows/editor/components/trigger-whatsapp-config.component.spec.ts
 **/workflows/editor/components/variable-picker/variable-picker.utils.spec.ts
 **/workflows/editor/components/vex-flow-chat-panel.component.spec.ts
+**/workflows/editor/editor-panels.spec.ts
 **/workflows/editor/workflow-editor-triggers.utils.spec.ts
 **/workflows/editor/workflow-editor.store.spec.ts
 **/workflows/editor/workflow-editor.utils.spec.ts

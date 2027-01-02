@@ -4,6 +4,8 @@
  * rail. The choice is a per-viewer convenience kept in localStorage.
  */
 
+import type { WorkflowStageType } from '../../../../../shared/workflows/contract/workflow-contract';
+
 export type EditorPanel = 'stages' | 'properties' | 'library';
 
 export const PANEL_PREFS_KEY = 'vendix_workflow_editor_panels';
@@ -28,6 +30,24 @@ export function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
   } catch {
     // Storage blocked (private mode): the toggle still works for this visit.
   }
+}
+
+/**
+ * Classes of the properties column. The AI stages (QUI-1557) get a 600 px
+ * panel, because their tools need the room; every other stage, and a trigger
+ * opened from the canvas, keeps 384 px. Below `xl` the AI panel also stays at
+ * 384 px: at 600 px it would leave no room for the route view.
+ */
+export function propertiesPanelClassFor(panel: {
+  vexOpen: boolean;
+  collapsed: boolean;
+  triggerOpen: boolean;
+  stageType: WorkflowStageType | undefined;
+}): string {
+  if (panel.vexOpen) return 'hidden';
+  if (panel.collapsed) return 'lg:hidden';
+  const aiStage = !panel.triggerOpen && (panel.stageType === 'ai' || panel.stageType === 'ai_agent');
+  return aiStage ? 'lg:w-96 xl:w-panel-wide lg:shrink-0' : 'lg:w-96 lg:shrink-0';
 }
 
 /** `.panel-toggle` (fold button) and `.panel-rail` (folded panel) of the editor side panels. */

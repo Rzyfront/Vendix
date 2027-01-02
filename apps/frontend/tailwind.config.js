@@ -271,6 +271,10 @@ module.exports = {
         card: 'var(--radius-card)',
         input: 'var(--radius-input)',
       },
+      width: {
+        // Panel lateral ancho: configuración de los pasos de IA en el editor de flujos.
+        'panel-wide': '37.5rem' /* 600px */,
+      },
       boxShadow: {
         // Soft UI: realce mínimo de controles. Antes `shadow-2xs` no emitía nada (es de Tailwind v4).
         '2xs': 'var(--shadow-2xs)',
