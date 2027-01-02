@@ -572,6 +572,25 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
       expect(text(byId('archive-count'))).toBe('1 venta encontrada');
     });
 
+    it('«2023» trae la factura 2023, dice que se buscó por número y deja ver las del año', async () => {
+      await open();
+      expect(text(byId('archive-read-as'))).toBe('');
+      await type('2023');
+      await answerTo({ number: '2023' }, [entry()]);
+      expect(text(byId('archive-read-as'))).toBe('Buscamos «2023» por número');
+      button('Buscar por año')!.click();
+      await painted();
+      await answerTo({ date_from: '2023-01-01', date_to: '2023-12-31' }, [entry(), entry({ row_number: 13 })]);
+      expect(text(byId('archive-read-as'))).toBe('Buscamos «2023» por año');
+      expect(button('Buscar por número')).toBeDefined();
+      // Another search starts again by the first meaning.
+      await type('52123456');
+      await answerTo({ number: '52123456' }, []);
+      await answerTo({ document: '52123456' }, []);
+      expect(text(byId('archive-read-as'))).toBe('Buscamos «52123456» por número y documento');
+      expect(button('Buscar por año')).toBeUndefined();
+    });
+
     it('con «Filtrar» en 2024, escribir «2023» no trae filas de 2023 y dice por qué', async () => {
       await open();
       await filterBy('2024-01-01', '2024-12-31');

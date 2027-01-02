@@ -81,6 +81,9 @@ const SYSTEMS: Readonly<Record<string, string>> = {
   vendix_template: 'Plantilla de Vendix',
 };
 
+const WAYS = { number: 'número', document: 'documento', name: 'nombre', date: 'fecha', year: 'año' } as const;
+type ImportArchiveWay = keyof typeof WAYS;
+
 /** Screen «Datos del sistema anterior» (ODD §18.5). */
 export const IMPORT_ARCHIVE_COPY = {
   title: 'Datos del sistema anterior',
@@ -100,6 +103,10 @@ export const IMPORT_ARCHIVE_COPY = {
     const found = searched ? ` ${total === 1 ? copy.found_one : copy.found_many}` : '';
     return `${importThousands(total)} ${noun}${found}`;
   },
+  /** How what was typed was looked for: the box does not ask which. */
+  readAs: (typed: string, ways: readonly ImportArchiveWay[]): string =>
+    `Buscamos «${typed}» por ${ways.map((way) => WAYS[way]).join(', ').replace(/, ([^,]*)$/, ' y $1')}`,
+  searchAs: (way: ImportArchiveWay): string => `Buscar por ${WAYS[way]}`,
   colDate: 'Fecha',
   colTotal: 'Total',
   colState: 'Estado',

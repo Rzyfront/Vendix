@@ -332,6 +332,22 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     expect(document.activeElement).toBe(cell(1, 2));
   });
 
+  it('si la fila se va con su filtro mientras se escribe, lo escrito se guarda una sola vez', async () => {
+    show([broken, importRowFixture(4)]);
+    cell(1, 2).focus();
+    await press('Enter');
+    const box = fixture.nativeElement.querySelector('[data-editor]') as HTMLInputElement;
+    box.value = 'SKU-9';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.componentRef.setInput('page', importRowsFixture([importRowFixture(4)]));
+    fixture.detectChanges();
+    await settle();
+    expect(edits.length).toBe(1);
+    expect(edits[0].row.row_ref).toBe(broken.row_ref);
+    expect(edits[0].cells).toEqual({ '1': 'SKU-9' });
+    expect(fixture.nativeElement.querySelector('[data-editor]')).toBeNull();
+  });
+
   it('si la persona pulsa un lugar vacío, la siguiente lectura no le devuelve el foco a la celda', async () => {
     show([importRowFixture(2), importRowFixture(3)]);
     cell(1, 1).focus();

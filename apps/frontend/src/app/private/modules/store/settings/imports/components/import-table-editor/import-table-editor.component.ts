@@ -45,7 +45,8 @@ const ROWS_MIN_HEIGHT = 288;
 const ROWS_GAP = 16;
 
 interface EditingCell {
-  row_ref: string;
+  /** The row itself: what was typed is saved even when it has left the page. */
+  row: ImportReviewRow;
   column: string;
   value: string;
   /** What the cell had when it opened: its row may be saved meanwhile. */
@@ -522,8 +523,11 @@ export class ImportTableEditorComponent {
       onCleanup(() => observer.disconnect());
     });
     effect(() => {
-      this.lines();
+      const lines = this.lines();
       untracked(() => {
+        // The row left with its filter while it was being written, and its box with it: nobody else would save it.
+        const ref = this.editing()?.row.row_ref;
+        if (ref !== undefined && !lines.some((line) => line.row.row_ref === ref)) this.commit(false);
         // The row being looked at may have left with its filter: its place keeps the focus.
         if (!this.focusInside) return;
         afterNextRender(
@@ -571,12 +575,12 @@ export class ImportTableEditorComponent {
 
   isEditing(line: ImportEditorRow, cell: ImportEditorCell): boolean {
     const editing = this.editing();
-    return editing?.row_ref === line.row.row_ref && editing.column === cell.column.ref;
+    return editing?.row.row_ref === line.row.row_ref && editing.column === cell.column.ref;
   }
 
   startEdit(line: ImportEditorRow, cell: ImportEditorCell): void {
     if (!this.editable(line, cell) || this.isEditing(line, cell)) return;
-    this.editing.set({ row_ref: line.row.row_ref, column: cell.column.ref, value: cell.value, before: cell.value });
+    this.editing.set({ row: line.row, column: cell.column.ref, value: cell.value, before: cell.value });
     this.afterRender(() => {
       const editor = this.host.nativeElement.querySelector<HTMLInputElement>('[data-editor]');
       editor?.focus();
@@ -595,9 +599,8 @@ export class ImportTableEditorComponent {
     if (!editing) return;
     this.editing.set(null);
     if (refocus) this.afterRender(() => this.focusActive());
-    const line = this.lines().find((entry) => entry.row.row_ref === editing.row_ref);
-    if (line && editing.value !== editing.before) {
-      this.cellsEdited.emit({ row: line.row, cells: { [editing.column]: editing.value } });
+    if (editing.value !== editing.before) {
+      this.cellsEdited.emit({ row: editing.row, cells: { [editing.column]: editing.value } });
     }
   }
 

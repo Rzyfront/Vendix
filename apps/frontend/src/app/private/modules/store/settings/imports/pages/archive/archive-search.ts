@@ -35,6 +35,17 @@ export function archiveSearchWithin(filters: ImportArchiveFilter, search: Import
   return { ...filters, ...search, ...(from ? { date_from: from } : {}), ...(to ? { date_to: to } : {}) };
 }
 
+/** How one meaning is called on the screen. */
+export type ArchiveWay = 'number' | 'document' | 'name' | 'date' | 'year';
+
+export function archiveWayOf(search: ImportArchiveFilter): ArchiveWay | null {
+  if (search.number) return 'number';
+  if (search.document) return 'document';
+  if (search.name) return 'name';
+  if (!search.date_from) return null;
+  return search.date_from === search.date_to ? 'date' : 'year';
+}
+
 /**
  * What the only search box may mean, in the order it is tried: the person
  * writes a number, a document, a name or a date and does not say which.

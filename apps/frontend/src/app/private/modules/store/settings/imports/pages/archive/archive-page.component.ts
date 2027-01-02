@@ -52,7 +52,7 @@ import { ImportArchiveImportNowComponent } from './archive-import-now.component'
 import { ImportArchiveRowModalComponent } from './archive-row-modal.component';
 import { ImportArchivePersonModalComponent } from './erasure/archive-person-modal.component';
 import { IMPORT_ERASURE_COPY } from './erasure/archive-erasure.copy';
-import { archiveSearchWithin, archiveSearchesOf, isArchiveDocument } from './archive-search';
+import { archiveSearchWithin, archiveSearchesOf, archiveWayOf, isArchiveDocument } from './archive-search';
 
 /** A row ready to paint: never a code of the server. */
 export interface ImportArchiveItem {
@@ -71,12 +71,14 @@ export interface ImportArchiveItem {
 }
 
 interface Found {
+  /** How what was typed was read, without what was chosen in «Filtrar». */
+  search: ImportArchiveFilter;
   filter: ImportArchiveFilter;
   page: ImportArchivePage;
 }
 
 /** One meaning of what was typed: what it brought, or why it could not be looked for. */
-type Tried = Found | { filter: ImportArchiveFilter; refused: string };
+type Tried = Found | { search: ImportArchiveFilter; refused: string };
 
 /** So many files are offered to import over the list; the rest, in «Descargar». */
 const IMPORTABLE_SHOWN = 3;
@@ -214,6 +216,16 @@ const IMPORTABLE_SHOWN = 3;
               <p class="text-sm text-text-secondary" role="status" aria-live="polite" data-testid="archive-count">
                 {{ loading() ? copy.searching : total() === null ? '' : copy.count(kind(), total()!, searched()) }}
               </p>
+              <p class="text-sm text-text-secondary" aria-live="polite" data-testid="archive-read-as">{{ readAsText() }}</p>
+              @for (other of otherWays(); track other.label) {
+                <button
+                  type="button"
+                  class="min-h-8 rounded-md text-sm font-semibold text-primary-on-tint underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                  (click)="searchAs(other.search)"
+                >
+                  {{ other.label }}
+                </button>
+              }
               @if (hasFilters()) {
                 <button
                   type="button"
@@ -433,6 +445,24 @@ export class ImportArchivePageComponent {
   private readonly entries = signal<readonly ImportArchiveListEntry[]>([]);
   /** The meaning of the search that is on the screen: «Ver más» and the Excel go on with it. */
   readonly shownFilter = signal<ImportArchiveFilter>({});
+  /** The meaning the person asked for, when the first one was not it. */
+  private readonly meaning = signal<ImportArchiveFilter | null>(null);
+  /** The meanings that were looked for to get to what is on the screen. */
+  private readonly readAs = signal<readonly ImportArchiveFilter[]>([]);
+  /** «Buscamos «2023» por número»: the box does not ask which, so the page says it. */
+  readonly readAsText = computed(() => {
+    const ways = this.readAs().flatMap((search) => archiveWayOf(search) ?? []);
+    return ways.length ? this.copy.readAs(this.typed().trim(), ways) : '';
+  });
+  /** What else it may have meant, still to be looked for. */
+  readonly otherWays = computed(() => {
+    const read = this.readAs().map(archiveWayOf);
+    if (!read.some(Boolean)) return [];
+    return archiveSearchesOf(this.typed()).flatMap((search) => {
+      const way = archiveWayOf(search);
+      return way && !read.includes(way) && archiveSearchWithin(this.filters(), search) ? [{ search, label: this.copy.searchAs(way) }] : [];
+    });
+  });
   readonly total = signal<number | null>(null);
   readonly cursor = signal<string | null>(null);
   readonly notice = signal('');
@@ -588,6 +618,7 @@ export class ImportArchivePageComponent {
     this.setsRequest?.unsubscribe();
     this.kind.set('');
     this.typed.set('');
+    this.meaning.set(null);
     this.filters.set({});
     this.loadKinds();
   }
@@ -605,6 +636,13 @@ export class ImportArchivePageComponent {
   onSearch(text: string): void {
     if (text === this.typed()) return;
     this.typed.set(text);
+    this.meaning.set(null);
+    this.load();
+  }
+
+  /** «2023» brought an invoice, and the person wanted the year. */
+  searchAs(search: ImportArchiveFilter): void {
+    this.meaning.set(search);
     this.load();
   }
 
@@ -618,6 +656,7 @@ export class ImportArchivePageComponent {
   clearAll(): void {
     this.box()?.clearInput();
     this.typed.set('');
+    this.meaning.set(null);
     this.applyFilters({});
   }
 
@@ -632,8 +671,10 @@ export class ImportArchivePageComponent {
     this.cursor.set(null);
     this.total.set(null);
     this.shownFilter.set({});
+    this.readAs.set([]);
     this.unanswered.set(false);
-    this.request = from(archiveSearchesOf(this.typed()))
+    const meaning = this.meaning();
+    this.request = from(meaning ? [meaning] : archiveSearchesOf(this.typed()))
       .pipe(
         concatMap((search) => this.attempt(search)),
         takeWhile((tried) => !('page' in tried) || tried.page.rows.length === 0, true),
@@ -683,7 +724,8 @@ export class ImportArchivePageComponent {
     void this.router.navigate([IMPORTS_BASE_ROUTE, 'new']);
   }
 
-  private show({ filter, page }: Found): void {
+  private show({ search, filter, page }: Found): void {
+    this.readAs.set([search]);
     this.shownFilter.set(filter);
     this.entries.set(page.rows);
     this.cursor.set(page.next_cursor);
@@ -695,11 +737,12 @@ export class ImportArchivePageComponent {
   private showNothing(tried: readonly Tried[], first?: Found): void {
     if (first) this.show(first);
     else this.total.set(0);
+    this.readAs.set(tried.flatMap((one) => ('page' in one ? [one.search] : [])));
     this.unanswered.set(!first);
     const said = tried.map((one) => {
       if ('page' in one) return one.page.notice;
       // Half a document is only worth saying when nothing else could be looked for.
-      return !first || one.filter.name || one.filter.date_from ? one.refused : null;
+      return !first || one.search.name || one.search.date_from ? one.refused : null;
     });
     this.notice.set([...new Set(said.filter(Boolean))].join(' '));
   }
@@ -707,12 +750,12 @@ export class ImportArchivePageComponent {
   /** A meaning the server refuses (half a document) is not the end: the next one is tried. */
   private attempt(search: ImportArchiveFilter): Observable<Tried> {
     const filter = archiveSearchWithin(this.filters(), search);
-    if (!filter) return of({ filter: search, refused: this.copy.notFoundPeriod(this.typed().trim(), this.period()) });
+    if (!filter) return of({ search, refused: this.copy.notFoundPeriod(this.typed().trim(), this.period()) });
     return this.api.search(this.kind(), filter).pipe(
-      map((page): Tried => ({ filter, page })),
+      map((page): Tried => ({ search, filter, page })),
       catchError((error: { status?: number }) =>
         error?.status === 400
-          ? from(archiveErrorText(error, this.copy.searchError)).pipe(map((refused): Tried => ({ filter: search, refused })))
+          ? from(archiveErrorText(error, this.copy.searchError)).pipe(map((refused): Tried => ({ search, refused })))
           : throwError(() => error),
       ),
     );
