@@ -62,6 +62,7 @@ import { combineLatest } from 'rxjs';
 import { map, distinctUntilChanged, skip, switchMap, filter, startWith } from 'rxjs/operators';
 import { HoverCardComponent } from '../../../shared/components/hover-card/hover-card.component';
 import { canManageSubscription } from '../../../core/guards/subscription-management.guard';
+import { GiftNoticeComponent } from '../../modules/store/subscription/components/gift-notice/gift-notice.component';
 import { PlanChipCardComponent } from './plan-chip-card/plan-chip-card.component';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
@@ -94,6 +95,7 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
     SettingsSectionsModalComponent,
     HoverCardComponent,
     PlanChipCardComponent,
+    GiftNoticeComponent,
   ],
   template: `
     <div class="admin-layout-shell flex">
@@ -185,6 +187,9 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
                     }}</span>
                     @if (hasPendingChange()) {
                       <span class="pending-plan-label">Cambio pendiente</span>
+                    }
+                    @if (giftPlanName(); as gift) {
+                      <span class="gift-plan-label">Regalo: {{ gift }}</span>
                     }
                   </div>
                 </div>
@@ -307,6 +312,17 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
     @if (attendanceEnabled() && currentStoreId(); as storeId) {
       @defer (on idle) {
         <app-attendance-host [storeId]="storeId" />
+      }
+    }
+
+    <!-- Regalo nuevo de Vendix: solo para el dueño, una vez. Espera mientras
+         vende en el POS o lee «Tu Semana». -->
+    @if (isOwner() && currentStoreId(); as storeId) {
+      @defer (on idle) {
+        <app-gift-notice
+          [storeId]="storeId"
+          [paused]="isPosRoute() || showWeeklyReportTakeover()"
+        />
       }
     }
 
@@ -549,6 +565,13 @@ export class StoreAdminLayoutComponent {
    */
   readonly canManageSubscription = computed<boolean>(() =>
     canManageSubscription(this.authFacade),
+  );
+
+  protected readonly isOwner = computed(() => this.authFacade.isOwner());
+
+  /** Better plan Vendix gave the store, while it is using it. */
+  protected readonly giftPlanName = computed<string | null>(
+    () => this.subscriptionFacade.current()?.reward_plan?.name ?? null,
   );
 
   /** How the plan chip was pressed; `''` = keyboard. */

@@ -225,16 +225,55 @@ describe('RewardsService (QUI-1531)', () => {
     ).rejects.toMatchObject({ errorCode: 'REWARD_002' });
   });
 
-  it('el plan superior no toca lo que la tienda paga', async () => {
+  it('el plan superior empieza hoy, los días propios esperan y no toca lo que la tienda paga', async () => {
     const t = setup();
     const view = await t.grant({ kind: 'plan_upgrade', plan_id: 4, days: 30 });
     const { data } = t.prisma.store_subscriptions.update.mock.calls[0][0];
     expect(data).toEqual({
       reward_plan_id: 4,
       reward_plan_until: plus(NOW, 30),
+      current_period_end: plus(END, 30),
+      next_billing_at: plus(END, 30),
+      scheduled_cancel_at: null,
+      scheduled_plan_change_at: null,
       updated_at: NOW,
     });
     expect(view.summary).toBe('30 días del plan Turbo');
+    expect(t.rewards[0]).toMatchObject({
+      valid_until: plus(NOW, 30),
+      period_end: plus(END, 30),
+    });
+  });
+
+  it('con la renovación ya pagada, el cobro siguiente también espera', async () => {
+    const t = setup({ next_billing_at: plus(END, 30), scheduled_plan_change_at: END });
+    await t.grant({ kind: 'plan_upgrade', plan_id: 4, days: 15 });
+    expect(t.prisma.store_subscriptions.update.mock.calls[0][0].data).toMatchObject({
+      current_period_end: plus(END, 15),
+      next_billing_at: plus(END, 45),
+      scheduled_plan_change_at: plus(END, 15),
+    });
+  });
+
+  it('un plan sin final recibe el regalo sin inventarle fechas', async () => {
+    const t = setup({ current_period_end: null, next_billing_at: null });
+    await t.grant({ kind: 'plan_upgrade', plan_id: 4, days: 15 });
+    expect(t.prisma.store_subscriptions.update.mock.calls[0][0].data).toEqual({
+      reward_plan_id: 4,
+      reward_plan_until: plus(NOW, 15),
+      updated_at: NOW,
+    });
+    expect(t.rewards[0].period_end).toBeNull();
+  });
+
+  it('no da un plan superior con una factura por pagar: al pagarla se perderían los días', async () => {
+    const t = setup({}, 1);
+    await expect(
+      t.grant({ kind: 'plan_upgrade', plan_id: 4, days: 15 }),
+    ).rejects.toMatchObject({ errorCode: 'REWARD_002' });
+    expect(t.prisma.store_subscriptions.update).not.toHaveBeenCalled();
+    expect((await t.service.options(5)).plans_blocked_reason).toContain('factura');
+    expect((await setup().service.options(5)).plans_blocked_reason).toBeNull();
   });
 
   it('el mismo plan de regalo otra vez suma desde donde termina', async () => {

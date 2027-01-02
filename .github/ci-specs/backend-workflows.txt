@@ -686,6 +686,7 @@ src/domains/store/subscriptions/services/ai-topup-offers.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup-plan-advice.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup.service.spec.ts
 src/domains/store/subscriptions/services/promotional-apply.service.spec.ts
+src/domains/store/subscriptions/services/store-rewards.service.spec.ts
 src/domains/store/subscriptions/services/subscription-billing-profile.service.spec.ts
 src/domains/store/subscriptions/services/subscription-billing.service.spec.ts
 src/domains/store/subscriptions/services/subscription-proration.service.spec.ts

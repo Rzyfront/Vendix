@@ -59,7 +59,7 @@ export interface GivenTime {
   /** Where it left the end of the period. */
   valid_until: Date | null;
   created_at: Date;
-  /** Days of its own plan, given as a reward. */
+  /** Days given as a reward: of its own plan, or of a better one meanwhile. */
   days?: number | null;
   /** The period a coupon replaced. */
   previous?: Period;
@@ -230,8 +230,17 @@ export async function readPaidPeriod(
   const [prepaid, rewards, coupons] = await Promise.all([
     prepaidRenewal(db, sub),
     db.store_subscription_rewards.findMany({
-      where: { store_subscription_id: sub.id, kind: 'plan_days' },
-      select: { days: true, valid_until: true, created_at: true },
+      where: {
+        store_subscription_id: sub.id,
+        kind: { in: ['plan_days', 'plan_upgrade'] },
+      },
+      select: {
+        kind: true,
+        days: true,
+        valid_until: true,
+        period_end: true,
+        created_at: true,
+      },
     }),
     db.subscription_events.findMany({
       where: { store_subscription_id: sub.id, type: 'promotional_applied' },
@@ -253,7 +262,12 @@ export async function readPaidPeriod(
     : [];
   const paidInvoices = new Set(paid.map(({ id }) => id));
   return paidPeriod({ ...sub, prepaid }, [
-    ...rewards,
+    // A better plan makes the own days wait: it also moved the period.
+    ...rewards.map(({ kind, days, valid_until, period_end, created_at }) => ({
+      days,
+      created_at,
+      valid_until: kind === 'plan_upgrade' ? period_end : valid_until,
+    })),
     ...coupons.flatMap((event) => couponExtension(event, paidInvoices)),
   ]);
 }

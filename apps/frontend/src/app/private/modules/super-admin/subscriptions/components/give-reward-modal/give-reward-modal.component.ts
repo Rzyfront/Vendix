@@ -96,7 +96,7 @@ const REASON_MAX = 300;
             <app-selector
               label="Plan superior"
               placeholder="Elige el plan"
-              helpText="La tienda lo usa esos días y después vuelve a su plan. Su cobro no cambia."
+              helpText="La tienda lo usa desde hoy. Sus propios días esperan y siguen después: su próximo cobro se corre esos mismos días y el valor no cambia."
               [required]="true"
               [options]="planOptions()"
               [value]="planId()"
@@ -117,7 +117,9 @@ const REASON_MAX = 300;
             />
           }
           @if (opts.days_blocked_reason; as why) {
-            <p class="text-xs text-text-secondary">Días de su mismo plan: {{ why }}</p>
+            <p class="text-xs text-text-secondary">
+              {{ opts.plans_blocked_reason ? 'Días de plan' : 'Días de su mismo plan' }}: {{ why }}
+            </p>
           }
           @if (!opts.plans.length) {
             <p class="text-xs text-text-secondary">No hay un plan superior al que ya tiene.</p>
@@ -126,7 +128,7 @@ const REASON_MAX = 300;
           <app-textarea
             label="Motivo"
             placeholder="Ej.: recomendó Vendix a otro comercio"
-            helperText="La tienda lo verá en el correo y en el WhatsApp."
+            helperText="La tienda lo verá al entrar a su panel, en el correo y en el WhatsApp."
             [required]="true"
             [rows]="3"
             [formControl]="reason"
@@ -195,7 +197,11 @@ export class GiveRewardModalComponent implements OnInit {
         label: `Más días de su plan (${opts.plan_name})`,
         disabled: opts.days_blocked_reason !== null,
       },
-      { value: 'plan_upgrade', label: 'Días de un plan superior', disabled: !opts.plans.length },
+      {
+        value: 'plan_upgrade',
+        label: 'Días de un plan superior',
+        disabled: !opts.plans.length || opts.plans_blocked_reason !== null,
+      },
     ];
   });
   protected readonly topupOptions = computed<SelectorOption[]>(() =>

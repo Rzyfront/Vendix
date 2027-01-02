@@ -141,6 +141,20 @@ describe('días regalados (QUI-1531)', () => {
     const before = gift(15, plus(15), new Date(start.getTime() + DAY));
     expect(await read(plus(60), [before])).toEqual({ start, end: paid });
     expect(await read(plus(75), [before, gift(15, plus(75))])).toEqual({ start, end: paid });
+    // The days that waited for a better plan are not money either...
+    const better = {
+      kind: 'plan_upgrade',
+      days: 15,
+      valid_until: later,
+      period_end: plus(75),
+      created_at: now,
+    };
+    expect(await read(plus(75), [before, better])).toEqual({ start, end: paid });
+    // ...and one given before they waited never moved the period.
+    expect(await read(plus(60), [before, { ...better, period_end: null }])).toEqual({
+      start,
+      end: paid,
+    });
     // A period charged later ends elsewhere: all of it is paid.
     expect(await read(plus(90), [before])).toEqual({ start: couponStart, end: plus(90) });
   });

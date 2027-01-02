@@ -43,6 +43,7 @@ import { SkipSubscriptionGate } from '../decorators/skip-subscription-gate.decor
 import { isAIFeatureKey } from '../types/access.types';
 import { listedPlansWhere } from '../contracts/listed-plans.contract';
 import { PromotionalRulesEvaluator } from '../evaluators/promotional-rules.evaluator';
+import { PLAN_RANK_SELECT, rewardPlanInForce } from '../types/reward-plan';
 import { PromoEligibilityResult } from '../types/promo.types';
 
 @UseGuards(PermissionsGuard, RolesGuard)
@@ -236,6 +237,7 @@ export class StoreSubscriptionsController {
         // plans mid-cycle.
         paid_plan: true,
         pending_plan: true,
+        reward_plan: { select: { id: true, name: true, ...PLAN_RANK_SELECT } },
         partner_override: { include: { base_plan: true } },
       },
     });
@@ -276,12 +278,17 @@ export class StoreSubscriptionsController {
       }),
     ]);
 
+    const gift = rewardPlanInForce(sub);
+
     // RNC-39: stores in `no_plan` state have plan_id IS NULL (canonical), so
     // sub.plan naturally resolves to null via the relation. Always expose the
     // live resolver output so Store Admin does not depend on stale snapshots.
     return this.responseService.success(
       {
         ...sub,
+        // Only while the store is using it.
+        reward_plan: gift ? { id: gift.id, name: gift.name } : null,
+        reward_plan_until: gift ? sub.reward_plan_until : null,
         resolved_features: resolved.features,
         ...autoRenewWarning,
         payable_invoice: payableInvoice

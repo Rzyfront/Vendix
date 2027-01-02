@@ -16219,6 +16219,11 @@ model store_subscription_rewards {
   plan_id               Int?
   topup_id              Int?      @unique
   valid_until           DateTime? @db.Timestamp(6)
+  /// plan_upgrade: where it left the end of the store's own period, which waits
+  /// for the gift. `null`: given before own days waited.
+  period_end            DateTime? @db.Timestamp(6)
+  /// When the owner closed the notice in the panel.
+  seen_at               DateTime? @db.Timestamp(6)
   granted_by_user_id    Int?
   idempotency_key       String    @unique @db.VarChar(64)
   admin_email_status    String    @default("pending") @db.VarChar(20)
