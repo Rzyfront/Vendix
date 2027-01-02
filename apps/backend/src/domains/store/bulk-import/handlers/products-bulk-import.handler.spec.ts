@@ -126,7 +126,7 @@ describe('u0-06 characterization — ProductsBulkImportHandler (Vex / bulk-impor
         saveUnits: jest.fn(),
         readVariants: jest.fn(),
         undoArchived: jest.fn().mockResolvedValue({ categories: new Set(), brands: new Set() }),
-        taxIds: jest.fn().mockResolvedValue(new Map()),
+        taxReader: jest.fn().mockResolvedValue(() => ({ tax: null })),
       });
       const record = {
         id: 77,
