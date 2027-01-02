@@ -174,7 +174,9 @@ export function rewardsInUse(
         status: left <= 0 ? 'ended' : isWaiting ? 'waiting' : 'active',
         days_left: Math.ceil(left / DAY_MS),
         pauses_plan: row.kind === 'plan_upgrade' && row.period_end !== null,
-        percent_used: Math.round(Math.min(1, Math.max(0, used)) * 100),
+        // 100 only when nothing is left.
+        percent_used:
+          used >= 1 ? 100 : Math.min(99, Math.round(Math.max(0, used) * 100)),
         seen: row.seen_at !== null,
       };
     })

@@ -62,6 +62,19 @@ describe('recompensas vistas por la tienda', () => {
     });
   });
 
+  it('un paquete de IA casi gastado no dice que queda el 0 %', () => {
+    const topup = (tokens_used: number) =>
+      row(1, 'ai_topup', { topup: { state: 'paid', tokens_purchased: 1000, tokens_used } });
+    expect(rewardsInUse([topup(996)], sub(), NOW)[0]).toMatchObject({
+      status: 'active',
+      percent_used: 99,
+    });
+    expect(rewardsInUse([topup(1000)], sub(), NOW)[0]).toMatchObject({
+      status: 'ended',
+      percent_used: 100,
+    });
+  });
+
   it('los días de su mismo plan también se usan primero, uno tras otro', () => {
     const rows = [row(1, 'plan_days', {}), row(2, 'plan_days', { days: 30 })];
     const [second, first] = rewardsInUse(rows, sub(), plus(5));

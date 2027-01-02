@@ -71,6 +71,12 @@ describe('PlanGiftsComponent', () => {
     expect(clean(el)).toContain('tu plan Básico hasta el 10 de febrero de 2027.');
   });
 
+  it('un regalo anterior que no hizo esperar el plan no promete un después', async () => {
+    const el = await show([{ ...gift, pauses_plan: false }]);
+    expect(clean(el)).toContain('quedan 15 días');
+    expect(clean(el)).not.toContain('Después sigues');
+  });
+
   it('sin regalos no ocupa espacio', async () => {
     expect(clean(await show([]))).toBe('');
   });

@@ -287,6 +287,55 @@ describe('StorePlanActivationCatalogService', () => {
       });
     });
 
+    it('a gift in use is kept: it is used first and the period ends later (QUI-1531)', async () => {
+      const at = (days: number) => new Date(now.getTime() + days * DAY);
+      // 30 days paid and 30 of a better plan given 5 days ago.
+      const sub = {
+        id: 5,
+        state: 'active',
+        plan_id: 3,
+        effective_price: D(30000),
+        current_period_start: at(-5),
+        current_period_end: at(55),
+        metadata: null,
+        partner_override: null,
+        reward_plan: plan({ id: 9, name: 'Turbo', base_price: D(200000) }),
+        reward_plan_until: at(25),
+      };
+      const givenDays = [
+        {
+          kind: 'plan_upgrade',
+          days: 30,
+          valid_until: at(25),
+          period_end: at(55),
+          created_at: at(-5),
+        },
+      ];
+      const warnings = (res: any) =>
+        Object.fromEntries(res.warnings.map((w: any) => [w.code, w.data]));
+
+      const kept = await build({ planById: plan(), sub, givenDays }).svc.preview(
+        1,
+        { plan_id: 1 } as any,
+        now,
+      );
+      expect(kept.period_end).toBe(at(55).toISOString());
+      expect(warnings(kept)).toMatchObject({
+        UNUSED_PERIOD_LOST: { days_remaining: 30, estimated_value: '30000.00' },
+        GIFT_USED_FIRST: { days: 25 },
+      });
+
+      // A better plan than the gift ends it.
+      const over = await build({
+        planById: plan({ base_price: D(300000) }),
+        sub,
+        givenDays,
+      }).svc.preview(1, { plan_id: 1 } as any, now);
+      expect(over.period_end).toBe(at(30).toISOString());
+      expect(warnings(over).GIFT_USED_FIRST).toBeUndefined();
+      expect(warnings(over).UNUSED_PERIOD_LOST.days_remaining).toBe(55);
+    });
+
     it('the renewal charged ahead is lost too, at its whole price (QUI-1531)', async () => {
       const end = new Date(now.getTime() + DAY);
       const next = new Date(end.getTime() + 30 * DAY);

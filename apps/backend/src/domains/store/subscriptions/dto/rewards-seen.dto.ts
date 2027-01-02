@@ -1,4 +1,4 @@
-import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsInt, Min } from 'class-validator';
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsInt, Max, Min } from 'class-validator';
 
 export class RewardsSeenDto {
   @IsArray()
@@ -6,5 +6,7 @@ export class RewardsSeenDto {
   @ArrayMaxSize(50)
   @IsInt({ each: true })
   @Min(1, { each: true })
+  // The largest integer the column holds.
+  @Max(2_147_483_647, { each: true })
   ids: number[];
 }

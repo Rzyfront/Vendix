@@ -1093,6 +1093,7 @@ export class SubscriptionPaymentService {
     await this.stateService.ensureOperationalInTx(tx, sub.store_id, {
       reason: `plan_confirmed_invoice_${invoice.id}`,
       periodEnd: newPeriodEnd,
+      giftFirst: true,
       planId: sub.pending_plan_id ?? undefined,
       payload: {
         from_plan_id: invoice.from_plan_id,
@@ -2190,6 +2191,7 @@ export class SubscriptionPaymentService {
               {
                 reason: `payment_${paymentId}_approved`,
                 triggeredByJob: 'webhook',
+                giftFirst: true,
                 payload: {
                   invoice_id: invoiceId,
                   payment_id: paymentId,

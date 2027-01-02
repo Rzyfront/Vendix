@@ -81,10 +81,12 @@ export class PlanGiftsComponent {
   /** What comes after the gift: its own days were waiting. */
   protected readonly ownDays = computed(() => {
     const data = this.data();
-    const inUse = data?.rewards.some(
+    const inUse = (data?.rewards ?? []).filter(
       ({ kind, status }) => kind !== 'ai_topup' && status !== 'ended',
     );
-    if (!inUse || !data?.plan_name || !data.current_period_end) return null;
+    // With an older gift of a better plan, the own days did not wait.
+    const waits = inUse.every(({ kind, pauses_plan }) => kind === 'plan_days' || pauses_plan);
+    if (!inUse.length || !waits || !data?.plan_name || !data.current_period_end) return null;
     return `Primero usas el regalo. Después sigues con tu plan ${data.plan_name} hasta el ${rewardDate(data.current_period_end)}.`;
   });
 

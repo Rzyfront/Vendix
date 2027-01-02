@@ -42,6 +42,13 @@ export function rewardPlanInForce<T extends RankedPlan>(
   return monthlyPlanPrice(plan) > monthlyPlanPrice(paid) ? plan : null;
 }
 
+/** Time (ms) left of the better plan given to the store; 0 without one in force. */
+export const rewardTimeLeft = (
+  sub: Parameters<typeof rewardPlanInForce>[0],
+  now: Date = new Date(),
+): number =>
+  rewardPlanInForce(sub, now) ? sub.reward_plan_until!.getTime() - now.getTime() : 0;
+
 /** The only way the super admin has to settle an open subscription invoice. */
 export const OPEN_INVOICE_HELP =
   'La tienda tiene una factura de suscripción por pagar. Usa «Vender, renovar o cambiar plan» en su ficha: anula esa factura y registra el pago del plan.';
@@ -150,7 +157,7 @@ function withoutGivenTime(
     gifts.push({ days: days!, created_at });
     period = {
       start: period.start,
-      end: new Date(period.end.getTime() - days! * 86_400_000),
+      end: new Date(period.end.getTime() - Math.round(days! * 86_400_000)),
     };
   }
   const wait = giftTimeUsed(gifts, now) - waited;
@@ -225,6 +232,30 @@ export const couponExtensionPayload = (
   },
 });
 
+/**
+ * Payload of the `renewed` event when the store buys a period while it uses a
+ * better plan given by Vendix: the new period ends `ms` later, and nobody paid
+ * for that time.
+ */
+export const keptGiftPayload = (ms: number, until: Date) => ({
+  kept_gift: { ms, to_end: until.toISOString() },
+});
+
+function keptGift(event: CouponEvent): GivenTime[] {
+  const kept = (
+    event.payload as { kept_gift?: { ms: number; to_end: string } } | null
+  )?.kept_gift;
+  return kept
+    ? [
+        {
+          valid_until: new Date(kept.to_end),
+          created_at: event.created_at,
+          days: kept.ms / 86_400_000,
+        },
+      ]
+    : [];
+}
+
 interface CouponEvent {
   payload: Prisma.JsonValue;
   created_at: Date;
@@ -274,7 +305,7 @@ export async function readPaidPeriod(
   },
   now: Date = new Date(),
 ): Promise<Period | null> {
-  const [prepaid, rewards, coupons] = await Promise.all([
+  const [prepaid, rewards, events] = await Promise.all([
     prepaidRenewal(db, sub),
     db.store_subscription_rewards.findMany({
       where: {
@@ -290,11 +321,14 @@ export async function readPaidPeriod(
       },
     }),
     db.subscription_events.findMany({
-      where: { store_subscription_id: sub.id, type: 'promotional_applied' },
+      where: {
+        store_subscription_id: sub.id,
+        type: { in: ['promotional_applied', 'renewed'] },
+      },
       select: { payload: true, created_at: true },
     }),
   ]);
-  const owed = coupons.flatMap(
+  const owed = events.flatMap(
     (event) => extendedPeriod(event)?.open_invoice_ids ?? [],
   );
   const paid = owed.length
@@ -317,7 +351,10 @@ export async function readPaidPeriod(
         created_at,
         valid_until: kind === 'plan_upgrade' ? period_end : valid_until,
       })),
-      ...coupons.flatMap((event) => couponExtension(event, paidInvoices)),
+      ...events.flatMap((event) => [
+        ...couponExtension(event, paidInvoices),
+        ...keptGift(event),
+      ]),
     ],
     now,
   );

@@ -567,7 +567,10 @@ export class StoreAdminLayoutComponent {
     canManageSubscription(this.authFacade),
   );
 
-  protected readonly isOwner = computed(() => this.authFacade.isOwner());
+  /** With any of its roles: `isOwner()` only reads the first one. */
+  protected readonly isOwner = computed(
+    () => this.authFacade.isOwner() || this.authFacade.hasAnyRole(['owner']),
+  );
 
   /** Better plan Vendix gave the store, while it is using it. */
   protected readonly giftPlanName = computed<string | null>(

@@ -951,6 +951,7 @@ describe('SubscriptionPaymentService', () => {
         10,
         expect.objectContaining({
           reason: expect.stringContaining('plan_confirmed_invoice_500'),
+          giftFirst: true,
         }),
       );
       expect(stateServiceMock.transitionInTx).not.toHaveBeenCalled();
