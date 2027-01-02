@@ -110,7 +110,9 @@ var MARKETING_NOINDEX_PREFIXES = [
   '/reset-password',
   '/authenticate',
   // Puente del signup de WhatsApp: Meta solo responde en vendix.online.
-  '/integraciones'
+  '/integraciones',
+  // SEO-OPS-33: piloto de talleres, sin indexar.
+  '/sectores/talleres-mecanicos'
 ];
 // Todos los prefijos de la app en vendix.online: los noindex y las guías.
 var MARKETING_PREFIXES = MARKETING_NOINDEX_PREFIXES.concat('/guias');

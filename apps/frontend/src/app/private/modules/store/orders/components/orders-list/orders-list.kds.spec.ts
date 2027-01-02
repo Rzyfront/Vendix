@@ -84,20 +84,18 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expect(component.actions.filter((action) => action === component.kitchenAction).length).toBe(1);
     component.actions.slice(1).forEach((action, i) => expect(action).toBe(core()[i]));
   });
-  it('mobile places semantic core before KDS with count4', () => {
-    expect(component.mobileActions()).toEqual([...core(), component.kitchenAction]); expect(component.mobileDirectActionsCount()).toBe(4);
+  it('mobile places semantic core before KDS', () => {
+    expect(component.mobileActions()).toEqual([...core(), component.kitchenAction]);
   });
   it('a prepended kitchen-shaped extra follows core without losing Cancelar', () => {
     const kitchen = extra(); component.actions = [kitchen, ...core()];
     expect(component.mobileActions()).toEqual([...core(), kitchen]);
     expect(component.mobileActions()[2]).toBe(component.cancelAction);
-    expect(component.mobileDirectActionsCount()).toBe(4);
     expect(component.actions[0]).toBe(kitchen);
   });
-  it('retains every extra while capping direct actions at4', () => {
+  it('retains every extra', () => {
     const a = extra('A'), b = extra('B'), c = extra('C'); component.actions = [a, ...core(), b, c];
     expect(component.mobileActions()).toEqual([...core(), a, b, c]);
-    expect(component.mobileDirectActionsCount()).toBe(4);
   });
   it('selects by object identity even when desktop is reordered and labels/icons collide', () => {
     const kitchen = extra('Cancelar orden'); kitchen.icon = 'x-circle';
@@ -150,20 +148,20 @@ describe('OrdersListComponent semantic mobile actions', () => {
     dialog.prompt.and.resolveTo(undefined); await component.cancelAction.action(order());
     expect(service.updateOrderStatus).not.toHaveBeenCalled(); expect(component.loadOrders).not.toHaveBeenCalled();
   });
-  it('production template passes desktop order unchanged and semantic mobile count4', async () => {
+  it('production template passes desktop order unchanged and mobile core first', async () => {
     const kitchen = extra(); component.actions = [kitchen, ...core()]; await render();
     const table = fixture.debugElement.query(By.directive(TableComponent)).componentInstance as TableComponent;
     const cards = fixture.debugElement.query(By.directive(ItemListComponent)).componentInstance as ItemListComponent;
     expect(table.actions()).toBe(component.actions);
-    expect(cards.actions()).toBe(component.mobileActions()); expect(cards.directActionsCount()).toBe(4);
+    expect(cards.actions()).toBe(component.mobileActions());
     // «Enviar» se oculta: esta orden no es despachable.
-    expect(cards.getDirectActions(order())).toEqual([component.printAction, component.cancelAction, kitchen]);
+    expect(cards.getMenuActions(order())).toEqual([component.printAction, component.cancelAction, kitchen]);
   });
   it('production card cancel click does not also trigger view and preserves single PATCH', async () => {
     const viewed = jasmine.createSpy('viewed'); component.viewOrder.subscribe(viewed); await render();
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
-    const button = cards.queryAll(By.css('.footer-action-btn'))[1];
-    button.triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
+    cards.query(By.css('.row-actions-trigger')).nativeElement.click(); await fixture.whenStable();
+    cards.query(By.css('.row-actions-item--danger')).nativeElement.click(); await fixture.whenStable();
     expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Demora: esperó mucho'); expect(viewed).not.toHaveBeenCalled();
   });
 
@@ -305,18 +303,20 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expect(component.loadOrders).toHaveBeenCalledTimes(1); expect(kitchen.fireOrderItems).not.toHaveBeenCalled();
     expect(component.mobileActions()).toBe(mobile);
   });
-  it('production mobile exposes Cancelar and KDS directly with independent single callbacks', async () => {
+  it('production mobile offers Cancelar and KDS in the «⋯» menu with independent single callbacks', async () => {
     const item = await enableKitchen();
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
-    expect(cards.componentInstance.getDirectActions(item)).toEqual([
+    // «Enviar» no sale sin forma de despacho; las demás siguen en el menú.
+    expect(cards.componentInstance.getMenuActions(item)).toEqual([
       component.printAction, component.cancelAction, component.kitchenAction,
     ]);
-    const buttons = cards.queryAll(By.css('.footer-action-btn'));
-    // «Enviar» no sale sin forma de despacho; las demás siguen a la vista.
-    expect(buttons.length).toBe(3);
-    buttons[2].triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
+    expect(cards.queryAll(By.css('.footer-action-btn')).length).toBe(0);
+    cards.query(By.css('.row-actions-trigger')).nativeElement.click(); await fixture.whenStable();
+    const options = cards.queryAll(By.css('.row-actions-item'));
+    expect(options.length).toBe(3);
+    // Cancelar, por destructiva, va al final.
+    expect(options[2].nativeElement.getAttribute('aria-label')).toBe('Cancelar orden: ORD-12');
+    options[1].nativeElement.click(); await fixture.whenStable();
     expect(kitchen.fireOrderItems).toHaveBeenCalledTimes(1); expect(service.updateOrderStatus).not.toHaveBeenCalled();
-    expect(buttons[2].nativeElement.getAttribute('title')).toBeNull();
-    expect(buttons[1].nativeElement.getAttribute('aria-label')).toBe('Cancelar orden: ORD-12');
   });
 });

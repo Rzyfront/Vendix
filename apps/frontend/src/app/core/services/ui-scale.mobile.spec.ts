@@ -649,13 +649,13 @@ describe('Tamaño de la interfaz · medidas reales', () => {
     for (const width of [390, 1280]) {
       it(`${width}px: los botones de las tarjetas miden lo mismo que antes`, async () => {
         frame = await renderAt(width, null, FixedSampleComponent);
-        const before = { button: size('.footer-action-btn'), icon: size('.footer-action-btn svg') };
-        expect(before.icon).toEqual({ width: 18, height: 18 });
+        const before = { button: size('.row-actions-trigger'), icon: size('.row-actions-trigger svg') };
+        expect(before.icon).toEqual({ width: 16, height: 16 });
         frame.remove();
         for (const level of levels) {
           frame = await renderAt(width, level, FixedSampleComponent);
-          expect(size('.footer-action-btn')).withContext(level).toEqual(before.button);
-          expect(size('.footer-action-btn svg')).withContext(level).toEqual(before.icon);
+          expect(size('.row-actions-trigger')).withContext(level).toEqual(before.button);
+          expect(size('.row-actions-trigger svg')).withContext(level).toEqual(before.icon);
           frame.remove();
         }
       });

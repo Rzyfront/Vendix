@@ -244,6 +244,18 @@
   margin: 0;
 }
 
+/* En celular el título baja de tamaño y, si es largo, usa dos líneas en vez de cortarse. */
+@media (max-width: 767.98px) {
+  .sticky-header-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
+
 .sticky-header-subtitle {
   line-height: 1.05;
   margin: 0.1875rem 0 0;

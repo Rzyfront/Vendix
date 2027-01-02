@@ -5,7 +5,9 @@ import {
   AlertBannerComponent,
   ButtonComponent,
   CardComponent,
+  RowActionsMenuComponent,
   StickyHeaderComponent,
+  TableAction,
 } from '../../../../../../shared/components/index';
 import {
   WorkflowExport,
@@ -59,7 +61,7 @@ export function formatBytes(bytes: number | null): string {
 @Component({
   selector: 'app-workflow-export-page',
   standalone: true,
-  imports: [StickyHeaderComponent, CardComponent, ButtonComponent, AlertBannerComponent],
+  imports: [StickyHeaderComponent, CardComponent, ButtonComponent, AlertBannerComponent, RowActionsMenuComponent],
   template: `
     <div class="w-full overflow-x-hidden" data-testid="export-page">
       <app-sticky-header
@@ -147,16 +149,12 @@ export function formatBytes(bytes: number | null): string {
                         {{ item.expires_at ? date(item.expires_at) : '—' }}
                       </td>
                       <td class="px-2 py-2 text-right">
-                        @if (item.status === 'ready') {
-                          <app-button
-                            variant="outline"
-                            size="sm"
-                            [loading]="downloadingId() === item.id"
-                            [disabled]="downloadingId() !== null"
-                            (clicked)="download(item)"
-                            >Descargar</app-button
-                          >
-                        }
+                        <app-row-actions-menu
+                          [actions]="rowActions"
+                          [item]="item"
+                          [label]="'exportación del ' + date(item.created_at)"
+                          [busy]="downloadingId() === item.id"
+                        />
                       </td>
                     </tr>
                   }
@@ -226,6 +224,17 @@ export class ExportPageComponent implements OnInit {
         },
       });
   }
+
+  protected readonly rowActions: TableAction[] = [
+    {
+      label: 'Descargar',
+      icon: 'download',
+      show: (item: WorkflowExport) => item.status === 'ready',
+      disabled: () => this.downloadingId() !== null,
+      disabledReason: 'Espera a que termine la otra descarga',
+      action: (item: WorkflowExport) => this.download(item),
+    },
+  ];
 
   download(item: WorkflowExport): void {
     if (this.downloadingId() !== null) return;

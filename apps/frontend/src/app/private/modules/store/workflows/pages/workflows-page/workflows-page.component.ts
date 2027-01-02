@@ -214,6 +214,7 @@ const BADGE_LABEL: Record<string, string> = {
                 [data]="definitionRows()"
                 [columns]="definitionColumns()"
                 [actions]="definitionActions"
+                rowLabelKey="name"
                 [cardConfig]="definitionCard"
                 [sortable]="false"
                 emptyMessage="No hay flujos"
@@ -432,6 +433,7 @@ export class WorkflowsPageComponent implements OnInit {
   readonly definitionActions: TableAction[] = [
     {
       label: 'Editar',
+      tooltip: 'Abre el editor del flujo',
       icon: 'pencil',
       variant: 'info',
       show: (row: WorkflowDefinitionRow) => row.status !== 'archived',
@@ -440,6 +442,7 @@ export class WorkflowsPageComponent implements OnInit {
     },
     {
       label: 'Publicar',
+      tooltip: 'Pone en uso la versión que se está editando',
       icon: 'send',
       variant: 'primary',
       show: (row: WorkflowDefinitionRow) => row.status !== 'archived',
@@ -447,6 +450,7 @@ export class WorkflowsPageComponent implements OnInit {
     },
     {
       label: 'Iniciar solicitud',
+      tooltip: 'Crea una solicitud nueva con este flujo',
       icon: 'play',
       variant: 'success',
       show: (row: WorkflowDefinitionRow) => row.status === 'active' && row.manual_start !== false,
@@ -454,6 +458,7 @@ export class WorkflowsPageComponent implements OnInit {
     },
     {
       label: 'Tablero',
+      tooltip: 'Mira las solicitudes por etapa',
       icon: 'layout-dashboard',
       variant: 'info',
       show: (row: WorkflowDefinitionRow) => row.status === 'active',
@@ -462,6 +467,7 @@ export class WorkflowsPageComponent implements OnInit {
     },
     {
       label: 'Analítica',
+      tooltip: 'Tiempos y resultados del flujo',
       icon: 'bar-chart-3',
       variant: 'info',
       show: (row: WorkflowDefinitionRow) => row.status === 'active',
@@ -470,6 +476,7 @@ export class WorkflowsPageComponent implements OnInit {
     },
     {
       label: 'Enlace público',
+      tooltip: 'Comparte el flujo para recibir solicitudes',
       icon: 'link',
       variant: 'info',
       show: (row: WorkflowDefinitionRow) => row.status === 'active',
@@ -480,12 +487,15 @@ export class WorkflowsPageComponent implements OnInit {
     },
     {
       label: 'Exportar JSON',
+      tooltip: 'Descarga el flujo en un archivo',
       icon: 'download',
       variant: 'info',
       action: (row: WorkflowDefinitionRow) => this.exportJson(row),
     },
     {
       label: (row: WorkflowDefinitionRow) => (row.status === 'archived' ? 'Reactivar' : 'Archivar'),
+      tooltip: (row: WorkflowDefinitionRow) =>
+        row.status === 'archived' ? 'Vuelve a estar disponible' : 'No recibe solicitudes nuevas; las que están en curso siguen',
       icon: (row: WorkflowDefinitionRow) => (row.status === 'archived' ? 'rotate-ccw' : 'archive'),
       variant: 'muted',
       action: (row: WorkflowDefinitionRow) => this.toggleArchive(row),

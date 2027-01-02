@@ -123,7 +123,6 @@ const PENDING_PROVISIONING_STATUSES = new Set([
             [actions]="tableActions"
             [loading]="isLoading()"
             [sortable]="true"
-            actionsDisplay="dropdown"
             [emptyTitle]="getEmptyStateTitle()"
             [emptyDescription]="getEmptyStateDescription()"
             emptyMessage="No hay dominios registrados"

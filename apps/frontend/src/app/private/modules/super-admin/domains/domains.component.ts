@@ -265,6 +265,7 @@ export class DomainsComponent implements OnInit, OnDestroy {
       action: (domain) => this.verifyDomain(domain),
       variant: 'secondary',
       disabled: (domain) => domain.status === DomainStatus.VERIFIED,
+      disabledReason: 'El dominio ya está verificado',
     },
     {
       label: 'Eliminar',

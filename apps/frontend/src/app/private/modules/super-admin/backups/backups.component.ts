@@ -5,7 +5,7 @@ import { FormsModule } from '@angular/forms';
 import { timer } from 'rxjs';
 import { map, catchError, filter } from 'rxjs/operators';
 import { of } from 'rxjs';
-import { StatsComponent } from '../../../../shared/components';
+import { RowActionsMenuComponent, StatsComponent, TableAction } from '../../../../shared/components';
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { BackupService } from './services';
 import { BackupStatus, SnapshotInfo } from './interfaces';
@@ -15,7 +15,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
 @Component({
   selector: 'app-backups',
   standalone: true,
-  imports: [PanelDatePipe, FormsModule, StatsComponent, IconComponent],
+  imports: [PanelDatePipe, FormsModule, StatsComponent, IconComponent, RowActionsMenuComponent],
   providers: [BackupService, DatePipe],
   template: `
     <div style="background-color: var(--color-background);" class="space-y-6">
@@ -202,21 +202,12 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
                         {{ snapshot.size_gb > 0 ? snapshot.size_gb.toFixed(2) + ' GB' : '--' }}
                       </td>
                       <td class="py-3 px-3 text-right">
-                        @if (snapshot.type === 'manual') {
-                          <button
-                            (click)="deleteSnapshot(snapshot)"
-                            [disabled]="deletingId() === snapshot.id"
-                            class="p-1.5 rounded-lg transition-colors hover:bg-red-500/10"
-                            style="color: var(--color-text-muted);"
-                            title="Eliminar snapshot"
-                            >
-                            <app-icon
-                              [name]="deletingId() === snapshot.id ? 'loader-2' : 'trash-2'"
-                              [size]="16"
-                              [class]="deletingId() === snapshot.id ? 'animate-spin text-red-400' : 'hover:text-red-500'"
-                            ></app-icon>
-                          </button>
-                        }
+                        <app-row-actions-menu
+                          [actions]="rowActions"
+                          [item]="snapshot"
+                          [label]="snapshot.id"
+                          [busy]="deletingId() === snapshot.id"
+                        />
                       </td>
                     </tr>
                   }
@@ -417,6 +408,16 @@ export class BackupsComponent {
     this.newSnapshotName.set('');
     this.snapshotNameError.set('');
   }
+
+  protected readonly rowActions: TableAction[] = [
+    {
+      label: 'Eliminar copia',
+      icon: 'trash-2',
+      variant: 'danger',
+      show: (snapshot: SnapshotInfo) => snapshot.type === 'manual',
+      action: (snapshot: SnapshotInfo) => this.deleteSnapshot(snapshot),
+    },
+  ];
 
   deleteSnapshot(snapshot: SnapshotInfo): void {
     if (this.deletingId()) return;

@@ -19,7 +19,8 @@ Vista de lista estilo card para dispositivos moviles. Es el equivalente mobile d
 | `emptyMessage` | `string`             | `'No hay datos disponibles'` | Mensaje de estado vacio       |
 | `emptyIcon`    | `string`             | `inbox`                      | Icono del estado vacio        |
 | `size`         | `ItemListSize`       | `md`                         | Tamanio: `sm`, `md`, `lg`     |
-| `directActionsCount` | `number`         | `2`                          | Cantidad de acciones directas por tarjeta antes del menú de desbordamiento |
+| `actionsDisplay` | `'buttons' \| 'dropdown'` | `'dropdown'`      | `dropdown`: con una sola accion visible, boton directo; con dos o mas, un solo «⋯» |
+| `directActionsCount` | `number`         | `2`                          | Solo con `actionsDisplay="buttons"`: acciones directas antes del menú «⋯» |
 | `rowLabelKey`  | `string \| null`     | `null`                       | Clave que nombra la tarjeta en el `aria-label` de los botones de accion (a11y) |
 
 ## Outputs
@@ -81,7 +82,7 @@ actions: TableAction[] = [
 ```
 
 > `label`, `icon` y `variant` soportan funciones dinamicas. Se resuelven por item.
-> Las primeras 2 acciones se muestran como botones circulares. El resto va al dropdown menu (icono `more-horizontal`).
+> Con una accion visible se pinta su boton circular; con dos o mas, un solo «⋯» que abre `app-row-actions-menu`.
 
 ## Importante
 

@@ -1,14 +1,13 @@
-import { Component, ElementRef, TemplateRef, computed, inject, input, output, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, computed, inject, input, output, signal, viewChild } from '@angular/core';
 import { FormBuilder, Validators, ReactiveFormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Actions, ofType } from '@ngrx/effects';
-import { TableColumn } from '../../../../../../shared/components/table/table.component';
+import { TableAction, TableColumn } from '../../../../../../shared/components/table/table.component';
 import { ResponsiveDataViewComponent, ItemListCardConfig } from '../../../../../../shared/components/index';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
-import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { AccountCodeSelectComponent } from '../../../products/components/account-code-select.component';
 import {
   createExpenseCategory,
@@ -34,7 +33,6 @@ import { EXPENSE_CATEGORY_ACCOUNT_PREFIXES } from '../../../../../../shared/util
     ModalComponent,
     ButtonComponent,
     InputComponent,
-    IconComponent,
     AccountCodeSelectComponent,
   ],
   template: `
@@ -109,32 +107,15 @@ import { EXPENSE_CATEGORY_ACCOUNT_PREFIXES } from '../../../../../../shared/util
         <div class="overflow-hidden">
           <app-responsive-data-view
             [data]="rows()"
-            [columns]="columns()"
+            [columns]="columns"
+            [actions]="rowActions"
+            rowLabelKey="name"
             [cardConfig]="cardConfig"
             [loading]="loading() || false"
             emptyMessage="No hay categorías"
             emptyIcon="tag">
           </app-responsive-data-view>
         </div>
-      
-        <ng-template #actionsTemplate let-row>
-          <button
-            type="button"
-            (click)="editCategory(row)"
-            class="text-text-secondary hover:text-primary p-1 rounded transition-colors"
-            title="Editar"
-            aria-label="Editar categoría">
-            <app-icon name="pencil" [size]="18"></app-icon>
-          </button>
-          <button 
-            (click)="deleteCategory(row.id)"
-            class="text-danger-500 hover:text-danger-700 p-1 rounded hover:bg-danger-50 transition-colors"
-            title="Eliminar">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-            </svg>
-          </button>
-        </ng-template>
       </div>
 
       <!-- Footer -->
@@ -198,15 +179,27 @@ export class ExpenseCategoriesComponent {
   /** Category being edited; null while the form creates a new one. */
   readonly editingId = signal<number | null>(null);
 
-  private readonly actionsTemplate = viewChild<TemplateRef<unknown>>('actionsTemplate');
   private readonly formCard = viewChild<ElementRef<HTMLElement>>('formCard');
 
-  readonly columns = computed<TableColumn[]>(() => [
+  readonly columns: TableColumn[] = [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
     { key: 'description', label: 'Descripción', priority: 2 },
     { key: 'account_display', label: 'Cuenta contable', priority: 2, cellClass: this.accountClass },
-    { key: 'actions', label: 'Acciones', width: '96px', align: 'center', template: this.actionsTemplate() },
-  ]);
+  ];
+
+  readonly rowActions: TableAction[] = [
+    {
+      label: 'Editar',
+      icon: 'pencil',
+      action: (row: ExpenseCategory) => this.editCategory(row),
+    },
+    {
+      label: 'Eliminar',
+      icon: 'trash-2',
+      variant: 'danger',
+      action: (row: ExpenseCategory) => this.deleteCategory(row.id),
+    },
+  ];
 
   cardConfig: ItemListCardConfig = {
     titleKey: 'name',
