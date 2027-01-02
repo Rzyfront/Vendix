@@ -26,11 +26,14 @@ import {
 } from '../../utils/date.util';
 import {
   DatePresetRange,
+  LAST_24H_LABEL,
   MONTH_NAMES,
   RANGE_SHORTCUTS,
+  RANGE_SHORTCUTS_WITH_24H,
   RangeShortcut,
   addDays,
   describeOpenRange,
+  resolveLast24Hours,
   resolveShortcut,
   shortDay,
 } from '../../utils/date-range-presets.util';
@@ -119,6 +122,8 @@ export class DateRangeCalendarComponent {
   readonly value = input<DateRangeFilter | undefined>();
   readonly timezone = input<string | null>(null);
   readonly withTime = input<boolean>(false);
+  /** Con `withTime`: ofrece el atajo «24H» (últimas 24 horas) junto a «Hoy». */
+  readonly last24h = input<boolean>(false);
   readonly presetRange = input<DatePresetRange>('toDate');
   /** El rango puede quedar vacío: «Limpiar» y «Aplicar» quitan el filtro. */
   readonly optional = input<boolean>(false);
@@ -137,7 +142,9 @@ export class DateRangeCalendarComponent {
 
   readonly dialogId = `date-range-calendar-${++instanceCounter}`;
   readonly weekdays = WEEKDAYS.map((name) => ({ name, short: name.slice(0, 2) }));
-  readonly shortcuts = RANGE_SHORTCUTS;
+  readonly shortcuts = computed(() =>
+    this.last24h() && this.withTime() ? RANGE_SHORTCUTS_WITH_24H : RANGE_SHORTCUTS,
+  );
 
   readonly isOpen = signal(false);
   readonly start = signal<string | null>(null);
@@ -184,7 +191,9 @@ export class DateRangeCalendarComponent {
 
   /** Texto del botón: lo que hoy está aplicado. */
   readonly triggerLabel = computed(() => {
-    const { start_date = '', end_date = '' } = this.value() ?? {};
+    const { start_date = '', end_date = '', preset } = this.value() ?? {};
+    // Ventana móvil: unas horas fijas quedarían viejas a la vista.
+    if (preset === 'last24h') return LAST_24H_LABEL;
     const complete = !!start_date && !!end_date;
     if (!complete && !this.openEnded()) return 'Elige las fechas';
     const text = this.withTime()
@@ -218,7 +227,7 @@ export class DateRangeCalendarComponent {
     return {
       start_date: `${start}T${fromTime}`,
       end_date: `${end}T${toTime}`,
-      preset: 'custom',
+      preset: this.preset() === 'last24h' ? 'last24h' : 'custom',
     };
   });
 
@@ -245,12 +254,16 @@ export class DateRangeCalendarComponent {
       return this.activeEdge() === 'end' ? `${open} Para un solo día, tócalo otra vez.` : open;
     }
     if (!from) return `Hasta el ${shortDay(to)}${hours.to}, sin fecha inicial.`;
+    if (draft.preset === 'last24h') {
+      return `Últimas 24 horas: del ${shortDay(from)}${hours.from} al ${shortDay(to)}${hours.to}.`;
+    }
     const days = countDays(from, to);
     const text = `Del ${shortDay(from)}${hours.from} al ${shortDay(to)}${hours.to} · ${days} ${days === 1 ? 'día' : 'días'}`;
     return this.end() ? text : `${text}. Toca otra fecha para el fin.`;
   });
 
   readonly activeShortcut = computed<string | null>(() => {
+    if (this.preset() === 'last24h') return LAST_24H_LABEL;
     const start = this.start();
     const end = this.end();
     if (!start || !end) return null;
@@ -266,7 +279,8 @@ export class DateRangeCalendarComponent {
   open(): void {
     if (this.disabled() || this.isOpen()) return;
     this.today.set(this.resolveToday());
-    this.loadDraft(this.value());
+    const value = this.value();
+    this.loadDraft(value?.preset === 'last24h' ? this.currentLast24Hours() : value);
     this.isOpen.set(true);
     this.dialog().nativeElement.showModal();
     this.focusDay(this.focusedDay());
@@ -292,6 +306,8 @@ export class DateRangeCalendarComponent {
     const start = this.start();
     const end = this.end();
     const picked = this.pickedEdge();
+    // Un día elegido a mano después de «24H» es el día completo.
+    if (this.preset() === 'last24h') this.resetTimes();
     this.preset.set('custom');
     this.focusedDay.set(day);
     if (this.activeEdge() === 'end') {
@@ -335,15 +351,25 @@ export class DateRangeCalendarComponent {
   }
 
   selectShortcut(shortcut: RangeShortcut): void {
+    if (shortcut.preset === 'last24h') {
+      this.loadDraft(this.currentLast24Hours());
+      return;
+    }
     const range = resolveShortcut(shortcut, this.today(), this.presetRange());
-    if (range) this.loadDraft(range, false);
+    // Las horas de «24H» son suyas: no pasan al siguiente atajo.
+    if (range) this.loadDraft(range, this.preset() === 'last24h');
+  }
+
+  /** Una hora cambiada a mano deja de ser la ventana móvil de «24H». */
+  editTime(edge: RangeEdge, time: string): void {
+    (edge === 'start' ? this.startTime : this.endTime).set(time);
+    if (this.preset() === 'last24h') this.preset.set('custom');
   }
 
   clear(): void {
     this.start.set(null);
     this.end.set(null);
-    this.startTime.set(RANGE_DAY_START);
-    this.endTime.set(RANGE_DAY_END);
+    this.resetTimes();
     this.preset.set('custom');
     this.pickedEdge.set(null);
   }
@@ -441,6 +467,15 @@ export class DateRangeCalendarComponent {
     const first = new Date(year, month - (this.twoMonths() ? 1 : 0), 1);
     this.firstMonth.set({ year: first.getFullYear(), month: first.getMonth() });
     this.focusedDay.set(anchor);
+  }
+
+  private resetTimes(): void {
+    this.startTime.set(RANGE_DAY_START);
+    this.endTime.set(RANGE_DAY_END);
+  }
+
+  private currentLast24Hours(): DateRangeFilter {
+    return resolveLast24Hours(this.timezone());
   }
 
   private edgeLabel(day: string | null): string {

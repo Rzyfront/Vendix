@@ -13,7 +13,7 @@ import {
 } from '../../../../../core/utils/store-scoped-cache';
 import { STORE_TIMEZONE } from '../../../../../shared/services/store-timezone.token';
 import { currentStoreDay } from '../../../../../shared/utils/date.util';
-import { parseOrderDateRange } from '../utils/order-date-range.util';
+import { LAST_24H_RANGE, parseOrderDateRange } from '../utils/order-date-range.util';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   Order,
@@ -231,10 +231,13 @@ export class StoreOrdersService {
    * zona horaria e incluye completo el último día o minuto.
    */
   private handleDateRange(dateRange: string, params: URLSearchParams): void {
-    const range = parseOrderDateRange(dateRange, currentStoreDay(this.storeTimezone()));
+    const tz = this.storeTimezone();
+    const range = parseOrderDateRange(dateRange, currentStoreDay(tz), tz);
     if (!range) return; // Período no reconocido: no se filtra por fecha.
     if (range.start_date) params.append('date_from', range.start_date);
-    if (range.end_date) params.append('date_to', range.end_date);
+    // «24H» llega hasta ahora: sin tope, un equipo con el reloj atrasado no
+    // esconde las órdenes que acaban de entrar.
+    if (range.end_date && dateRange !== LAST_24H_RANGE) params.append('date_to', range.end_date);
   }
 
   getOrders(query: OrderQuery = {}): Observable<PaginatedOrdersResponse> {

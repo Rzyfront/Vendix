@@ -117,6 +117,11 @@ export interface FilterConfig {
   calendar?: boolean;
   /** Con `calendar`: elegir también hora inicial y final. */
   withTime?: boolean;
+  /**
+   * Con `calendar` y `withTime`: atajo «24H» (últimas 24 horas). La pantalla
+   * debe guardar el preset `last24h` y recalcularlo en cada consulta.
+   */
+  last24h?: boolean;
   /** Con `calendar`: aclaración visible dentro del calendario. */
   calendarNote?: string;
 }

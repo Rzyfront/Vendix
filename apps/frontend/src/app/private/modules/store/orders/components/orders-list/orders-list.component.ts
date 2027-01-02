@@ -83,7 +83,11 @@ import { isEmptiedOrder } from '../../utils/emptied-order.util';
 import { shortOrderNumber } from '../../utils/short-order-number.util';
 import { canSendOrder } from '../../utils/order-dispatch.util';
 import type { DispatchMethod } from '../dispatch-method-selector-modal/dispatch-method-selector-modal.component';
-import { formatOrderDateRange, parseOrderDateRange } from '../../utils/order-date-range.util';
+import {
+  LAST_24H_RANGE,
+  formatOrderDateRange,
+  parseOrderDateRange,
+} from '../../utils/order-date-range.util';
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
 import { environment } from '../../../../../../../environments/environment';
@@ -565,6 +569,7 @@ export class OrdersListComponent {
       type: 'date-range',
       calendar: true,
       withTime: true,
+      last24h: true,
       emptyWhenUnset: true,
     },
     ];
@@ -1260,16 +1265,19 @@ export class OrdersListComponent {
 
   /** QUI-1328 — arranque del listado incrustado: sin URL, con relectura en vivo. */
   private startEmbedded(): void {
-    this._filters = { ...this._filters, limit: EMBEDDED_PAGE_SIZE };
+    // QUI-1555 — arranca en «24H»: un turno que cruza la medianoche se ve entero.
+    this._filters = {
+      ...this._filters,
+      limit: EMBEDDED_PAGE_SIZE,
+      date_range: LAST_24H_RANGE,
+    };
     rememberInHomePanel('orders', {
       query: this.embeddedQuery,
       columnSort: this.columnSort,
     });
     const remembered = this.embeddedQuery();
-    if (remembered) {
-      this._filters = { ...remembered };
-      this.syncSignalsFromFilters();
-    }
+    if (remembered) this._filters = { ...remembered };
+    this.syncSignalsFromFilters();
     toObservable(this.ordersListSse.listChanged)
       .pipe(
         // El valor que ya tenía la señal al entrar no es un evento nuevo.
@@ -1364,7 +1372,7 @@ export class OrdersListComponent {
 
   /** Fechas del período para el calendario del dropdown. */
   private dateRangeToFilterValues(dateRange: string | undefined): FilterValues {
-    const range = parseOrderDateRange(dateRange, this.today());
+    const range = parseOrderDateRange(dateRange, this.today(), this.storeTimezone());
     return {
       date_range_start: range?.start_date ?? null,
       date_range_end: range?.end_date ?? null,

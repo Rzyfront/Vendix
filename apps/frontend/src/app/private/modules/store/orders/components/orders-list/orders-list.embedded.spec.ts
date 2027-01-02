@@ -18,6 +18,7 @@ import { TablesService } from '../../../restaurant-ops/tables/services/tables.se
 import { ServiceStationsService } from '../../../reservations/components/service-stations/service-stations.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
 import { HOME_PANEL_ID } from '../../../dashboard/home-panels/home-panel-memory.service';
 import { DialogService, TableColumn, ToastService } from '../../../../../../shared/components/index';
 
@@ -128,6 +129,7 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
         },
         { provide: Router, useValue: { navigate } },
         { provide: OrdersListSseService, useValue: sse },
+        { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
       ],
     });
@@ -206,6 +208,25 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
     component.clearFilters();
     expect(navigate).not.toHaveBeenCalled();
     expect(localStorage.getItem('vendix_sales_filters_5')).toContain('cancelled');
+  });
+
+  it('QUI-1555: arranca en «24H», se ve en el filtro y se puede cambiar', () => {
+    expect(lastQuery().date_range).toBe('last24h');
+    expect(component.filterValues()).toEqual(
+      jasmine.objectContaining({
+        date_range_start: '2026-12-19T07:00',
+        date_range_end: '2026-12-20T07:00',
+        date_range_preset: 'last24h',
+      }),
+    );
+    expect(component.hasFilters()).toBeTrue();
+    liveEvent();
+    expect(lastQuery().date_range).toBe('last24h');
+    // Otro filtro no lo congela en unas horas fijas.
+    component.onFilterChange({ ...component.filterValues(), channel: ['pos'] });
+    expect(lastQuery().date_range).toBe('last24h');
+    component.onFilterChange({ date_range: 'today' });
+    expect(lastQuery().date_range).toBe('today');
   });
 
   it('«Sin pagar» y «Para enviar» usan los filtros del backend, uno a la vez, con su conteo', () => {
@@ -641,6 +662,7 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
       comeBack();
       expect(component.quickFilter()).toBe('all');
       expect(component.hasFilters()).toBeFalse();
+      expect(lastQuery().date_range).toBeUndefined();
     });
 
     it('si la página recordada ya no existe muestra la última que queda', () => {
