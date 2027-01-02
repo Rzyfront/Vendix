@@ -86,8 +86,8 @@ src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
 src/ai-engine/tools/domains/stock-control.helper.spec.ts
 src/ai-engine/tools/domains/store-list.factory.spec.ts
 src/ai-engine/tools/domains/store-lists.tools.spec.ts
-src/ai-engine/tools/domains/vex-blocks.tools.spec.ts
 src/ai-engine/tools/domains/support-document.tool.spec.ts
+src/ai-engine/tools/domains/vex-blocks.tools.spec.ts
 src/ai-engine/tools/domains/workflows.tools.spec.ts
 src/ai-engine/tools/domains/write-readback.spec.ts
 src/ai-engine/tools/domains/writes.tools.spec.ts
@@ -420,6 +420,7 @@ src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts
 src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
+src/domains/store/layaway/layaway-opening.spec.ts
 src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts

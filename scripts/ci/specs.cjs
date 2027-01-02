@@ -216,20 +216,21 @@ function validate() {
 // ── partir ──────────────────────────────────────────────────────────────────
 
 /**
- * Segundos (el peor de dos corridas en GitHub, 1-ene-2027) de las pruebas más largas contra
+ * Segundos (el peor de tres corridas en GitHub, 1 y 2-ene-2027) de las pruebas más largas contra
  * Postgres. Solo sirve para repartirlas: una que falte cuenta como corta.
  */
 const SLOW_POSTGRES = {
-  'src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.spec.ts': 1614,
+  'src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.spec.ts': 1683,
   'src/domains/store/imports/adapters/accounting/journal-entries.runner.postgres.spec.ts': 1006,
+  'src/domains/store/imports/adapters/products-measure.postgres.spec.ts': 559,
   'src/domains/store/imports/runs/import-year-split.service.spec.ts': 532,
   'src/domains/store/imports/match/import-existing-choice.postgres.spec.ts': 631,
   'src/domains/store/imports/accounting/import-stock-entry.check.spec.ts': 328,
   'src/domains/store/imports/split/import-split.service.spec.ts': 535,
   'src/domains/store/imports/apply/import-apply.interrupted.postgres.spec.ts': 252,
   'src/domains/store/imports/adapters/wallets/wallets-opening.runner.postgres.spec.ts': 338,
-  'src/domains/store/imports/adapters/layaway/layaway-opening.runner.postgres.spec.ts': 237,
-  'src/domains/store/imports/reports/migration-reconciliation/reconciliation.postgres.spec.ts': 257,
+  'src/domains/store/imports/adapters/layaway/layaway-opening.runner.postgres.spec.ts': 330,
+  'src/domains/store/imports/reports/migration-reconciliation/reconciliation.postgres.spec.ts': 400,
   'src/domains/store/imports/adapters/inventory-batches/inventory-batches.postgres.spec.ts': 233,
   'src/domains/store/imports/archive/import-archive-writer.service.spec.ts': 184,
   'src/domains/store/imports/revert/import-revert.postgres.spec.ts': 178,

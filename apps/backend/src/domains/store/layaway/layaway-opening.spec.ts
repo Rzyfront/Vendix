@@ -23,7 +23,7 @@ const input = (extra: Partial<OpeningLayaway> = {}): OpeningLayaway => ({
 function build() {
   const order: string[] = [];
   const tx = {
-    $queryRaw: jest.fn(async () => { order.push('lock'); return []; }),
+    $queryRaw: jest.fn(async () => { order.push('lock'); return [{ id: 5 }]; }),
     layaway_plans: {
       findFirst: jest.fn().mockResolvedValue({ plan_number: 'LAY-00007' }),
       create: jest.fn().mockResolvedValue({ id: 5 }),
@@ -92,7 +92,7 @@ describe('LayawayService · apertura', () => {
   });
 
   it.each([
-    ['abonar', (s: LayawayService) => s.makePayment(5, { amount: 1 })],
+    ['abonar', (s: LayawayService) => s.makePayment(5, { amount: 1, store_payment_method_id: 2 })],
     ['completar', (s: LayawayService) => s.complete(5)],
     ['cambiar las cuotas', (s: LayawayService) => s.modifyInstallments(5, { installments: [] })],
   ])('%s bloquea la fila del plan antes de leerla', async (_what, act) => {
