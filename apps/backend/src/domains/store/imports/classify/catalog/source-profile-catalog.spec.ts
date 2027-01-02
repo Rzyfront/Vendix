@@ -5,6 +5,7 @@ import { TableNormalizer } from '../../normalize/table-normalizer';
 import type { NormalizedTable } from '../../normalize/normalize.types';
 import { ruleLevel } from '../cascade/rule-level';
 import { IMPORT_IGNORE_COLUMN } from '../cascade/target-labels';
+import { SIIGO_PYME_8 } from './profiles/siigo.pyme-8';
 import { ImportSourceProfileRegistry } from '../cascade/source-profiles';
 import { join } from 'path';
 import { catalogForSpecs, placeholderKeysWithRealHandler } from './fixtures/catalog-specs.fixtures-spec';
@@ -348,6 +349,8 @@ describe('perfil Siigo', () => {
       'Costo unitario': 'cost_price',
     });
     // The code keeps its leading zeros (it is a SKU, not a number).
+    // QUI-1471: the rate of the IVA is the tax of the product, never a column left out.
+    expect(SIIGO_PYME_8.sheets[0].columns.find((c) => c.header === 'Porcentaje IVA')?.field).toBe('tax_category_names');
     expect(pyme.cell('Código', 0).value).toBe('0010001');
     expect(pyme.cell('Precio venta 1', 0).value).toBe(4500.5);
   });
@@ -484,7 +487,7 @@ describe('perfil Loggro', () => {
 });
 
 describe('perfil Shopify', () => {
-  it('Productos: mapeo y montos con punto decimal; «Variant Grams» (gramos) nunca va al peso en kg', () => {
+  it('Productos: mapeo y montos con punto decimal; «Variant Grams» va al peso, que se lee en kilos', () => {
     const r = expectRecognised(SHOPIFY_PRODUCTS, 'products');
     expect(r.fields).toEqual({
       Handle: IMPORT_IGNORE_COLUMN,
@@ -492,14 +495,13 @@ describe('perfil Shopify', () => {
       Vendor: 'brand_name',
       Type: 'category_names',
       'Variant SKU': 'sku',
-      'Variant Grams': IMPORT_IGNORE_COLUMN,
+      'Variant Grams': 'weight',
       'Variant Price': 'base_price',
       'Cost per item': 'cost_price',
       'Variant Barcode': 'barcode',
     });
     expect(r.cell('Variant Price', 0).value).toBe(45000);
     expect(r.cell('Cost per item', 0).value).toBe(18000.5);
-    expect([...r.outcome.columns.values()]).not.toContain('weight');
   });
 
   it('Clientes: nombres, correo y teléfono', () => {

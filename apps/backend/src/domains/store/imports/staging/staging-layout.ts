@@ -687,7 +687,7 @@ const STOCK_LIMIT = /\b(minim[oa]s?|maxim[oa]s?|min|max|reorden|reposicion|segur
 const COUNT_FIELDS: ReadonlySet<string> = new Set(['stock_quantity', 'quantity']);
 /** Fields of money or of how many. */
 const FIGURE_FIELD = /(^|_)(price|cost|amount|quantity|balance|total|salary|weight)(_|$)/;
-const PHONE_TITLE = /\b(telefonos?|tel|tlf|tfno|celular(es)?|cel|movil|whatsapp|phone|mobile)\b/;
+export const PHONE_TITLE = /\b(telefonos?|tel|tlf|tfno|celular(es)?|cel|movil|whatsapp|phone|mobile)\b/;
 
 /**
  * Whether a column may be the rate of a purchase. One of the consumption tax is

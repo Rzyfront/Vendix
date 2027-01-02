@@ -54,7 +54,9 @@ import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adj
 import type { ProductsImportTargetAdapter } from '../adapters/products-import-target.adapter';
 import { asksMeasure, countsWithoutUnit, MEASURE_DECISION, needsColumn, readMeasureAnswer, saysAnswered, withStatedUnits, type ColumnDecimal, type MeasureAnswer } from '../adapters/products-measure';
 import { inheritedDecimals, quantityDecimals } from './quantity-decimals';
+import { damagedCodeIssues, withWholeCodes } from './damaged-codes';
 import { withPersonRead } from './staged-person';
+import { unloadedColumns, unloadedNotices, withOtherPhone, type UnloadedColumn } from './unloaded-columns';
 import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
 import { saysDataKept } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
@@ -206,6 +208,8 @@ interface TableValidationContext {
   table: StagingTableRecord;
   layout: CompiledLayout;
   columns: { ref: string; field: string; header?: string }[];
+  /** The ones without a field that nobody left out: what they say is told in the row. */
+  unloaded: readonly UnloadedColumn[];
   /** What each field of the target expects of its cell (`rowData`). */
   fields: ReadonlyMap<string, FieldReading>;
   /** Columns that go to a field of figures (`figureRefs`). */
@@ -1596,6 +1600,7 @@ export class ImportStagingValidationService {
       table,
       layout: compileLayout(readLayoutOps(table.layout_ops)),
       columns,
+      unloaded: unloadedColumns(readColumnMap(table.column_map)),
       fields,
       figures: figureRefs(columns, fields),
       handler,
@@ -1709,9 +1714,8 @@ export class ImportStagingValidationService {
     const wasDropped = !!raw.layout_dropped;
     const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
     if (nextRaw) delete nextRaw.layout_dropped;
-    const values = withoutSheetErrors(cells);
-    const written = withoutSheetErrors(writtenTexts(raw, ctx.layout));
-    const read = withPersonRead(rowData(values, ctx.columns, ctx.fields, written, ctx.table.movement), ctx.columns);
+    const { values, written } = this.cellsOf(ctx, raw, cells);
+    const read = this.readData(ctx, raw, values, written);
     // A missing SKU or supplier code comes from another cell of the row
     // before anything compares it (R21-4).
     const { data: keyed, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
@@ -1739,10 +1743,41 @@ export class ImportStagingValidationService {
   /** What the cells of a row say by themselves, whatever its target: an error of the sheet, or a figure that is not the one shown. */
   private cellIssues(ctx: TableValidationContext, row: Pick<StagingRowRecord, 'row_ref' | 'raw'>): ImportRowIssue[] {
     const raw = readRaw(row.raw);
+    const cells = layoutRow(row.row_ref, raw, ctx.layout, ctx.figures);
     return [
-      ...sheetErrorIssues(layoutRow(row.row_ref, raw, ctx.layout, ctx.figures), ctx.columns),
+      ...sheetErrorIssues(cells, ctx.columns),
+      ...damagedCodeIssues(cells, writtenTexts(raw, ctx.layout), ctx.columns, ctx.fields, raw.native),
       ...shownNumberNotices(raw, ctx.layout, ctx.columns, ctx.fields, ctx.table.movement),
+      ...(cells ? this.unloadedIssues(ctx, raw, cells) : []),
     ];
+  }
+
+  /** The cells of a row without the errors of the sheet and with its long codes whole. */
+  private cellsOf(ctx: TableValidationContext, raw: StagingRaw, cells: Record<string, string>): { values: Record<string, string>; written: Record<string, string> } {
+    return withWholeCodes(withoutSheetErrors(cells), withoutSheetErrors(writtenTexts(raw, ctx.layout)), ctx.columns, ctx.fields, raw.native);
+  }
+
+  private readData(ctx: TableValidationContext, raw: StagingRaw, values: Record<string, string>, written: Record<string, string>): Record<string, unknown> {
+    const data = withPersonRead(rowData(values, ctx.columns, ctx.fields, written, ctx.table.movement), ctx.columns);
+    return withOtherPhone(data, { target: ctx.table.target_key, values, unloaded: ctx.unloaded }, this.leftEmpty(ctx, raw, 'phone'));
+  }
+
+  /** The person emptied the cell of `field`: nothing takes its place. */
+  private leftEmpty(ctx: TableValidationContext, raw: StagingRaw, field: string): boolean {
+    const ref = ctx.columns.find((column) => column.field === field)?.ref;
+    return ref !== undefined && raw.edits?.[ref]?.trim() === '';
+  }
+
+  /** What the row says in columns that are not loaded. */
+  private unloadedIssues(ctx: TableValidationContext, raw: StagingRaw, cells: Record<string, string>): ImportRowIssue[] {
+    if (ctx.unloaded.length === 0) return [];
+    const { values, written } = this.cellsOf(ctx, raw, cells);
+    const data = rowData(values, ctx.columns, ctx.fields, written, ctx.table.movement);
+    return unloadedNotices(
+      { target: ctx.table.target_key, values, unloaded: ctx.unloaded },
+      data,
+      { ...(data.phone ? { phone: String(data.phone) } : {}), cleared: this.leftEmpty(ctx, raw, 'phone') },
+    );
   }
 
   /** `data` with the units the row and the headers say (u5-55). */

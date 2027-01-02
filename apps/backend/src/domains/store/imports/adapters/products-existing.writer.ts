@@ -47,6 +47,7 @@ import {
   readProductTaxState,
   recordProductTaxChange,
 } from './products-tax-change';
+import { taxNames, type NamedTax, type TaxReading } from './products-tax-names';
 
 /**
  * «Actualizar» and «Reemplazar» over a product of the store and its variants
@@ -97,7 +98,7 @@ export interface ProductsExistingDeps {
   readVariants(db: Tx, storeId: number, where: { productIds: number[] }): Promise<Map<number, Record<string, unknown> & { product_id: number }>>;
   /** Categories and brands an import undo archived: the load brings them back without asking. */
   undoArchived(db: Tx, storeId: number): Promise<Record<'categories' | 'brands', ReadonlySet<number>>>;
-  taxIds(db: Tx, storeId: number, organizationId: number, names: string[]): Promise<Map<string, number>>;
+  taxReader(db: Tx, storeId: number, organizationId: number, names: string[]): Promise<(name: string) => TaxReading<NamedTax>>;
   services?: ProductsChoiceServices;
 }
 
@@ -786,14 +787,16 @@ export class ProductsExistingWriter {
   ): Promise<void> {
     if (value === undefined) return;
     const { store_id, organization_id } = ctx.snapshot;
-    const wanted = names(value);
-    const byName = await this.deps.taxIds(ctx.tx, store_id, organization_id, wanted);
-    const missing = wanted.find((name) => !byName.has(headerKey(name)));
-    if (missing) {
-      plan.issues.push(issueOf(TAX_FIELD, 'tax_not_found', `El impuesto «${missing}» no existe en la tienda: créalo en Impuestos o corrige el nombre.`));
+    const sent = taxNames(value);
+    const read = sent.map(await this.deps.taxReader(ctx.tx, store_id, organization_id, sent));
+    const error = read.find((reading) => reading.error)?.error;
+    if (error) {
+      plan.issues.push(issueOf(TAX_FIELD, 'tax_not_found', error));
       return;
     }
-    const ids = [...new Set(wanted.map((name) => byName.get(headerKey(name)) as number))];
+    const wanted = [...new Map(read.flatMap(({ tax }) => (tax ? [[tax.id, tax.name] as const] : [])))];
+    if (sent.length > 0 && wanted.length === 0) return;
+    const ids = wanted.map(([id]) => id);
     const stored = new Map(record.product_tax_assignments.map((t) => [t.tax_category_id, t.is_inclusive]));
     const same = sameSet(ids, [...stored.keys()]);
     if (same && !record.iva_excluded) return;
@@ -807,7 +810,7 @@ export class ProductsExistingWriter {
     const change: ImportExistingChange = {
       field: TAX_FIELD,
       before: listed(record.iva_excluded === true, record.product_tax_assignments.flatMap((t) => t.tax_categories?.name ?? [])),
-      after: listed(record.iva_excluded === true && !endsExclusion, wanted),
+      after: listed(record.iva_excluded === true && !endsExclusion, wanted.map(([, name]) => name)),
     };
     if (!(loading ? loadChangesTaxes(ctx, head) : canApproveTaxesInContext())) {
       patch.tax_kept = head.id;

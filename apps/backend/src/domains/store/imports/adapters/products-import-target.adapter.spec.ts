@@ -1575,6 +1575,33 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
 
   // ── Taxes of a sister store, references across connections, real writer ──
 
+  it('QUI-1471 · «Porcentaje IVA» → 19: el producto entra con el IVA 19 % de la tienda, también al actualizar; uno que no hay deja la fila en error', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const withRate = async (rate: string): Promise<number> => {
+        const id = await w.tax(`Impuesto ${uid()}`);
+        await h.insert('tax_rates', { tax_category_id: id, store_id: w.store.store_id, rate, name: 'Tarifa' });
+        return id;
+      };
+      const iva19 = await withRate('0.19');
+      const iva5 = await withRate('0.05');
+      const loaded = await w.load('create', [{ name: 'Gaseosa', sku: `GAS-${uid()}`, base_price: '3000', tax_category_names: '19' }]);
+      expect(loaded.results[0].status).toBe('created');
+      expect(w.payloads[0]).toEqual(expect.objectContaining({ tax_category_ids: [iva19] }));
+
+      const sku = `UPD-${uid()}`;
+      await w.product({ sku, base_price: 100 });
+      const updated = await w.load('update', [{ name: 'Leche', sku, base_price: '150', tax_category_names: '0,05' }], await secondRun(w));
+      expect(updated.results[0].status).toBe('updated');
+      expect(w.payloads.at(-1)).toEqual(expect.objectContaining({ tax_category_ids: [iva5] }));
+
+      const run3 = await secondRun(w);
+      const none = await w.load('create', [{ name: 'Postre', sku: `POS-${uid()}`, base_price: '3000', tax_category_names: '16%' }], run3);
+      expect(none.results[0].error?.code).toBe('tax_not_found');
+      const [validation] = await w.as(() => w.target.validateRows(none.staging, { table_id: String(run3.table_id), run_id: run3.id, movement: 'create' }));
+      expect(validation.issues.find((i) => i.field === 'tax_category_names')?.message).toContain('no tiene un impuesto del 16 %');
+    }));
+
   it('a tax named like one of a sister store of the organization resolves to this store\'s, never the sister\'s', () =>
     withTwoStores(async (h) => {
       const w = await world(h);

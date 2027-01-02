@@ -160,6 +160,7 @@ import {
   type MeasuredProduct,
   type RowMeasure,
 } from './products-measure';
+import { TAX_READ_CODE, saysRate, taxNames, taxReader, type NamedTax, type TaxReading } from './products-tax-names';
 import { TAX_NOT_APPROVED, bringsIva, loadChangesTaxes, readProductTaxState, recordProductTaxChange, saysTaxNotApproved } from './products-tax-change';
 
 /**
@@ -1650,9 +1651,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     const store = (await catalog.stores.findUnique({ where: { id: anchor.storeId }, select: { organization_id: true } })) as {
       organization_id: number;
     } | null;
-    const taxNames = new Set(
-      (await saleTaxes(catalog, anchor.storeId, store?.organization_id ?? null)).map((t) => headerKey(t.name)),
-    );
+    const readTax = taxReader(await saleTaxes(catalog, anchor.storeId, store?.organization_id ?? null));
     const seen = new Map<string, CatalogRef | null>();
     const lookup = async (kind: 'categories' | 'brands', name: string) => {
       const key = `${kind}:${headerKey(name)}`;
@@ -1668,10 +1667,9 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     };
     const undoArchived = await undoArchivedIds(catalog, anchor.storeId);
     for (const row of active) {
-      for (const name of splitNames(row.data.tax_category_names)) {
-        if (!taxNames.has(headerKey(name))) {
-          add(row.id, issue('tax_category_names', 'tax_not_found', `El impuesto «${name}» no existe en la tienda: créalo en Impuestos o corrige el nombre.`));
-        }
+      for (const { error, notice } of taxNames(row.data.tax_category_names).map(readTax)) {
+        if (error) add(row.id, issue('tax_category_names', 'tax_not_found', error));
+        if (notice) add(row.id, issue('tax_category_names', TAX_READ_CODE, notice, 'warning'));
       }
       const refs: { kind: 'categories' | 'brands'; field: string; noun: string; names: string[] }[] = [
         { kind: 'categories', field: 'category_names', noun: 'categoría', names: splitNames(row.data.category_names) },
@@ -1709,18 +1707,18 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     anchor: StagingAnchor | null,
   ): Promise<Map<number, ImportRowIssue>> {
     const out = new Map<number, ImportRowIssue>();
-    const asked = changing.filter(({ row }) => splitNames(row.data.tax_category_names).length > 0);
+    const asked = changing.filter(({ row }) => taxNames(row.data.tax_category_names).length > 0);
     if (!anchor || asked.length === 0) return out;
     const db = this.prisma.withoutScope() as unknown as Db;
     const store = (await db.stores.findUnique({ where: { id: anchor.storeId }, select: { organization_id: true } })) as { organization_id: number } | null;
-    const byName = taxesByName(await saleTaxes(db, anchor.storeId, store?.organization_id ?? null));
+    const readTax = taxReader(await saleTaxes(db, anchor.storeId, store?.organization_id ?? null));
     const products = await readProducts(db, anchor.storeId, asked.map(({ product_id }) => product_id));
     const approves = canApproveTaxesInContext();
     for (const { row, product_id } of asked) {
-      const sent = splitNames(row.data.tax_category_names).map((name) => byName.get(headerKey(name)));
-      const known = sent.filter((tax): tax is SaleTax => tax !== undefined);
-      // An unknown tax is already the error of the row.
-      if (known.length < sent.length) continue;
+      const sent = taxNames(row.data.tax_category_names).map(readTax);
+      const known = sent.flatMap(({ tax }) => tax ?? []);
+      // An unknown tax is already the error of the row, and «0 %» without one leaves the product as it is.
+      if (sent.some(({ error }) => error) || known.length === 0) continue;
       const { changes, ends_exclusion } = taxesChange(products.get(product_id), known);
       if (changes && !approves) out.set(row.id, TAX_NOT_APPROVED);
       else if (ends_exclusion) {
@@ -1908,12 +1906,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
 
 // ─── Shared reads ────────────────────────────────────────────────────────────
 
-interface SaleTax {
-  id: number;
-  name: string;
-  store_id: number | null;
-  tax_type: string | null;
-}
+type SaleTax = NamedTax;
 
 /**
  * Sales taxes a product row may name: of the store, or of its organization
@@ -1933,19 +1926,15 @@ async function saleTaxes(
       OR: [{ store_id: storeId }, ...(organizationId !== null ? [{ organization_id: organizationId, store_id: null }] : [])],
       AND: [salesTaxTypeWhere()],
     },
-    select: { id: true, name: true, store_id: true, tax_type: true },
+    select: {
+      id: true,
+      name: true,
+      store_id: true,
+      tax_type: true,
+      tax_rates: { where: { OR: [{ store_id: storeId }, { store_id: null }] }, select: { rate: true } },
+    },
     orderBy: { id: 'asc' },
   })) as SaleTax[];
-}
-
-/** By `headerKey` of the name: a store tax wins over an organization tax with the same name. */
-function taxesByName(found: readonly SaleTax[]): Map<string, SaleTax> {
-  const out = new Map<string, SaleTax>();
-  for (const t of [...found].sort((a, b) => Number(b.store_id !== null) - Number(a.store_id !== null))) {
-    const key = headerKey(t.name);
-    if (!out.has(key)) out.set(key, t);
-  }
-  return out;
 }
 
 /** What the taxes of a file would change in a product of the store. */
@@ -2192,7 +2181,7 @@ export class ProductsImportTargetAdapter
     private readonly choice?: ProductsChoiceServices,
   ) {
     this.validator = new ProductsRowValidator(handler, prisma, parsers);
-    this.existing = new ProductsExistingWriter({ parsers, readProducts, readVariants, returnedUnits, saveUnits, undoArchived: undoArchivedIds, taxIds: (...args) => this.taxIds(...args), services: choice });
+    this.existing = new ProductsExistingWriter({ parsers, readProducts, readVariants, returnedUnits, saveUnits, undoArchived: undoArchivedIds, taxReader: (...args) => this.taxReader(...args), services: choice });
   }
 
   /** D13: only stock and accounting are high impact; the quantity column has its own card. */
@@ -2579,6 +2568,16 @@ export class ProductsImportTargetAdapter
         },
       },
     });
+    const rated = described.flatMap((row) => (saysRate(row.data.tax_category_names) ? taxNames(row.data.tax_category_names) : []));
+    const readTax = await this.taxReader(ctx.tx, ctx.snapshot.store_id, ctx.snapshot.organization_id, rated);
+    /** «19» as the tax it is; what is not found stays as the file says it. */
+    const taxesOf = (value: unknown): unknown =>
+      saysRate(value)
+        ? taxNames(value).flatMap((name) => {
+            const { tax, error } = readTax(name);
+            return tax?.name ?? (error ? name : []);
+          })
+        : value;
     const byId = new Map(products.map((product) => [product.id, product]));
     const measured = products.some((product) => product.state !== 'archived' && stockUnitOf(product));
     const catalog = measured ? await this.validator.units() : new Map<string, UomRef>();
@@ -2621,7 +2620,7 @@ export class ProductsImportTargetAdapter
           ...own(product, product.base_price),
           ...changeOf('brand_name', product.brands?.name, data.brand_name, 'list'),
           ...changeOf('category_names', product.product_categories.map((c) => c.categories?.name).filter(Boolean), data.category_names, 'list'),
-          ...changeOf('tax_category_names', product.product_tax_assignments.map((t) => t.tax_categories?.name).filter(Boolean), data.tax_category_names, 'list'),
+          ...changeOf('tax_category_names', product.product_tax_assignments.map((t) => t.tax_categories?.name).filter(Boolean), taxesOf(data.tax_category_names), 'list'),
           ...changeOf('description', product.description, data.description),
           ...changeOf('weight', product.weight, money('weight'), 'number'),
           ...changeOf('track_inventory', product.track_inventory, this.parsers.parseBoolean(data.track_inventory)),
@@ -2834,8 +2833,8 @@ export class ProductsImportTargetAdapter
         if (sku) live.add(sku);
       }
     }
-    const taxNames = [...new Set(heads.flatMap((row) => splitNames(row.data.tax_category_names)))];
-    const taxes = await this.taxIds(ctx.tx, storeId, ctx.snapshot.organization_id, taxNames);
+    const sent = [...new Set(heads.flatMap((row) => taxNames(row.data.tax_category_names)))];
+    const readTax = await this.taxReader(ctx.tx, storeId, ctx.snapshot.organization_id, sent);
     const out = new Set<number>();
     for (const row of heads) {
       const sku = keyValue(row.data.sku);
@@ -2845,7 +2844,7 @@ export class ProductsImportTargetAdapter
         (movement === 'create' && isLive) ||
         (isLive && measureOf(row.data) !== null) ||
         (movement === 'update' && !isLive && !isReactivable) ||
-        splitNames(row.data.tax_category_names).some((name) => !taxes.has(headerKey(name)))
+        taxNames(row.data.tax_category_names).some((name) => readTax(name).error)
       ) {
         out.add(row.id);
       }
@@ -3765,9 +3764,8 @@ export class ProductsImportTargetAdapter
     return found.id;
   }
 
-  private async taxIds(tx: Db, storeId: number, organizationId: number, names: string[]): Promise<Map<string, number>> {
-    if (names.length === 0) return new Map();
-    return new Map([...taxesByName(await saleTaxes(tx, storeId, organizationId))].map(([key, tax]) => [key, tax.id]));
+  private async taxReader(tx: Db, storeId: number, organizationId: number, names: string[]): Promise<(name: string) => TaxReading<SaleTax>> {
+    return taxReader(names.length === 0 ? [] : await saleTaxes(tx, storeId, organizationId));
   }
 
   /**
@@ -3915,18 +3913,19 @@ export class ProductsImportTargetAdapter
 
     // Taxes first: an unknown tax is the row's real error (step 1 skipped
     // its category and brand for it, see doomedHeads).
-    const taxes = splitNames(head.data.tax_category_names);
+    const taxes = taxNames(head.data.tax_category_names);
     let tax_kept: number[] | undefined;
     if (taxes.length > 0) {
-      const byName = await this.taxIds(ctx.tx, storeId, ctx.snapshot.organization_id, taxes);
+      const readTax = await this.taxReader(ctx.tx, storeId, ctx.snapshot.organization_id, taxes);
       const ids: number[] = [];
-      for (const name of taxes) {
-        const id = byName.get(headerKey(name));
-        if (id === undefined) return { error: { code: 'tax_not_found', field: 'tax_category_names', message: `El impuesto «${name}» no existe en la tienda.` } };
-        ids.push(id);
+      for (const { tax, error } of taxes.map(readTax)) {
+        if (error) return { error: { code: 'tax_not_found', field: 'tax_category_names', message: error } };
+        if (tax) ids.push(tax.id);
       }
+      // «0 %» without a tax of that rate: nothing is assigned, and nothing is taken off.
+      if (ids.length === 0) delete payload.tax_category_ids;
       // The one of a product the store has changes only with the permission of the person who loads (T37.5).
-      if (existing && !loadChangesTaxes(ctx, head)) tax_kept = [...new Set(ids)];
+      else if (existing && !loadChangesTaxes(ctx, head)) tax_kept = [...new Set(ids)];
       else payload.tax_category_ids = [...new Set(ids)];
     }
     const brand = text(head.data.brand_name);

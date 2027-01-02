@@ -153,6 +153,7 @@ import {
   type StagingRunRecord,
   type StagingTableRecord,
 } from './staging.types';
+import { TAKEN_CODE } from './unloaded-columns';
 
 /** Notices with the value, number or month of an entry: the same permission as in the undo. */
 const ENTRY_NOTICES: ReadonlySet<string> = new Set([
@@ -2256,6 +2257,7 @@ export class ImportRunViewService {
     const issues: ImportRowIssue[] = stored.map(({ match: _match, late: _late, ...issue }: ImportMatchIssue & { late?: unknown }) => withNewReference(booksIssueFor(taxIssueForReader(issue), readsBooks)));
     const data = record(row.data);
     const derivedFields = new Set(stored.filter((i) => i.code === IMPORT_EXISTING_CODES.derived).map((i) => i.field));
+    const takenFields = new Set(stored.filter((i) => i.code === TAKEN_CODE).map((i) => i.field));
     // The doubts of the reading (AI page still cut, value not recovered, a
     // total that does not match, §7.2) live in `raw` because revalidation
     // rebuilds `errors`. `raw.doubt` alone: a row not checked yet.
@@ -2268,7 +2270,7 @@ export class ImportRunViewService {
     const cells: StagingRowCell[] = columns.map((column) => {
       // As it will be loaded: a code that looks like a date shows the code.
       const read = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
-      const derived = !read && !!column.field && derivedFields.has(column.field);
+      const derived = !read && !!column.field && (derivedFields.has(column.field) || takenFields.has(column.field));
       const value = derived ? String(data[column.field as string] ?? '') : read;
       const error = column.field ? issues.find((i) => i.field === column.field && i.severity === 'error') : undefined;
       const doubt = doubts.find((d) => d.column === column.ref);
