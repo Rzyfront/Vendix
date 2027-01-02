@@ -542,6 +542,11 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
       // 398 y 559 px: 9 px entre columnas; con ancho de sobra, 16 px.
       for (const [width, side] of [['398px', 0.28125], ['559px', 0.28125], ['837px', 0.5]] as const) {
         el().style.width = width;
+        // `app-table` anima los cambios de sus celdas: se mide el valor final.
+        void getComputedStyle(cells(1)[0].closest('td')!).paddingLeft;
+        for (const animation of el().getAnimations({ subtree: true })) {
+          if (animation instanceof CSSTransition) animation.finish();
+        }
         for (const cell of Array.from(
           el().querySelectorAll('thead th, tbody tr:first-child td'),
           (node) => getComputedStyle(node),
