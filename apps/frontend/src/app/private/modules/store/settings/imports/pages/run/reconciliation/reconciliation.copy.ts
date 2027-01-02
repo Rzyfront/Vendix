@@ -6,6 +6,8 @@ const rows = (n: number): string => `${importThousands(n)} ${n === 1 ? 'fila' : 
 export const IMPORT_RECONCILIATION_COPY = {
   open: 'Comparar con mi sistema anterior',
   title: 'Tu negocio ya está en Vendix',
+  /** What was loaded matches, and the file also brought figures that were not loaded: the subtitle says which. */
+  titlePartial: 'Lo que cargaste ya está en Vendix',
   /** There are differences or missing rows to review before closing the migration. */
   titleReview: 'Revisa las diferencias con tu sistema anterior',
   /** Nothing got to Vendix or totals are not yet compared: the business is not confirmed there yet. */

@@ -44,6 +44,8 @@ import { buildReconciliationWorkbook } from './reconciliation.xlsx';
 const MAX_FILE_ROWS = 10_000;
 const MAX_CANDIDATES = 100;
 const SHARED_BOOKS: readonly ImportTargetKey[] = ['journal_entries', 'opening_balances'];
+/** What the business owes, is owed and spent: without it, it is not whole here. */
+const ACCOUNTING_KINDS: ReadonlySet<string> = new Set<ImportTargetKey>(['expenses', 'receivables_opening', 'payables_opening', 'opening_balances', 'journal_entries', 'wallets_opening', 'layaway_opening']);
 /** Lists with no line of their own: without saying so, «Cuadra» would seem to be also of them. */
 const UNCOMPARED_TARGETS: readonly ImportTargetKey[] = ['suppliers', 'employees'];
 /** Nothing of these stayed in the store. */
@@ -450,6 +452,17 @@ export class ReconciliationService {
             : baseStatus === 'match' && (rest.length > 0 || hasUnreadableRuns)
               ? 'no_data'
               : baseStatus;
+    const not_loaded = [
+      ...new Set(
+        consult.flatMap((group) => {
+          const table = byKey.get(`${group.run_id}:${group.source_id}:${group.table_key}`);
+          const kind = table?.target_key ?? table?.deferred_kind;
+          const waits = !!kind && !table?.unsupported_kind && (group.outcome === 'out_of_scope' || ACCOUNTING_KINDS.has(kind));
+          return waits ? [tableLabel(table)] : [];
+        }),
+      ),
+    ];
+    const compared = lines.some((line) => line.status !== 'no_data');
     return {
       ...scope,
       solved: repeated.solved,
@@ -458,9 +471,10 @@ export class ReconciliationService {
         number: run.number,
         can_edit: this.access.isAuthor(run),
         status,
-        subtitle: lines.some((line) => line.status !== 'no_data')
-          ? 'Comparé los totales con los de tu sistema anterior.'
-          : 'Escribe los totales de tu sistema anterior y los comparo con los de Vendix.',
+        subtitle: [
+          compared ? 'Comparé los totales con los de tu sistema anterior.' : 'Escribe los totales de tu sistema anterior y los comparo con los de Vendix.',
+          ...(not_loaded.length > 0 ? [`Todavía falta en Vendix, y quedó solo para consultar: ${listed(not_loaded)}.`] : []),
+        ].join(' '),
         lines,
         imports,
         consult: consult.map((group) => {
@@ -473,6 +487,7 @@ export class ReconciliationService {
             reason: missingReasonText(group.outcome, group.code),
           };
         }),
+        not_loaded,
         notices,
       },
     };

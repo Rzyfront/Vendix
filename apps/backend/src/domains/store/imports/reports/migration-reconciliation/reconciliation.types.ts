@@ -194,6 +194,8 @@ export interface ReconciliationView {
   lines: ReconciliationLineView[];
   imports: ReconciliationImport[];
   consult: ReconciliationConsult[];
+  /** Of them, what the business has in the file and is still missing here: the modules with figures the importer did not load. */
+  not_loaded: string[];
   notices: string[];
 }
 

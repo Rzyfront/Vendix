@@ -267,6 +267,22 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     await module?.close();
   });
 
+  it('QUI-1471 · la cartera y los gastos del mismo libro que no se cargaron salen como lo que falta; las ventas pasadas no', async () => {
+    const store = await createStore();
+    const job = await settle(store, [{ target: 'products', rows: [{ name: 'Café' }] }], { 's1:1': 'applied' });
+    const tenant = { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id };
+    const { id: source_id } = await db().import_sources.findFirstOrThrow({ where: { run_id: job.run_id } });
+    const kept = [['k1', { deferred_kind: 'receivables_opening' }], ['k2', { target_key: 'expenses' }], ['k3', { unsupported_kind: 'historical_sales' }]] as const;
+    for (const [table_key, kind] of kept) {
+      await db().import_tables.create({ data: { ...tenant, source_id, table_key, locator: 'Hoja', status: 'skipped', ...kind } });
+      await db().import_row_outcomes.create({ data: { ...tenant, source_id, table_key, row_number: 1, outcome: 'out_of_scope' } });
+    }
+    const view = await as(store, () => report.view(job.public_id));
+    expect(view.consult).toHaveLength(3);
+    expect(view.not_loaded).toEqual(['Cartera de clientes inicial', 'Gastos']);
+    expect(view.subtitle).toContain('Todavía falta en Vendix, y quedó solo para consultar: Cartera de clientes inicial y Gastos.');
+  });
+
   it('aceptación: $12.400.000 en el archivo y $12.350.000 cargados son −$50.000 y la factura que no entró; sin total de origen no dice que cuadra', async () => {
     const store = await createStore();
     const job = await load(store, [portfolio(store)]);

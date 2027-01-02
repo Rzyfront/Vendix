@@ -57,6 +57,8 @@ export interface ReconciliationReport {
   imports: ReconciliationImport[];
   /** What stayed only to be consulted, and why. */
   consult: { import_number: number; label: string; file_name: string; rows: number; reason: string }[];
+  /** Modules with figures the file brought and the importer did not load: the business is not whole here. */
+  not_loaded: string[];
   notices: string[];
 }
 

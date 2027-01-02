@@ -335,12 +335,12 @@ export class ReconciliationPageComponent {
     const shown = this.report();
     if (!shown) return this.copy.titleEmpty;
     if (shown.status === 'review') return this.copy.titleReview;
-    if (shown.status === 'match' && this.hasLoadedRows()) return this.copy.title;
+    if (shown.status === 'match' && this.hasLoadedRows()) return shown.not_loaded.length > 0 ? this.copy.titlePartial : this.copy.title;
     return this.copy.titleEmpty;
   });
   readonly vexPose = computed<ImportVexPose>(() => {
     const shown = this.report();
-    if (shown?.status === 'match' && this.hasLoadedRows()) return 'done';
+    if (shown?.status === 'match' && this.hasLoadedRows() && shown.not_loaded.length === 0) return 'done';
     if (shown?.status === 'review') return 'sorry';
     return 'hello';
   });

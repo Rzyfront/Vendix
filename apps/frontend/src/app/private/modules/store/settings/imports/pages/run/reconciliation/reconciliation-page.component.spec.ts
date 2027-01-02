@@ -91,6 +91,7 @@ const report = (over: Partial<ReconciliationReport> = {}): ReconciliationReport 
     },
   ],
   consult: [{ import_number: 123, label: 'Cotizaciones', file_name: 'cotizaciones.xlsx', rows: 12, reason: 'Todavía no se carga aquí.' }],
+  not_loaded: [],
   notices: [],
   ...over,
 });
@@ -375,6 +376,14 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     await open(report({ status: 'match', lines: [line('products', { label: 'Productos', money: false })] }));
     expect(text(root().querySelector('h1'))).toBe('Tu negocio ya está en Vendix');
     expect(root().querySelector('app-import-vex img')?.getAttribute('src')).toContain('listo.webp');
+  });
+
+  it('QUI-1471 · si falta la cartera o los saldos del mismo libro, no dice que el negocio ya está en Vendix ni celebra', async () => {
+    const subtitle = 'Comparé los totales. Todavía falta en Vendix, y quedó solo para consultar: Gastos.';
+    await open(report({ status: 'match', subtitle, not_loaded: ['Gastos'], lines: [line('products', { label: 'Productos', money: false })] }));
+    expect(text(root().querySelector('h1'))).toBe('Lo que cargaste ya está en Vendix');
+    expect(text(byId('subtitle'))).toBe(subtitle);
+    expect(root().querySelector('app-import-vex img')?.getAttribute('src')).not.toContain('listo.webp');
   });
 
   it('si no se puede leer lo dice y se intenta de nuevo; apagado, la dirección no existe', async () => {
