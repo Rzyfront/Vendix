@@ -157,6 +157,13 @@ export function currencyOf(text: string, locale: string): string | null {
   return locale.toLowerCase().endsWith('-co') ? 'COP' : null;
 }
 
+/** Currency of a figure that is not in the one of the store («US$ 25.50» where it sells in pesos), or `null`. A bare `$` is the one of the store. */
+export function foreignCurrencyOf(text: string, store: string): string | null {
+  if (!/\d/.test(text)) return null;
+  const written = /us\$|usd|d[oó]lar/i.test(text) ? 'USD' : /€|eur/i.test(text) ? 'EUR' : null;
+  return written === store ? null : written;
+}
+
 export function hasCurrencySymbol(text: string): boolean {
   return CURRENCY_TOKEN.test(text) && isNumericText(text);
 }

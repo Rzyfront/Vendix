@@ -1,3 +1,4 @@
+import { inferDateOrder, parseDateCell } from '../../normalize/value-parsers';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import type { RawTableChunk } from '../../contracts/imports-contract';
 import { ImportParseSemaphore } from './parse-semaphore';
@@ -623,10 +624,26 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     );
     const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer, `lista.${type}`), ctx));
     expect(rowsOf(chunks).slice(1)).toEqual([
-      ['7701234567890', '12345678901234', '123456789.12', '00042', '0.125', '3/4/26', '7701234567891', '0.3'],
-      ['-770123456789', 'SKU-7.70123E+12', '0.00000012', '00007', '1.250', '12/4/26', '1500', '12.5'],
+      ['7701234567890', '12345678901234', '123456789.12', '00042', '0.125', '2026-03-04', '7701234567891', '0.3'],
+      ['-770123456789', 'SKU-7.70123E+12', '0.00000012', '00007', '1.250', '2026-12-04', '1500', '12.5'],
     ]);
     expect(chunks[0].native_decimals).toEqual([4]);
+  });
+
+  it.each(['xlsx', 'xls'] as const)('QUI-1471 · %s: una fecha real sale año-mes-día aunque otras de su columna sean texto', async (type) => {
+    // 45355 = 4 de marzo de 2024.
+    const buffer = buildXlsx(
+      { Hoja1: [['Fecha de ingreso', 'Con hora', 'Mes'], [45355, 45355.5, 45355], ['25/04/2024', '', ''], ['03/04/2024', '', '']] },
+      type,
+      { formats: { A2: 'm/d/yy', B2: 'dd/mm/yyyy hh:mm', C2: 'mmm-yy' } },
+    );
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer, `empleados.${type}`), ctx));
+    const rows = rowsOf(chunks).slice(1);
+    expect(rows.map((row) => row[0])).toEqual(['2024-03-04', '25/04/2024', '03/04/2024']);
+    expect(rows[0].slice(1)).toEqual(['2024-03-04 12:00', 'Mar-24']);
+    const dates = rows.map((row) => String(row[0]));
+    const { order } = inferDateOrder(dates, 'es-CO');
+    expect(dates.map((date) => parseDateCell(date, order))).toEqual(['2024-03-04', '2024-04-25', '2024-04-03']);
   });
 
   it('says which «d.ddd» figures are numbers of the workbook (u6-24)', async () => {

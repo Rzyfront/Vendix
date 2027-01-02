@@ -55,7 +55,8 @@ import type { ProductsImportTargetAdapter } from '../adapters/products-import-ta
 import { asksMeasure, countsWithoutUnit, MEASURE_DECISION, needsColumn, readMeasureAnswer, saysAnswered, withStatedUnits, type ColumnDecimal, type MeasureAnswer } from '../adapters/products-measure';
 import { inheritedDecimals, quantityDecimals } from './quantity-decimals';
 import { damagedCodeIssues, withWholeCodes } from './damaged-codes';
-import { withPersonRead } from './staged-person';
+import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-store-settings';
+import { withDocumentRead, withPersonRead } from './staged-person';
 import { unloadedColumns, unloadedNotices, withOtherPhone, type UnloadedColumn } from './unloaded-columns';
 import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
 import { saysDataKept } from '../adapters/products-tax-change';
@@ -110,6 +111,7 @@ import {
   rowData,
   tableColumns,
   virtualColumns,
+  foreignMoneyIssues,
   isFileNumber,
   sheetErrorIssues,
   shownNumberNotices,
@@ -238,6 +240,8 @@ interface TableValidationContext {
   decimal?: ColumnDecimal;
   /** Its reading, for the pages that need it at once. */
   decimal_read?: Promise<ColumnDecimal>;
+  /** See `knowCurrency`; `undefined` while no cell names another one. */
+  currency?: string;
   /** Stops a long pass between pages (`revalidateTable`). */
   checkpoint?: () => Promise<void>;
 }
@@ -1740,12 +1744,20 @@ export class ImportStagingValidationService {
     };
   }
 
+  /** The currency of the store, read only when some cell names another one. */
+  private async knowCurrency(ctx: TableValidationContext, rows: readonly Pick<StagingRowRecord, 'raw'>[]): Promise<void> {
+    if (ctx.currency || !rows.some((row) => /us\$|usd|d[oó]lar|eur|€/i.test(JSON.stringify(row.raw ?? '')))) return;
+    const found = await this.prisma.store_settings.findFirst({ where: { store_id: ctx.run.store_id }, select: { settings: true } });
+    ctx.currency = mergeStoreSettingsWithDefaults(found?.settings as never)?.general?.currency || 'COP';
+  }
+
   /** What the cells of a row say by themselves, whatever its target: an error of the sheet, or a figure that is not the one shown. */
   private cellIssues(ctx: TableValidationContext, row: Pick<StagingRowRecord, 'row_ref' | 'raw'>): ImportRowIssue[] {
     const raw = readRaw(row.raw);
     const cells = layoutRow(row.row_ref, raw, ctx.layout, ctx.figures);
     return [
       ...sheetErrorIssues(cells, ctx.columns),
+      ...(ctx.currency ? foreignMoneyIssues(cells, writtenTexts(raw, ctx.layout), ctx.columns, ctx.fields, ctx.currency) : []),
       ...damagedCodeIssues(cells, writtenTexts(raw, ctx.layout), ctx.columns, ctx.fields, raw.native),
       ...shownNumberNotices(raw, ctx.layout, ctx.columns, ctx.fields, ctx.table.movement),
       ...(cells ? this.unloadedIssues(ctx, raw, cells) : []),
@@ -1758,7 +1770,13 @@ export class ImportStagingValidationService {
   }
 
   private readData(ctx: TableValidationContext, raw: StagingRaw, values: Record<string, string>, written: Record<string, string>): Record<string, unknown> {
-    const data = withPersonRead(rowData(values, ctx.columns, ctx.fields, written, ctx.table.movement), ctx.columns);
+    const person = withPersonRead(rowData(values, ctx.columns, ctx.fields, written, ctx.table.movement), ctx.columns);
+    const data = ctx.fields.has('document_type')
+      ? withDocumentRead(person, (field) => {
+          const ref = ctx.columns.find((column) => column.field === field && values[column.ref])?.ref;
+          return ref === undefined ? undefined : (written[ref] ?? values[ref]);
+        })
+      : person;
     return withOtherPhone(data, { target: ctx.table.target_key, values, unloaded: ctx.unloaded }, this.leftEmpty(ctx, raw, 'phone'));
   }
 
@@ -2278,7 +2296,9 @@ export class ImportStagingValidationService {
       ? []
       : validations.filter((v) => !byId.has(v.row_id)).map((v) => BigInt(v.row_id));
     const shownOf = new Map<number, ImportRowIssue[]>();
-    for (const row of [...live, ...others.values(), ...(beside.length ? await this.rowsByIds(ctx.run.id, ctx.table.id, beside) : [])]) {
+    const told = [...live, ...others.values(), ...(beside.length ? await this.rowsByIds(ctx.run.id, ctx.table.id, beside) : [])];
+    await this.knowCurrency(ctx, told);
+    for (const row of told) {
       shownOf.set(Number(row.id), this.cellIssues(ctx, row));
     }
     const answered = validations.filter((v) => {
@@ -2392,6 +2412,7 @@ export class ImportStagingValidationService {
     const mapped = mappedFields(ctx.table.column_map);
     const asPlanned = chosen.map((row) => ({ ...row, data: measured.get(row.id) ?? row.data }));
     const plans = await existing.planExisting(asPlanned, { mapped }, importReadCtx(this.prisma, ctx.run, RequestContextService.getContext() ?? {}));
+    await this.knowCurrency(ctx, chosen.map((row) => row.record));
     const updates = chosen.map((row): StagingRowUpdate => {
       const plan = plans.get(row.id);
       const cells = this.cellIssues(ctx, row.record);

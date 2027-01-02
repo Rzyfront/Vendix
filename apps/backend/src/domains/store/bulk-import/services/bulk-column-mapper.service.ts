@@ -6,7 +6,7 @@ import {
   titleKey,
   unmappedHeadersWithData,
 } from '@common/ai-ingest/sheets/column-mapper';
-import { givesWay, isAmountField, neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
+import { givesWay, isAmountField, neverTakes, saysMoney } from '@common/ai-ingest/sheets/column-title-rules';
 import { SURNAMES_FIRST_TITLES, surnamesFirst, withSplitName } from './surnames-first';
 import {
   BulkImportDuplicateGroup,
@@ -1138,7 +1138,7 @@ export class BulkColumnMapperService {
       let bestRatio = 0;
 
       for (const header of stillUnmapped) {
-        if (headerToField.has(header) || discardedHeaders.has(header) || neverTakes(header, field)) continue;
+        if (headerToField.has(header) || discardedHeaders.has(header) || neverTakes(header, field) || (hint === 'code' && saysMoney(header))) continue;
         const values = sample
           .map((r) => (r[header] ?? '').trim())
           .filter((v) => v.length > 0);

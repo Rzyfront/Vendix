@@ -22,11 +22,14 @@ const COUNT_FIELDS: ReadonlySet<string> = new Set(['stock_quantity', 'stock', 'i
 /** «Inventario valorizado», «Valor existencias», «Saldo en pesos»: money. */
 const IN_MONEY = /\b(valor(es)?|vr|vlr|valorizad[oa]s?|valorad[oa]s?|precios?|costos?|costes?|importe|monto|pesos|cop)\b/;
 
+/** «Valor inventario», «Costo total»: an amount of money, whose figures may look like a code. */
+export const saysMoney = (title: string): boolean => IN_MONEY.test(titleKey(title)) || title.includes('$');
+
 export function neverTakes(title: string, field: string): boolean {
   const key = titleKey(title);
   if (NAME_FIELDS.has(field)) return NOT_A_NAME.test(key);
   if (SALE_FIELDS.has(field)) return PAID_BY_THE_STORE.test(key);
-  return COUNT_FIELDS.has(field) && (IN_MONEY.test(key) || title.includes('$'));
+  return COUNT_FIELDS.has(field) && saysMoney(title);
 }
 
 /** Where taking one of two columns loads another amount: prices, costs, salaries and quantities. */

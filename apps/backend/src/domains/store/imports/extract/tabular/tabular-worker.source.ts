@@ -463,15 +463,40 @@ function showErrors(XLSX, ws, range, r) {
 }
 function showWholeNumbers(XLSX, ws, range, from, to) {
   const data = ws['!data'];
+  const dates = hasRealDates();
   for (let r = from; r <= to; r++) {
     for (let c = range.s.c; c <= range.e.c; c++) {
       const cell = data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
-      const text = wholeNumberText(cell);
+      const text = wholeNumberText(cell) ?? (dates ? dayText(XLSX, cell) : null);
       if (text !== null) cell.w = text;
     }
     showErrors(XLSX, ws, range, r);
   }
 }
+
+/** «3/4/24», «04/03/2024 15:30»: which one is the month is not in the text. */
+const DAY_AND_MONTH = /^(\d{1,2})([-\/.])(\d{1,2})\2(\d{4}|\d{2})(\s.*)?$/;
+/**
+ * A real date of a workbook as year-month-day: its text depends on the format
+ * of the cell, and next to dates typed as text one order does not read both.
+ * Null for any other cell, or when the text is not that date.
+ */
+function dayText(XLSX, cell) {
+  if (!cell || cell.t !== 'n' || typeof cell.v !== 'number' || typeof cell.z !== 'string' || !XLSX.SSF.is_date(cell.z)) return null;
+  const shown = DAY_AND_MONTH.exec(String(cell.w == null ? '' : cell.w).trim());
+  if (!shown) return null;
+  for (const date1904 of [false, true]) {
+    const date = XLSX.SSF.parse_date_code(cell.v, { date1904 });
+    if (!date || date.y % 100 !== Number(shown[4]) % 100) continue;
+    const parts = [Number(shown[1]), Number(shown[3])];
+    if (!(parts[0] === date.d && parts[1] === date.m) && !(parts[0] === date.m && parts[1] === date.d)) continue;
+    const two = (n) => String(n).padStart(2, '0');
+    return date.y + '-' + two(date.m) + '-' + two(date.d) + (shown[5] ? ' ' + two(date.H) + ':' + two(date.M) : '');
+  }
+  return null;
+}
+/** A page saved as .xls has only text: SheetJS guesses its dates, always month first. */
+const hasRealDates = () => isZip() || (bytes[0] === 0xd0 && bytes[1] === 0xcf);
 
 /** A text shows a number whole: its format only adds a sign of money, thousands, zeros or «%». */
 function showsNumber(value, shown) {

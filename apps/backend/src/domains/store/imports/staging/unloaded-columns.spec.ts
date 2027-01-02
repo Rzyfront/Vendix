@@ -1,6 +1,6 @@
 import { SHOPIFY_2024 } from '../classify/catalog/profiles/shopify.2024';
 import { damagedCodeIssues, longNumberOf, withWholeCodes } from './damaged-codes';
-import { fieldReadings, rowData } from './staging-layout';
+import { fieldReadings, foreignMoneyIssues, rowData } from './staging-layout';
 import type { StagingColumnMapEntry } from './staging.types';
 import { unloadedColumns, unloadedNotices, withOtherPhone } from './unloaded-columns';
 
@@ -96,4 +96,21 @@ describe('QUI-1471 · un código que Excel dejó en «7,70123E+12»', () => {
     expect(withWholeCodes({ '0': '90012309' }, { '0': '9,00123E+09' }, column, fields).values['0']).toBe('');
     expect(withWholeCodes({ '0': '9001234567' }, { '0': '9,00123E+09' }, column, fields, ['0']).values['0']).toBe('9001234567');
   });
+});
+
+describe('QUI-1471 · precios en otra moneda', () => {
+  const fields = fieldReadings([{ key: 'base_price', label: 'Precio', type: 'money', required: false }, { key: 'name', label: 'Nombre', type: 'string', required: false }] as never);
+  const columns = [{ ref: '0', field: 'base_price', header: 'Precio' }, { ref: '1', field: 'name', header: 'Nombre' }];
+  const found = (price: string, currency = 'COP', written: Record<string, string> = {}) =>
+    foreignMoneyIssues({ '0': price, '1': 'Cable USD 3.0' }, written, columns, fields, currency).map(({ message, severity }) => [severity, message]);
+
+  it('«US$ 25.50» no entra como $25,50 pesos: la fila pide el valor en pesos', () => {
+    const says = [['error', '«Precio» dice «US$ 25.50», en dólares, y tu tienda maneja pesos. Escribe el valor en pesos.']];
+    expect(found('US$ 25.50')).toEqual(says);
+    expect(found('25.5', 'COP', { '0': 'US$ 25.50' })).toEqual(says);
+    expect(found('25 EUR')).toHaveLength(1);
+  });
+
+  it.each([['$ 25.500'], ['COP 25.500'], ['25500']])('«%s» es de la tienda', (price) => expect(found(price)).toEqual([]));
+  it('una tienda en dólares recibe dólares', () => expect(found('US$ 25.50', 'USD')).toEqual([]));
 });

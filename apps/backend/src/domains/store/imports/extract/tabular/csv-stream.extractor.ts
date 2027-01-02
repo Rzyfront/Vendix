@@ -77,6 +77,73 @@ async function withSample(
 }
 
 /**
+ * «" Codo PVC»: a name that starts with the sign of inches opens a quoted cell
+ * for the parser, which takes every row up to the next sign as part of it. A
+ * quote that is not closed in its line, and whose next one closes no cell (no
+ * separator nor end of line after it), is only a sign: it goes out escaped,
+ * with its cell. Anything else passes as it came.
+ */
+export async function* withInchSigns(text: AsyncIterable<string>, delimiter: string): AsyncGenerator<string> {
+  const iterator = text[Symbol.asyncIterator]();
+  let pending = '';
+  let ended = false;
+  const more = async (): Promise<boolean> => {
+    if (ended) return false;
+    const next = await iterator.next();
+    if (next.done) ended = true;
+    else pending += next.value;
+    return !ended;
+  };
+  /** The quote that ends a cell opened at `open`, `-1` when the text ends first, `null` past the longest cell. */
+  const closing = async (open: number): Promise<number | null> => {
+    for (let from = open + 1; ; ) {
+      const at = pending.indexOf('"', from);
+      if (at >= 0 && at + 1 < pending.length) {
+        if (pending[at + 1] !== '"') return at;
+        from = at + 2;
+      } else if (pending.length - open > IMPORT_LIMITS.maxCsvLineChars) return null;
+      else {
+        from = at >= 0 ? at : pending.length;
+        if (!(await more())) return at;
+      }
+    }
+  };
+  const endsCell = (char: string | undefined): boolean => char === undefined || char === delimiter || char === '\n' || char === '\r';
+  let before: string | undefined;
+  try {
+    while (pending !== '' || (await more())) {
+      let out = '';
+      let done = 0;
+      for (let at = pending.indexOf('"'); at >= 0; at = pending.indexOf('"', done)) {
+        out += pending.slice(done, at);
+        done = at;
+        if (endsCell(at === 0 ? before : pending[at - 1])) {
+          const end = await closing(at);
+          const last = end === null || end < 0 ? pending.length : end;
+          const line = pending.slice(at, last).search(/[\r\n]/);
+          if (line >= 0 && (end === null || end < 0 || !endsCell(pending[end + 1]))) {
+            const cell = pending.slice(at, at + line).split(delimiter)[0];
+            out += `"${cell.replace(/"/g, '""')}"`;
+            done = at + cell.length;
+            continue;
+          }
+          done = last;
+        }
+        const next = done < pending.length ? done + 1 : done;
+        out += pending.slice(at, next);
+        done = next;
+      }
+      out += pending.slice(done);
+      before = pending.at(-1) ?? before;
+      pending = '';
+      if (out) yield out;
+    }
+  } finally {
+    if (!ended) await iterator.return?.();
+  }
+}
+
+/**
  * Delimited text → chunks of ≤ 1.000 rows, streaming end to end: the parser
  * pulls text only while the consumer pulls chunks (Node stream backpressure),
  * so memory holds one chunk plus the stream buffers, never the table.
@@ -107,7 +174,7 @@ export async function* extractDelimitedText(
     // Records buffered ahead of the consumer: far below one chunk.
     highWaterMark: 64,
   });
-  const source = Readable.from(stream, { objectMode: false });
+  const source = Readable.from(withInchSigns(stream, delimiter), { objectMode: false });
   let failure: unknown = null;
   pipeline(source, parser, (error) => {
     if (error) failure = error;

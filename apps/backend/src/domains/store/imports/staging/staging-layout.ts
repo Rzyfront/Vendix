@@ -6,6 +6,7 @@ import { decimalReading, separatorUsesOf, type SeparatorUse } from '../normalize
 import { isUnitNotField } from '../normalize/unit-columns';
 import {
   cellText,
+  foreignCurrencyOf,
   isDashZero,
   isDateText,
   isNumericText,
@@ -942,6 +943,35 @@ export function sheetErrorIssues(
     if (error) out.push({ field, code: SHEET_ERROR_CODE, message: `${header ? `«${header}»` : 'La celda'} trae un error de la hoja de cálculo («${error}»). Escribe el valor o deja la celda vacía si no lo tienes.`, severity: 'error' });
   }
   return out;
+}
+
+/** The figure is in another currency than the store: its value is unknown here. */
+export const FOREIGN_CURRENCY_CODE = 'foreign_currency';
+const CURRENCY_NAMES: Readonly<Record<string, string>> = { USD: 'dólares', EUR: 'euros', COP: 'pesos' };
+
+/**
+ * «US$ 25.50» under «Precio» would load as 25,50 of the currency of the store.
+ * `written`: see {@link writtenTexts}. A row that says its currency in another
+ * column explains itself.
+ */
+export function foreignMoneyIssues(
+  values: Readonly<Record<string, string>> | null,
+  written: Readonly<Record<string, string>>,
+  columns: readonly (Pick<StagingColumn, 'ref' | 'field'> & Partial<Pick<StagingColumn, 'header'>>)[],
+  fields: ReadonlyMap<string, FieldReading>,
+  currency: string,
+): ImportRowIssue[] {
+  if (!values || columns.some(({ field }) => field === 'currency')) return [];
+  const seen = new Set<string>();
+  return columns.flatMap(({ ref, field, header }): ImportRowIssue[] => {
+    const shown = written[ref] ?? values[ref];
+    if (!field || !shown || fields.get(field)?.type !== 'money' || seen.has(field)) return [];
+    seen.add(field);
+    const other = foreignCurrencyOf(shown, currency);
+    if (!other) return [];
+    const own = CURRENCY_NAMES[currency] ?? currency;
+    return [{ field, code: FOREIGN_CURRENCY_CODE, message: `${header ? `«${header}»` : 'La celda'} dice «${shown}», en ${CURRENCY_NAMES[other]}, y tu tienda maneja ${own}. Escribe el valor en ${own}.`, severity: 'error' }];
+  });
 }
 
 /** What a cell shows is not what it stores: the person has to know which one is loaded. */

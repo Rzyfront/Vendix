@@ -5,7 +5,7 @@ import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-
 import { ODD_NAME_CODE, isOddName, oddNameWarning, splitNameNotice, splitNamesFirst, splitSurnamesFirst } from '../../bulk-import/services/surnames-first';
 import { DianPayrollProvider } from '../../payroll/providers/dian-payroll/dian-payroll.provider';
 import { EmployeesImportTarget } from '../adapters/employees.import-target';
-import { withPersonRead } from './staged-person';
+import { withDocumentRead, withPersonRead } from './staged-person';
 
 /**
  * QUI-1471 · «Apellidos y nombres» y «Cédula de ciudadanía».
@@ -118,5 +118,44 @@ describe('QUI-1471 · nombre completo sin orden en el título', () => {
     expect(splitNameNotice('Pérez Gómez, Ana')).toBeNull();
     const split = (CustomersBulkImportHandler.prototype as unknown as { splitName(first?: string, last?: string, full?: string): unknown }).splitName(undefined, undefined, 'Juan de la Cruz Pérez');
     expect(split).toEqual({ firstName: 'Juan de la Cruz', lastName: 'Pérez' });
+  });
+});
+
+describe('el tipo de documento escrito junto al número (QUI-1471)', () => {
+  const read = (document_number: string, written: string, extra: Record<string, unknown> = {}) => {
+    const { document_type, document_number: number } = withDocumentRead({ document_number, ...extra }, () => written);
+    return [document_type, number];
+  };
+
+  it.each([
+    ['345678', 'CE 345678', 'CE', '345678'],
+    ['345678', 'C.E. 345678', 'CE', '345678'],
+    ['345678', 'CE345678', 'CE', '345678'],
+    ['AB12345', 'PP AB12345', 'PA', 'AB12345'],
+    ['AB12345', 'Pasaporte AB12345', 'PA', 'AB12345'],
+    ['1012345678', 'TI 1012345678', 'TI', '1012345678'],
+    ['PPT 1234567', 'PPT 1234567', 'PPT', '1234567'],
+    ['Cédula de extranjería 345678', 'Cédula de extranjería 345678', 'CE', '345678'],
+  ])('«%s», escrito «%s», es %s %s', (number, written, type, expected) => {
+    expect(read(number, written)).toEqual([type, expected]);
+  });
+
+  it.each([['52123456', '52123456'], ['52123456', 'CC 52123456'], ['900123456', 'NIT 900123456'], ['PA123456', 'PA123456'], ['FV-120', 'FV-120'], ['AB123456', 'AB123456']])(
+    '«%s», escrito «%s», queda como lo lee cada módulo',
+    (number, written) => expect(read(number, written)).toEqual([undefined, number]),
+  );
+
+  it('la columna «Tipo» manda', () => {
+    expect(read('345678', 'CE 345678', { document_type: 'PPT' })).toEqual(['PPT', '345678']);
+  });
+});
+
+describe('«Nombre cliente» y «Apellidos cliente» en la carga masiva (QUI-1471)', () => {
+  const split = (full: string, last: string) =>
+    (CustomersBulkImportHandler.prototype as unknown as { splitName(f?: string, l?: string, w?: string): unknown }).splitName(undefined, last, full);
+
+  it('el apellido no se pierde ni se repite', () => {
+    expect(split('Laura María', 'Gómez Ruiz')).toEqual({ firstName: 'Laura María', lastName: 'Gómez Ruiz' });
+    expect(split('Laura Gómez', 'Gómez')).toEqual({ firstName: 'Laura', lastName: 'Gómez' });
   });
 });

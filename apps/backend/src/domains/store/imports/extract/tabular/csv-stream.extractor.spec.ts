@@ -1,4 +1,4 @@
-import { CsvStreamExtractor, countDelimitedRows } from './csv-stream.extractor';
+import { CsvStreamExtractor, countDelimitedRows, withInchSigns } from './csv-stream.extractor';
 import { SNIFF_BYTES, decodeTextStream } from './byte-source';
 import { ImportExtractError, ImportRowLimitError } from './tabular-limits';
 import { TabularExtractorRegistry } from './tabular-extractors';
@@ -67,6 +67,24 @@ describe('CsvStreamExtractor (u1-04, §12.2 «una página»)', () => {
       [],
       ['800765432', 'Otro', '5.000'],
     ]);
+  });
+
+  it('QUI-1471 · los nombres que empiezan con la comilla de pulgada no se tragan los productos del medio', async () => {
+    const text = 'Nombre;Precio;Existencias\n" Codo PVC;1000;5\nTubo;2000;7\n" Unión;3000;9\nTee;4000;2\nCodo;900;4\nUnión;800;6\nSifón;700;3\nLlave;600;8\n" Tapa;500;1\n';
+    const rows = rowsOf(await collect(new CsvStreamExtractor().extract(input(Buffer.from(text)), ctx))).filter((row) => row.length);
+    expect(rows).toEqual(text.trim().split('\n').map((line) => line.split(';')));
+  });
+
+  it('QUI-1471 · una celda entre comillas con varias líneas sigue siendo una, cortada en cualquier punto', async () => {
+    const text = 'Nombre;Nota;Valor\r\nA;"Línea 1\r\nLínea ""2""; fin";10\r\n"B ""x""";"";20\r\n" C";n;30\r\n" D;n;40\r\n" E;n;50\r\n';
+    // Only the two names with a loose sign change: they go out escaped.
+    const expected = text.replace('\n" D;', '\n""" D";').replace('\n" E;', '\n""" E";');
+    for (let size = 1; size <= 7; size++) {
+      const parts = (async function* () {
+        for (let i = 0; i < text.length; i += size) yield text.slice(i, i + size);
+      })();
+      expect((await collect(withInchSigns(parts, ';'))).join('')).toBe(expected);
+    }
   });
 
   it('D19: a `;` export with as many decimal-comma columns as separators keeps its columns', async () => {

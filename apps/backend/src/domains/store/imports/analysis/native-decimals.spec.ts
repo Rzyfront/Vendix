@@ -101,7 +101,7 @@ describe('cifras con decimales de Excel', () => {
       }
     }));
     const texts = (at: number) => late.rows[at].cells.map((c) => c.raw);
-    expect(texts(LATE).slice(5)).toEqual([String(7701234500000 + LATE), '900123456', '110505', '3/4/26', '19%']);
+    expect(texts(LATE).slice(5)).toEqual([String(7701234500000 + LATE), '900123456', '110505', '2026-03-04', '19%']);
     const value = (header: string) => late.rows[LATE].cells[columnOf(late, header).index];
     expect(value('Fecha').value).toBe('2026-03-04');
     for (const header of ['Código de barras', 'NIT', 'Cuenta contable', 'Fecha', 'Descuento %'])

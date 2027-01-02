@@ -193,6 +193,8 @@ describe('lo que un título nunca puede ser', () => {
     for (const turn of [<T>(list: T[]) => list, <T>(list: T[]) => [...list].reverse()]) {
       expect(map(turn(['Código del producto', 'Nombre del producto', 'Precio', 'Inventario valorizado']), turn(['001', 'Martillo', '5000', '120000']))).toEqual({ 'Código del producto': 'sku', 'Nombre del producto': 'name', Precio: 'base_price' });
       expect(map(turn(['Código', 'Producto', 'Precio unitario de compra']), turn(['001', 'Martillo', '3000']))).toEqual({ 'Código': 'sku', Producto: 'name', 'Precio unitario de compra': 'cost_price' });
+      // m15: «120000» looks like a code, but the title says it is money.
+      for (const value of ['Valor inventario', 'Costo total']) expect(map(turn(['Nombre del producto', 'Precio', value]), turn(['Martillo', '5000', '120000']))[value]).not.toBe('sku');
     }
   });
 });
