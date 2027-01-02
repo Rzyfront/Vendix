@@ -502,9 +502,35 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
       expect(getComputedStyle(client).textOverflow).toBe('ellipsis');
     });
 
-    it('QUI-1553: cabe sin desplazarse a los lados en media pantalla de portátil', () => {
+    it('QUI-1553: en media pantalla de portátil cabe y el número de mesa se lee entero', async () => {
+      await document.fonts.load('12px Inter');
+      const mesas = ['Mesa 4', 'Mesa 24', 'Mesa 48', 'Mesa 120'];
+      getOrders.and.callFake(() =>
+        page(
+          mesas.map((name, i) => ({
+            ...row(i + 1, 1250000),
+            order_number: `POS-2026-076${i}`,
+            created_at: '2026-12-26T11:00:00.000Z',
+            state: 'pending_payment',
+            channel: 'whatsapp',
+            net_total: 1250000,
+            users: { legal_name: LONG_NAME },
+            table_sessions: [{ id: i + 1, table: { id: i + 1, name, zone: 'Terraza' } }],
+          })),
+        ),
+      );
+      component.loadOrders();
       // (1366 − menú 200 − márgenes 32 − separación 12) / 2, menos los bordes.
       el().style.width = '559px';
+      TestBed.tick();
+      const text = (cell: Element): string | undefined => cell.textContent?.trim();
+      expect(cells(5).map(text)).toEqual(mesas);
+      const badges = Array.from(el().querySelectorAll('tbody tr:first-child .status-badge'));
+      expect(badges.map(text)).toEqual(['WhatsApp', 'Pago Pendiente']);
+      for (const cell of cells(5)) {
+        expect(lines(cell)).toBe(1);
+        expect(cell.scrollWidth).withContext(text(cell)!).toBeLessThanOrEqual(cell.clientWidth);
+      }
       const scroller = el().querySelector<HTMLElement>('.table-container')!;
       expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth);
     });

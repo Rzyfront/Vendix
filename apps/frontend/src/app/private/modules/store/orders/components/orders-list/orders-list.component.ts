@@ -746,7 +746,8 @@ export class OrdersListComponent {
    * servicio. Todas con prioridad 1 para que `app-table` no oculte ninguna en
    * pantallas angostas (ahí se desplaza la tabla por dentro). Orden, fecha y
    * total nunca se parten; el ancho que falta lo cede Cliente, que se corta con
-   * puntos suspensivos (y nunca pasa de 10rem), igual que Mesa.
+   * puntos suspensivos (y nunca pasa de 10rem). Mesa tiene un tope fijo: el
+   * que deja leer entero «Mesa 120» y aún cabe en media pantalla de 1366 px.
    * QUI-1553 — versión compacta solo del Panel principal: código corto, mesa sin
    * zona y sin Saldo. `columns` (Ventas) no cambia.
    */
@@ -771,7 +772,7 @@ export class OrdersListComponent {
       channel: { label: 'Canal' },
       mesa: {
         label: 'Mesa',
-        cellClass: () => 'max-w-12 truncate 2xl:max-w-24',
+        cellClass: () => 'max-w-[3.75rem] truncate 2xl:max-w-24',
         // `mesa` trae «nombre (zona)» para Ventas; aquí va solo el nombre.
         transform: (value: unknown, order?: Order) =>
           order?.table_sessions?.[0]?.table?.name ?? String(value),

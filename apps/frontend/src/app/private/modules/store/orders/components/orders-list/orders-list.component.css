@@ -26,7 +26,8 @@
   --table-badge-white-space: normal;
 }
 
-@media (min-width: 96rem) {
+/* 1600 px: a 1536 px este relleno aún desborda con estados largos. */
+@media (min-width: 100rem) {
   .orders-embedded-table {
     --table-cell-padding: 0.375rem 0.3125rem;
     --table-badge-white-space: nowrap;
