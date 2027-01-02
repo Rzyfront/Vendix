@@ -41,7 +41,7 @@ const ICONS: Record<StoreReward['kind'], string> = {
           <p class="mt-4 text-xl font-extrabold leading-tight text-text-primary">
             Vendix te hizo {{ gifts().length > 1 ? 'unos regalos' : 'un regalo' }}
           </p>
-          <p class="mt-1 text-sm text-text-secondary">Sin costo para tu tienda</p>
+          <p class="mt-1 text-sm text-text-primary">Sin costo para tu tienda</p>
         </div>
 
         @for (gift of cards(); track gift.id) {

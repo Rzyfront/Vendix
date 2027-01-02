@@ -43,7 +43,6 @@ import { SkipSubscriptionGate } from '../decorators/skip-subscription-gate.decor
 import { isAIFeatureKey } from '../types/access.types';
 import { listedPlansWhere } from '../contracts/listed-plans.contract';
 import { PromotionalRulesEvaluator } from '../evaluators/promotional-rules.evaluator';
-import { PLAN_RANK_SELECT, rewardPlanInForce } from '../types/reward-plan';
 import { PromoEligibilityResult } from '../types/promo.types';
 
 @UseGuards(PermissionsGuard, RolesGuard)
@@ -237,7 +236,6 @@ export class StoreSubscriptionsController {
         // plans mid-cycle.
         paid_plan: true,
         pending_plan: true,
-        reward_plan: { select: { id: true, name: true, ...PLAN_RANK_SELECT } },
         partner_override: { include: { base_plan: true } },
       },
     });
@@ -278,7 +276,17 @@ export class StoreSubscriptionsController {
       }),
     ]);
 
-    const gift = rewardPlanInForce(sub);
+    // Better plan given by Vendix. Read apart: almost no store has one.
+    const using_gift =
+      !!resolved.rewardPlanId &&
+      !!sub.reward_plan_until &&
+      sub.reward_plan_until.getTime() > Date.now();
+    const gift = using_gift
+      ? await this.prisma.subscription_plans.findUnique({
+          where: { id: resolved.rewardPlanId! },
+          select: { id: true, name: true },
+        })
+      : null;
 
     // RNC-39: stores in `no_plan` state have plan_id IS NULL (canonical), so
     // sub.plan naturally resolves to null via the relation. Always expose the
@@ -287,7 +295,7 @@ export class StoreSubscriptionsController {
       {
         ...sub,
         // Only while the store is using it.
-        reward_plan: gift ? { id: gift.id, name: gift.name } : null,
+        reward_plan: gift,
         reward_plan_until: gift ? sub.reward_plan_until : null,
         resolved_features: resolved.features,
         ...autoRenewWarning,
