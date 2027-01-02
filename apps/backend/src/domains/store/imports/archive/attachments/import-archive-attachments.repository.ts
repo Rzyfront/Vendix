@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../../common/import-tenant-sql';
+import { isImportNumberToken } from '../import-archive-index';
 import { type AttachmentNumber, attachmentNumberKey } from './import-attachment-names';
 
 /** The set the attachments are of. */
@@ -70,7 +71,7 @@ export class ImportArchiveAttachmentsRepository {
         ) SELECT DISTINCT f.number, f.prefix, f.key, f.document, f.name FROM f WHERE f.number IN (
           SELECT f.number FROM f WHERE f.key = ANY(${[...keys]}::text[]) OR f.whole = ANY(${[...keys]}::text[]) OR REGEXP_REPLACE(f.key, '^[A-Z]*0*', '') = ANY(${[...figures]}::text[]))`,
     );
-    const nameOf = (row: { name: string[] | null }): string => [...(row.name ?? [])].sort().join(' ');
+    const nameOf = (row: { name: string[] | null }): string => (row.name ?? []).filter((hmac) => !isImportNumberToken(hmac)).sort().join(' ');
     for (const number of new Set(rows.map((row) => row.number))) {
       const same = rows.filter((row) => row.number === number);
       const documents = same.filter((row) => row.document !== null);

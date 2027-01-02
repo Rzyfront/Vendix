@@ -252,6 +252,20 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
     await answerTo({}, [entry()]);
   });
 
+  it('sin un número que buscar en los archivos no dice que ningún registro lo tiene (QUI-1471, r20)', async () => {
+    await open();
+    await type('FV-1');
+    await answer([], { without_number: 'all' });
+    expect(text()).toContain('no reconocimos una columna con el número, así que aquí no se puede buscar por él');
+    expect(text()).not.toContain('Ningún registro tiene ese número');
+    await type('FV-2');
+    await answer([], { without_number: 'some' });
+    expect(text()).toContain('en algunos de tus archivos no reconocimos una columna con el número');
+    await type('FV-3');
+    await answer([]);
+    expect(text()).toContain('Ningún registro tiene ese número');
+  });
+
   it('un nombre sin resultado: se lee el aviso del servidor y se sugiere el número o el documento', async () => {
     await open();
     await type('Laur');

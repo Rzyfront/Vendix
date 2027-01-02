@@ -466,6 +466,8 @@ export class ImportArchivePageComponent {
   readonly total = signal<number | null>(null);
   readonly cursor = signal<string | null>(null);
   readonly notice = signal('');
+  /** What was typed was looked for as a number and these files have none. */
+  private readonly withoutNumber = signal<'all' | 'some' | null>(null);
   readonly problem = signal('');
   readonly loading = signal(false);
   readonly loadingMore = signal(false);
@@ -508,6 +510,8 @@ export class ImportArchivePageComponent {
   /** What to try when there is nothing, by what was typed. The name says it in the notice of the server. */
   readonly hint = computed(() => {
     const searches = archiveSearchesOf(this.typed());
+    const withoutNumber = this.withoutNumber();
+    if (withoutNumber) return withoutNumber === 'all' ? this.copy.noNumberToFind(this.kind()) : this.copy.someWithoutNumber(this.kind());
     if (searches.some((search) => search.document) && isArchiveDocument(this.typed())) return this.copy.notFoundDocument;
     if (searches.some((search) => search.number) && !searches.some((search) => search.name)) {
       return this.copy.notFoundNumber(this.kind());
@@ -667,6 +671,7 @@ export class ImportArchivePageComponent {
     this.loadingMore.set(false);
     this.problem.set('');
     this.notice.set('');
+    this.withoutNumber.set(null);
     this.entries.set([]);
     this.cursor.set(null);
     this.total.set(null);
@@ -739,6 +744,7 @@ export class ImportArchivePageComponent {
     else this.total.set(0);
     this.readAs.set(tried.flatMap((one) => ('page' in one ? [one.search] : [])));
     this.unanswered.set(!first);
+    this.withoutNumber.set(tried.flatMap((one) => ('page' in one && one.page.without_number) || []).at(0) ?? null);
     const said = tried.map((one) => {
       if ('page' in one) return one.page.notice;
       // Half a document is only worth saying when nothing else could be looked for.

@@ -96,6 +96,9 @@ export function importNumberHmac(secret: string, storeId: number, value: string)
   return key === null ? null : `n${createHmac('sha256', storeKey(secret, storeId)).update(`number:${key}`).digest('hex').slice(1)}`;
 }
 
+/** From here on a number may be a document, with its check digit or without it: whoever writes one is also looking for that person. */
+export const MAY_BE_A_DOCUMENT = /^#?\s*\d[\d.,\s]{3,}\d(\s*-\s*\d)?$/;
+
 /** «FV-0120», «fv 120» and «FV120» are one, and «10.234», «No. 10234» and «10234.0»; «FV-1-20» is not «FV-120». */
 function numberKey(value: string): string | null {
   const written = withoutSigns(plainText(value).trim()).replace(/^(\d{1,3}(?:,\d{3})+|\d+)\.0+$|^(\d{1,3}(?:\.\d{3})+|\d+),0+$/, '$1$2');
@@ -147,6 +150,15 @@ export function importNameHmacs(secret: string, storeId: number, words: readonly
   const key = storeKey(secret, storeId);
   return words.map((word) => createHmac('sha256', key).update(`name:${word}`).digest('hex').slice(0, NAME_HMAC_CHARS));
 }
+
+/**
+ * The same number as {@link importNumberHmac}, in `name_hmacs`: for the rows
+ * whose `document_hmac` already is the one of their third party («Documento»
+ * 120 next to a «NIT»). The words of a name are hexadecimal, so none starts
+ * with its mark.
+ */
+export const importNumberToken = (number_hmac: string): string => number_hmac.slice(0, NAME_HMAC_CHARS);
+export const isImportNumberToken = (hmac: string): boolean => hmac.startsWith('n');
 
 /**
  * A text as Postgres takes it: it refuses the null character in any column and
@@ -362,7 +374,7 @@ const PERSON =
 /** «Cód. Cli», «Sr.»: only in a header. In a value it may be the prefix of an invoice. */
 const PERSON_ABBREVIATED = / ((cli|clte)s?|srs?|sra|sres) /;
 /** «Facturar a», «Bill to»: the customer, said without naming them. */
-const BILLED_TO = /^ (facturar a|facturado a|vendido a|(bill|sold) to( name)?) $/;
+const BILLED_TO = /^ (facturar a|facturado a|vendido a|(bill|sold) to( name)?|billing name) $/;
 /** «Recibido de», «Pagado a»: whoever paid or was paid. */
 const PAID_BY = /^ (recibi de|recibido de|pagado a|pagar a) $/;
 /** «CodCliente», «CardCode» (SAP Business One): the same in one word. */
@@ -394,7 +406,24 @@ const MOVEMENT_ALONE = /^ (venta|compra) $/;
 /** «Número», «No.», «Nro», «#». */
 const NUMBER_ALONE = new RegExp(`^ ${NUMBER_ABBREVIATED} $`);
 /** «No. documento», of an invoice as much as of a person: only the document of its third party in another column tells them apart. */
-const DOCUMENT_NUMBER = new RegExp(`^ (${NUMBER_ABBREVIATED} (de |del )?documento|documento ${NUMBER_ABBREVIATED}) $`);
+const DOCUMENT_WORD = '(documento|document|doc|docto|dcto)';
+const DOCUMENT_NUMBER = new RegExp(`^ (${NUMBER_ABBREVIATED} (de |del )?${DOCUMENT_WORD}|${DOCUMENT_WORD} (${NUMBER_ABBREVIATED}|number)) $`);
+/** «Documento» too: its values tell whether it is the one of the sale or the one of who bought. */
+const DOCUMENT_TITLE = new RegExp(`^ ((${NUMBER_ABBREVIATED} (de |del )?)?${DOCUMENT_WORD}|${DOCUMENT_WORD} (${NUMBER_ABBREVIATED}|number)) $`);
+/**
+ * Other titles of the number of a document in what another system sold,
+ * bought or was paid, from the surest to the least. «Name» is the one of an
+ * order of Shopify («#1001»). Only when the values are written like numbers.
+ */
+const OTHER_NUMBER_TITLES = [
+  /^ name $/,
+  new RegExp(`^ (order|receipt|transaction|sale|payment) (number|name|${NUMBER_ABBREVIATED}) $`),
+  /^ (order|receipt|transaction|transaccion) $/,
+  /^ ((order|receipt|transaction|sale|payment) (id|ref|reference)|id) $/,
+];
+/** The ones that, next to a product or a quantity, are of the product. */
+const OTHER_CODE_TITLES = [/^ (referencia|ref|reference) $/, /^ (codigo|cod|code) $/];
+const OF_A_PRODUCT = / (cantidad|cant|unidades|qty|quantity|items?|product) /;
 /** «Tipo documento»: of the invoice («FV») or of the person («CC»); only its values tell. */
 const DOCUMENT_KIND = / tipo (de )?(documento|identificacion|id) /;
 /** «FV», «Factura de venta», «FV - Factura electrónica». «CE» and «RC» are also documents of a person: they prove nothing. */
@@ -479,7 +508,7 @@ const DATE_BY_ITS_NAME =
   /^ ((dia|f|fch) (de )?(la )?)?(emision|elaboracion|expedicion|facturacion|emitid[oa]|elaborad[oa]|expedid[oa]|registro|generacion)( (de )?(la |el |del )?(factura|venta|compra|documento|comprobante|recibo|nota))? $|^ (f|fch) (de )?(la )?(factura|venta|compra|documento|comprobante|recibo|nota) $|^ dia $/;
 /** «Creación», «Fecha de creación»: the date of the document when no other column says it. */
 const CREATED = / (creacion|cread[oa]) /;
-const CREATED_BY_ITS_NAME = /^ (creacion|cread[oa]( (en|el))?) $/;
+const CREATED_BY_ITS_NAME = /^ (creacion|cread[oa]( (en|el))?|created( (at|on))?) $/;
 /** «Fecha factura», before «Fecha entrega» wherever they come. */
 const DATE_OF_DOCUMENT = / (emision|elaboracion|expedicion|facturacion|factura|venta|compra|documento|comprobante|recibo|cotizacion) /;
 const DATE_ALONE = /^ (fecha|date|fec|docdate) $/;
@@ -670,6 +699,10 @@ export function archiveDocumentColumns(columns: readonly string[]): { party: num
   return { party: documents.filter((at) => !has(columns[at], SOMEBODY_ELSE)), others: documents.filter((at) => has(columns[at], SOMEBODY_ELSE)) };
 }
 
+/** «Documento», «No. documento»: a long number there is only in the index as the one of a person, and is found all the same. */
+export const mayHoldNumberAsDocument = (columns: readonly string[]): boolean =>
+  columns.some((header) => DOCUMENT_TITLE.test(` ${headerKey(ownHeader(header).replace(/#/g, ' numero '))} `));
+
 /**
  * The word that says a column is of somebody of the row who is not its third
  * party («Cédula vendedor», «Vendedor» → `vendedor`); `null` for the rest.
@@ -688,7 +721,7 @@ export interface ArchiveRowIndex {
   document_prefix: string | null;
   /** Of the document of the third party or, without one, of the number that is not in clear ({@link importNumberHmac}). */
   document_hmac: string | null;
-  /** One HMAC per word of the name of the third party; `null` = no column that names them for sure. */
+  /** One HMAC per word of the name of the third party, and the numbers of the row that are nowhere else ({@link importNumberToken}); `null` = neither. */
   name_hmacs: string[] | null;
   total: string | null;
 }
@@ -719,6 +752,8 @@ export class ImportArchiveIndexer {
   private readonly sellers: number[];
   /** Columns with the document of the third party and of nobody else. */
   private readonly documentsOfParty: number[];
+  /** What already happened in the previous system ({@link HISTORY_KINDS}). */
+  private readonly history: boolean;
   /** «Documento» with nobody's name: of an invoice only when its value says so. */
   private readonly ambiguous: number[];
   private readonly party: ImportArchiveParty;
@@ -816,6 +851,7 @@ export class ImportArchiveIndexer {
     const mayBeInvoice = saysInvoice || (identified.length > 0 && kindsOfDocument.length === 0);
     const numberOf = (h: string) => headerKey(ownHeader(h).replace(/#/g, ' numero '));
     const history = HISTORY_KINDS.has(kind ?? '');
+    this.history = history;
     const isBare = (h: string) => NUMBER_ALONE.test(` ${numberOf(h)} `) || (has(h, PREFIX_COLUMN) && !isPrefixColumn(h));
     const series = voucherSeries(headers, sample);
     const commercial =
@@ -829,7 +865,23 @@ export class ImportArchiveIndexer {
       ? first((h) => MOVEMENT_NUMBER.test(` ${numberOf(h)} `), (h) => total !== null && MOVEMENT_ALONE.test(words(h)))
       : null;
     const bare = commercial === null && ofMovement === null && history ? first(isBare, (h) => mayBeInvoice && DOCUMENT_NUMBER.test(` ${numberOf(h)} `)) : null;
-    const found = commercial ?? ofMovement ?? bare;
+    // No title says it for sure: what the columns have does. Each row still decides what is shown.
+    const isDocument = (h: string, at: number) => DOCUMENT_TITLE.test(` ${numberOf(h)} `) && !somebody(at);
+    const mostly = (at: number, is: (value: string) => boolean): boolean => {
+      const values = valuesOf(at);
+      return values.length > 0 && values.filter(is).length * 2 >= values.length;
+    };
+    const ofProduct = (at: number) => headers.some((h, i) => i !== at && (has(h, THINGS) || has(h, OF_A_PRODUCT)));
+    const guessed =
+      history && commercial === null && ofMovement === null && bare === null
+        ? first(
+            (h, at) => isDocument(h, at) && !ofPerson && (identified.length > 0 || mostly(at, (value) => !mayBeOfSomebody(value))),
+            ...OTHER_NUMBER_TITLES.map((title) => (h: string, at: number) => title.test(` ${numberOf(h)} `) && mostly(at, isLikeANumber)),
+            ...OTHER_CODE_TITLES.map((title) => (h: string, at: number) => title.test(words(h)) && !ofProduct(at) && mostly(at, isLikeANumber)),
+            isDocument,
+          )
+        : null;
+    const found = commercial ?? ofMovement ?? bare ?? guessed;
     // «Comprobante» and «Consecutivo»: one is the number and the other its series, whichever comes first.
     const vouchers = [headers.findIndex((h) => has(h, VOUCHER_COLUMN)), headers.findIndex((h) => has(h, CONSECUTIVE_COLUMN))];
     const ofVoucher = found !== null && !vouchers.includes(-1) && vouchers.includes(found);
@@ -850,7 +902,7 @@ export class ImportArchiveIndexer {
     const documents = [...sure.filter(isAbout), ...sure.filter((at) => !isAbout(at)), ...maybe, ...ids];
     this.documents = [...documents.filter((at) => !somebody(at)), ...documents.filter(somebody)];
     // A bare «Número» may be the one of a cédula, unless another column has the document of the third party.
-    this.doubtful = this.number !== null && (has(headers[this.number], COMMERCIAL_DOCUMENT) || (bare !== null && !(this.isInvoice && saysVoucher) && !sure.some((at) => !somebody(at))));
+    this.doubtful = this.number !== null && (has(headers[this.number], COMMERCIAL_DOCUMENT) || this.number === guessed || (bare !== null && !(this.isInvoice && saysVoucher) && !sure.some((at) => !somebody(at))));
     this.people = all.filter(
       (at) =>
         at !== this.number &&
@@ -891,24 +943,28 @@ export class ImportArchiveIndexer {
       (value) => value !== '',
     );
     const name = this.party.nameOf(cells);
-    const names = importNameWords(name ?? '');
+    const nameWords = importNameWords(name ?? '');
     const people = this.people.map(cell);
     const isShown = number !== undefined && isCommercialNumber(number, documents, people, this.doubtful && !prefixed && number === own) && !this.namesSomebody(number, cells, name);
     const isApart = isShown && prefixed && number === own;
     // A number that stays out of the clear is found by itself, and the cell of the name only says the document of the rest.
     const documentOfParty = document?.value ?? (number !== undefined && !isShown ? null : documentInName(name ?? ''));
+    const document_hmac = documentOfParty ? importDocumentHmac(this.owner.secret, this.owner.store_id, documentOfParty) : null;
+    // A figure as long as a document is already found by the one of its person.
+    const isFound = (value: string) => document_hmac !== null && value === documentOfParty && MAY_BE_A_DOCUMENT.test(value);
+    const apart = [...(number !== undefined && !isShown ? [number] : []), ...(this.history ? this.ambiguous.map(cell).filter((value) => value !== number && value !== alone) : [])]
+      .filter((value) => value.length <= 64 && !isFound(value))
+      .flatMap((value) => importNumberHmac(this.owner.secret, this.owner.store_id, value) ?? []);
+    const hidden = number !== undefined && !isShown && document_hmac === null ? (apart.shift() ?? null) : null;
+    const hmacs = [...importNameHmacs(this.owner.secret, this.owner.store_id, nameWords), ...new Set(apart.map(importNumberToken))];
     return {
       entry_date: this.date ? dateOf(cell(this.date.at), this.date.orders) : null,
       // Apart, as the file has them: another sheet may say only «120», and FV-120 and POS-120 are two sales.
       document_number: isApart ? alone : isShown ? number : null,
       document_prefix: isApart ? prefix : null,
       // Nor lost: a number that stays out because it may be of a person is still found by who writes it whole.
-      document_hmac: documentOfParty
-        ? importDocumentHmac(this.owner.secret, this.owner.store_id, documentOfParty)
-        : number !== undefined && !isShown && number.length <= 64
-          ? importNumberHmac(this.owner.secret, this.owner.store_id, number)
-          : null,
-      name_hmacs: names.length ? importNameHmacs(this.owner.secret, this.owner.store_id, names) : null,
+      document_hmac: document_hmac ?? hidden,
+      name_hmacs: hmacs.length ? hmacs : null,
       total: this.total ? totalOf(cell(this.total.at), this.total.rendered) : null,
     };
   }
@@ -1099,6 +1155,15 @@ function isCommercialNumber(number: string, documents: readonly { value: string;
   const key = canonicalImportDocument(number);
   return key === null || !documents.some((d) => d.key.length >= DOCUMENT_LENGTH && key.includes(d.key));
 }
+
+/** «52123456», «AB123456», «CC 52123456»: as long as the document of a person. «120» and «FV-10234» are not. */
+function mayBeOfSomebody(value: string): boolean {
+  const text = plainText(value).trim();
+  return !VOUCHER.test(text) && !VOUCHER_IN_PARTS.test(text) && (canonicalImportDocument(value)?.length ?? 0) >= DOCUMENT_LENGTH;
+}
+
+/** «#1001», «R-45», «Orden 120»: with figures and nobody's name. */
+const isLikeANumber = (value: string): boolean => /\d/.test(value) && value.length <= 64 && otherWords(plainText(value)) === 0;
 
 /** The figures of a text without what splits their thousands nor the zeros on the left: «FV-1 - 52.123.456» has 1 and 52123456. */
 function figuresApart(written: string): string[] {

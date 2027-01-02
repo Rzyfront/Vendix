@@ -98,6 +98,8 @@ export interface ImportArchivePage {
   /** Only in the first page. */
   total: number | null;
   notice: string | null;
+  /** Nothing was found and no row of these files («some»: of some of them) has a number to look for. */
+  without_number: 'all' | 'some' | null;
   locked_sets: number;
 }
 
@@ -148,7 +150,7 @@ export class ImportArchiveApi {
     return this.http
       .post<{
         data: ImportArchiveListEntry[];
-        meta: { next_cursor: string | null; total?: number; notice?: string; locked_sets: number };
+        meta: { next_cursor: string | null; total?: number; notice?: string; without_number?: 'all' | 'some'; locked_sets: number };
       }>(`${this.base}/kinds/${encodeURIComponent(kind)}/entries`, { ...filter, ...(cursor ? { cursor } : {}) })
       .pipe(
         map(({ data, meta }) => ({
@@ -156,6 +158,7 @@ export class ImportArchiveApi {
           next_cursor: meta.next_cursor,
           total: meta.total ?? null,
           notice: meta.notice ?? null,
+          without_number: meta.without_number ?? null,
           locked_sets: meta.locked_sets,
         })),
       );

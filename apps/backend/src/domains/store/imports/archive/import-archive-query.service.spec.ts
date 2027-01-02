@@ -810,6 +810,45 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       });
     });
 
+    it('«Documento» 120, sin NIT y con NIT, se encuentra por su número; sin ningún número el archivo lo dice (QUI-1471, r20)', async () => {
+      await within(async (w, h) => {
+        const row = (number: string, ...rest: string[]) => ['2025-03-01', number, ...rest, '100'];
+        const { sets } = await w.keep(h.a, [
+          { ...YEAR_2025, lines: [['Fecha', 'Documento', 'Cliente', 'Total'], row('120', 'Laura Gómez'), row('52123456', 'Pedro Ruiz')] },
+          { ...YEAR_2025, lines: [['Fecha', 'Documento', 'NIT', 'Cliente', 'Total'], row('120', '900123456', 'Acme SAS'), row('10452', '900123456', 'Acme SAS'), row('79555444', '900123456', 'Acme SAS')] },
+        ]);
+        const [alone, both] = sets;
+        const { sets: theirs } = await w.keep(h.b, [{ ...YEAR_2025, lines: [['Fecha', 'Documento', 'NIT', 'Cliente', 'Total'], row('10452', '900123456', 'Acme SAS')] }]);
+        w.as(h.a, OWNER);
+        const of = async (path: string, filter: Record<string, unknown>) => {
+          const { body } = await search(w, path, filter).expect(200);
+          expect(body.meta.total).toBe(body.data.length);
+          return body.data.map((e: any) => [e.archive_id ?? Number(path.split('/')[1]), e.row_number]).sort();
+        };
+        const list = '/kinds/historical_sales/entries';
+        expect(await of(list, { number: '120' })).toEqual([[alone, 2], [both, 2]].sort());
+        expect(await of(`/${alone}/entries`, { number: '120' })).toEqual([[alone, 2]]);
+        expect(await of(list, { number: '52123456' })).toEqual([[alone, 3]]);
+        for (const path of [list, `/${both}/entries`]) {
+          expect(await of(path, { number: '10452' })).toEqual([[both, 3]]);
+          expect(await of(path, { number: '79555444' })).toEqual([[both, 4]]);
+          expect(await of(path, { number: '10452', name: 'acme' })).toEqual([[both, 3]]);
+          expect(await of(path, { number: '10452', name: 'laura' })).toEqual([]);
+        }
+        expect(await of(`/${both}/entries`, { document: '900123456' })).toHaveLength(3);
+        expect(theirs).toHaveLength(1);
+        const [{ n }] = await h.tx.$queryRawUnsafe<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM import_archive_entries WHERE document_number IN ('52123456', '79555444')`);
+        expect(n).toBe(0);
+
+        const missing = async (path: string) => (await search(w, path, { number: '999' }).expect(200)).body.meta.without_number;
+        expect(await missing(list)).toBeUndefined();
+        const { sets: [bare] } = await w.keep(h.a, [{ ...YEAR_2025, lines: [['Fecha', 'Cliente', 'Total'], ['2025-03-01', 'Laura Gómez', '100']] }]);
+        expect(await missing(`/${bare}/entries`)).toBe('all');
+        expect(await missing(list)).toBe('some');
+        expect((await search(w, `/${bare}/entries`, { name: 'nadie' }).expect(200)).body.meta.without_number).toBeUndefined();
+      });
+    });
+
     it('una cédula escrita como número trae todas las compras de esa persona, con número de factura o sin él (QUI-1471, r15)', async () => {
       await within(async (w, h) => {
         const { sets } = await w.keep(h.a, [

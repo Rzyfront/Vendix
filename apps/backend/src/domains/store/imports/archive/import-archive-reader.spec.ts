@@ -13,6 +13,8 @@ import {
   importNameHmacs,
   importNameWords,
   importNumberHmac,
+  importNumberToken,
+  MAY_BE_A_DOCUMENT,
   maskArchiveColumns,
   maskArchiveLabel,
   readImportName,
@@ -780,6 +782,107 @@ describe('Índice de una fila archivada (u6-02)', () => {
       expect(read(['Prefijo', 'Número', 'Total'], ['FV', 'FV-120', '100'])).toMatchObject({ document_number: 'FV-120', document_prefix: null });
       // Without a number that may be shown, its prefix says nothing either.
       expect(read(['Prefijo', 'Número', 'Total'], ['CC', '52123456', '100'])).toMatchObject({ document_number: null, document_prefix: null });
+    });
+  });
+
+  /**
+   * Como dueño que trae sus ventas anteriores, quiero encontrarlas por su número
+   * aunque mi archivo lo llame «Documento», «Id» o «Name», sin que la cédula de
+   * nadie quede escrita en la base de datos (r20).
+   */
+  describe('el número de la operación bajo «Documento» y otros títulos (QUI-1471, r20)', () => {
+    const KINDS = ['historical_sales', 'purchases_history', 'payments_history', 'quotes', 'credit_notes'];
+    const WRITTEN = ['Documento', 'Doc', 'Nro Doc', 'Num doc', 'Nro. documento', 'No. documento', 'N° documento', 'Número documento', 'Número de documento'];
+    const index = (headers: string[], rows: string[][], kind = 'historical_sales', rendered = false) => {
+      const indexer = new ImportArchiveIndexer(headers, rows, rendered, owner, kind);
+      return rows.map((row) => indexer.read(row));
+    };
+    type Read = ReturnType<ImportArchiveIndexer['read']>;
+    /** What a search by number looks at. */
+    const isFoundBy = (read: Read, number: string): boolean => {
+      const hidden = importNumberHmac(owner.secret, 4, number)!;
+      return read.document_number === number || read.document_hmac === hidden || (read.name_hmacs ?? []).includes(importNumberToken(hidden)) || (MAY_BE_A_DOCUMENT.test(number) && read.document_hmac === hmac(number));
+    };
+    /** The same table as a CSV and as an Excel, read from its file. */
+    const fromFiles = async (lines: string[][]): Promise<[string, string[][], boolean][]> => {
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(lines.map((row) => row.map((value) => (/^\d+$/.test(value) ? Number(value) : value)))), 'Ventas');
+      const excel = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      const cells = async (...args: Parameters<typeof readAll>) => rowsOf(await readAll(...args), 's1').map((r) => r.c);
+      return [
+        ['CSV', await cells('ventas.csv', Buffer.from(lines.map((row) => row.join(';')).join('\n')), 'text/csv'), false],
+        ['Excel', await cells('ventas.xlsx', excel), true],
+      ];
+    };
+
+    it('(a) «Fecha, Documento, Cliente, Total» con 120, en CSV y en Excel', async () => {
+      const lines = [['Fecha', 'Documento', 'Cliente', 'Total'], ...['120', '7', '1045', '10452', '52123456'].map((number) => ['2025-11-01', number, 'Laura Gómez', '50000'])];
+      for (const [file, [headers, ...rows], rendered] of await fromFiles(lines)) {
+        for (const kind of KINDS) {
+          const found = index(headers, rows, kind, rendered);
+          rows.forEach((row, i) => expect([file, kind, row[1], isFoundBy(found[i], row[1])]).toEqual([file, kind, row[1], true]));
+          expect(found.map((read) => read.document_number)).toEqual(['120', '7', '1045', null, null]);
+          // Long enough to be a cédula: still found as the document of that person.
+          expect(found[4].document_hmac).toBe(hmac('52123456'));
+          expect(JSON.stringify(found)).not.toContain('52123456');
+        }
+      }
+    });
+
+    it('(b) «Documento» con «NIT», en CSV y en Excel, con cualquier largo', async () => {
+      const numbers = ['7', '120', '1045', '10452', '104523', '52123456', '1012345678', 'FV-120', 'AB123456'];
+      for (const title of ['Documento', 'Doc']) {
+        for (const [file, [headers, ...rows], rendered] of await fromFiles([['Fecha', title, 'NIT', 'Cliente', 'Total'], ...numbers.map((number) => ['2025-11-01', number, '900123456', 'Ferretería Sol', '50000'])])) {
+          for (const kind of KINDS) {
+            const found = index(headers, rows, kind, rendered);
+            rows.forEach((row, i) => expect([file, kind, row[1], isFoundBy(found[i], row[1])]).toEqual([file, kind, row[1], true]));
+            expect(found.every((read) => read.document_hmac === hmac('900123456'))).toBe(true);
+            // Nobody knows if it is the one of a person: never in clear.
+            for (const number of ['52123456', '1012345678', 'AB123456']) expect(JSON.stringify(found)).not.toContain(number);
+            // The words of the name are the same ones, whatever comes with them.
+            for (const read of found) expect(read.name_hmacs).toEqual(expect.arrayContaining(importNameHmacs(owner.secret, 4, ['ferreteria', 'sol'])));
+          }
+        }
+      }
+    });
+
+    it.each(WRITTEN)('«%s» corto se encuentra, con NIT y sin él', (title) => {
+      for (const number of ['7', '120', '1045']) {
+        expect(isFoundBy(index(['Fecha', title, 'Cliente', 'Total'], [['2025-11-01', number, 'Ana', '100']])[0], number)).toBe(true);
+        expect(isFoundBy(index(['Fecha', title, 'NIT', 'Total'], [['2025-11-01', number, '900123456', '100']])[0], number)).toBe(true);
+      }
+    });
+
+    it('«Documento» junto a la factura también se encuentra; con «Tipo documento» CC sigue siendo de la persona', () => {
+      const [both] = index(['Factura', 'Documento', 'NIT', 'Total'], [['FV-1', '10452', '900123456', '100']]);
+      expect(both).toMatchObject({ document_number: 'FV-1', document_hmac: hmac('900123456') });
+      expect(isFoundBy(both, '10452')).toBe(true);
+      const [person] = index(['Tipo documento', 'Documento', 'Cliente', 'Total'], [['CC', '52123456', 'Ana', '100']]);
+      expect(person).toMatchObject({ document_number: null, document_hmac: hmac('52123456') });
+    });
+
+    it.each(['Id', 'ID', 'Código', 'Referencia', 'Transacción', 'Order', 'Order Number', 'Order ID', 'Receipt number', 'Receipt No.', 'Name'])('«%s» es el número cuando nada más lo es', (title) => {
+      for (const number of ['120', '#1001', 'R-45', '1002345']) {
+        expect([number, isFoundBy(index(['Fecha', title, 'Cliente', 'Total'], [['2025-11-01', number, 'Ana', '100']])[0], number)]).toEqual([number, true]);
+      }
+      expect(index(['Factura', title, 'Total'], [['FV-1', '9', '100']])[0].document_number).toBe('FV-1');
+      // In a list of customers it is not a sale.
+      expect(index([title, 'Cliente'], [['120', 'Ana']], 'customers')[0].document_number).toBeNull();
+    });
+
+    it('el código de un producto, un nombre y la cédula de quien compra no son el número', () => {
+      expect(index(['Fecha', 'Código', 'Producto', 'Cantidad', 'Total'], [['2025-11-01', '120', 'Silla', '1', '100']])[0].document_number).toBeNull();
+      expect(index(['Date', 'Name', 'Total'], [['2025-11-01', 'Laura Gómez', '100']])[0].document_number).toBeNull();
+      const [row] = index(['Id', 'Fecha', 'Documento', 'Cliente', 'Total'], [['12', '2025-11-01', '52123456', 'Ana', '100']]);
+      expect(row).toMatchObject({ document_number: '12', document_hmac: hmac('52123456') });
+    });
+
+    it('un pedido de Shopify: número, fecha, nombre y total', () => {
+      const headers = ['Name', 'Email', 'Financial Status', 'Paid at', 'Subtotal', 'Total', 'Created at', 'Lineitem quantity', 'Lineitem name', 'Billing Name', 'Shipping Name', 'Payment Reference', 'Id', 'Receipt Number'];
+      const row = ['#1001', 'a@b.co', 'paid', '2025-03-02 10:00:00 -0500', '90', '100', '2025-03-01 09:30:00 -0500', '1', 'Silla', 'Laura Gómez', 'Pedro Ruiz', 'c12.1', '5523456789012', ''];
+      expect(index(headers, [row])[0]).toMatchObject({
+        document_number: '#1001', entry_date: '2025-03-01', total: '100.0000', name_hmacs: importNameHmacs(owner.secret, 4, ['laura', 'gomez']),
+      });
     });
   });
 

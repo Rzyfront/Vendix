@@ -7,6 +7,7 @@ import { forgetDocument, forgetRows } from '../../reports/migration-reconciliati
 import type { StagingRunRecord } from '../../staging/staging.types';
 import { IMPORT_RUN_ACTIVE_STATUSES } from '../../contracts/imports-contract';
 import { attachmentNumberKey } from '../attachments/import-attachment-names';
+import { importNumberToken, isImportNumberToken } from '../import-archive-index';
 import { IMPORT_ARCHIVE_SET_SELECT, type ImportArchiveSet } from '../import-archive-query.service';
 import { IMPORT_ARCHIVE_ORIGINAL_KEY } from '../import-archive.repository';
 
@@ -220,6 +221,8 @@ export class ImportArchiveErasureRepository {
   erase(set: ImportArchiveSet, erasure: SetErasure): Promise<void> {
     const store = { store_id: set.run.store_id };
     const { rows, mentions, unnumbered, unnamed, hmacs, attachments, name, columns, original } = erasure;
+    // The numbers that are theirs go too; the other ones stay, also in a row that loses its name.
+    const numbers = [...hmacs].filter(isImportNumberToken).map(importNumberToken);
     return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
       // The same lock as whoever writes the states of its rows.
       await importScopedQueryRaw(tx, importScopedSql`SELECT a."id" FROM "import_archives" a WHERE a."id" = ${set.id} AND ${tenantSql(store, 'a')} FOR UPDATE`);
@@ -242,7 +245,8 @@ export class ImportArchiveErasureRepository {
             SET "document_hmac" = CASE WHEN e."document_hmac" = ANY(${[...hmacs]}::text[]) THEN NULL ELSE e."document_hmac" END,
               "document_number" = CASE WHEN e."row_number" = ANY(${[...unnumbered]}::int[]) THEN NULL ELSE e."document_number" END,
               "document_prefix" = CASE WHEN e."row_number" = ANY(${[...unnumbered]}::int[]) THEN NULL ELSE e."document_prefix" END,
-              "name_hmacs" = CASE WHEN e."row_number" = ANY(${[...unnamed]}::int[]) THEN NULL ELSE e."name_hmacs" END, "updated_at" = now()
+              "name_hmacs" = NULLIF(ARRAY(SELECT w.hmac FROM unnest(e."name_hmacs") AS w(hmac)
+                WHERE w.hmac <> ALL(${numbers}::text[]) AND (w.hmac LIKE 'n%' OR e."row_number" <> ALL(${[...unnamed]}::int[]))), '{}'), "updated_at" = now()
             WHERE e."archive_id" = ${set.id} AND ${tenantSql(store, 'e')} AND e."row_number" = ANY(${[...mentions]}::int[])`,
         );
       }

@@ -156,6 +156,11 @@ export const IMPORT_ARCHIVE_COPY = {
   notFoundTitle: 'No encontramos nada con esa búsqueda',
   notFoundNumber: (kind: string): string =>
     `Ningún registro tiene ese número. Busca por el nombre del ${who(kind)}, su documento, la fecha o el total: algunos archivos no traen número.`,
+  /** Vendix found no number in the rows of what was searched: nobody can say that it is not there. */
+  noNumberToFind: (kind: string): string =>
+    `En estos archivos no reconocimos una columna con el número, así que aquí no se puede buscar por él. Busca por el nombre del ${who(kind)}, su documento, la fecha o el total.`,
+  someWithoutNumber: (kind: string): string =>
+    `No lo encontramos, pero en algunos de tus archivos no reconocimos una columna con el número y puede estar ahí. Busca por el nombre del ${who(kind)}, su documento, la fecha o el total.`,
   notFoundDocument:
     'Escribe el documento completo de la persona. Si buscas una factura, escribe también su prefijo, como «FV-10482», o busca por nombre, fecha o total.',
   /** What was typed is a date outside the ones of «Filtrar». */

@@ -14,7 +14,7 @@ import { importOutcomeReasonText, importRowIssueText } from '../outcomes/import-
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { buildHeaderNames } from '../normalize/layout-detection';
 import type { ImportArchiveFilterDto, ImportArchiveState, QueryImportArchivesDto, SearchImportArchiveEntriesDto } from './dto/import-archive.dto';
-import { ImportArchiveParty, importArchiveSecret, importDocumentHmac, importNameHmacs, importNameWords, importNumberHmac, readImportName } from './import-archive-index';
+import { ImportArchiveParty, MAY_BE_A_DOCUMENT, importArchiveSecret, importDocumentHmac, importNameHmacs, importNameWords, importNumberHmac, importNumberToken, mayHoldNumberAsDocument, readImportName } from './import-archive-index';
 import { importArchivePayrollPermissions, type ImportArchiveTable, type ImportArchiveTargetCard } from './import-archive-payroll';
 import { importArchiveChunkKey } from './import-archive-writer.service';
 import { IMPORT_ARCHIVE_ORIGINAL_DELETED } from './backfill/import-archive-backfill.repository';
@@ -180,9 +180,6 @@ function numberForms(written: string, own: readonly string[] = []): Omit<NumberS
   return { forms: [...new Set(ways.flatMap(cased))], apart: prefix ? { prefixes: [...new Set(cased(prefix))], numbers: figures } : null };
 }
 
-/** From here on a number may be a document, with its check digit or without it. */
-const MAY_BE_A_DOCUMENT = /^#?\s*\d[\d.,\s]{3,}\d(\s*-\s*\d)?$/;
-
 /** `secret`: without it only the numbers in clear are found. */
 function numberSearch(written: string, secret: string | null, storeId: number, own: readonly string[]): NumberSearch {
   const found = numberForms(written, own);
@@ -194,6 +191,9 @@ function numberSearch(written: string, secret: string | null, storeId: number, o
     document: MAY_BE_A_DOCUMENT.test(written) ? importDocumentHmac(secret, storeId, written) : null,
   };
 }
+
+/** The same ones in the rows whose `document_hmac` is the one of their third party ({@link importNumberToken}). */
+const numberTokens = ({ hidden }: Pick<NumberSearch, 'hidden'>): string[] => hidden.map(importNumberToken);
 
 /** What the index of numbers has of them: {@link NumberSearch.apart} also brings the «120» of other prefixes. */
 const indexedNumbers = ({ forms, apart }: Pick<NumberSearch, 'forms' | 'apart'>): string[] => (apart ? [...new Set([...forms, ...apart.numbers])] : forms);
@@ -356,6 +356,9 @@ export interface ImportArchiveKindView {
   missing_permissions: string[];
 }
 
+/** What a search by number that found nothing could not look at: no row of those files has a number. */
+export type ImportArchiveNumberless = 'all' | 'some';
+
 export interface ImportArchiveKindEntries {
   kind: string;
   label: string;
@@ -363,6 +366,7 @@ export interface ImportArchiveKindEntries {
   next_cursor: string | null;
   total?: number;
   notice?: string;
+  without_number?: ImportArchiveNumberless;
   locked_sets: number;
   missing_permissions: string[];
 }
@@ -556,7 +560,7 @@ export class ImportArchiveQueryService {
   async entries(
     archiveId: string,
     query: SearchImportArchiveEntriesDto,
-  ): Promise<{ data: ImportArchiveListedView[]; next_cursor: string | null; total?: number; notice?: string }> {
+  ): Promise<{ data: ImportArchiveListedView[]; next_cursor: string | null; total?: number; notice?: string; without_number?: ImportArchiveNumberless }> {
     const set = await this.open(archiveId);
     const limit = query.limit ?? 50;
     const filter = await this.searchOf(set, query);
@@ -578,6 +582,7 @@ export class ImportArchiveQueryService {
       next_cursor: rows.length > limit ? this.cursorTo('', set.id, shown[shown.length - 1].row_number, filter) : null,
       ...(total === undefined ? {} : { total }),
       ...noticeOf(filter, total, standing, query.name, after === null && (await this.hasUndated([set], filter))),
+      ...(total === 0 ? await this.withoutNumber([set], filter) : {}),
     };
   }
 
@@ -662,6 +667,7 @@ export class ImportArchiveQueryService {
       next_cursor: rows.length > limit ? this.cursorTo(kind, last.archive_id, last.row_number, filter) : null,
       ...(total === undefined ? {} : { total }),
       ...noticeOf(filter, total, worst, query.name, after === null && (await this.hasUndated(open, filter))),
+      ...(total === 0 ? await this.withoutNumber(open, filter) : {}),
       ...locked,
     };
   }
@@ -890,6 +896,30 @@ export class ImportArchiveQueryService {
     return row !== null;
   }
 
+  /**
+   * Whether the number somebody looks for could not be in some of these files,
+   * because Vendix found no number in them: «no row has it» would be false.
+   * Only their first and last rows are read, as in {@link ownPrefixes}.
+   */
+  private async withoutNumber(sets: readonly ImportArchiveSet[], { number }: ImportArchiveFilter): Promise<{ without_number?: ImportArchiveNumberless }> {
+    const some = sets.filter((set) => set.row_count > 0);
+    const written = some.filter((set) => set.status === 'complete' && !mayHoldNumberAsDocument(columnNames(set.columns)));
+    if (!number || written.length === 0) return {};
+    const store = { store_id: this.access.context().store_id };
+    const edge = (order: Prisma.Sql) => Prisma.sql`(SELECT x."document_number", x."document_hmac", x."name_hmacs" FROM "import_archive_entries" x
+      WHERE ${tenantSql(store, 'x')} AND x."archive_id" = s.id ORDER BY x."row_number" ${order} LIMIT ${PREFIX_ROWS})`;
+    const [{ count }] = await importScopedQueryRaw<{ count: number }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT COUNT(*)::int AS count FROM unnest(${written.map((set) => set.id)}::int[]) AS s(id)
+        WHERE NOT EXISTS (
+          SELECT 1 FROM (${edge(Prisma.sql`ASC`)} UNION ALL ${edge(Prisma.sql`DESC`)}) f
+          WHERE f."document_number" IS NOT NULL OR f."document_hmac" LIKE 'n%' OR EXISTS (SELECT 1 FROM unnest(f."name_hmacs") AS w(hmac) WHERE w.hmac LIKE 'n%')
+        )`,
+    );
+    if (count === 0) return {};
+    return { without_number: count === some.length ? 'all' : 'some' };
+  }
+
   async count(set: ImportArchiveSet, filter: ImportArchiveFilter): Promise<number> {
     return this.prisma.import_archive_entries.count({ where: await this.whereOf(set, filter) });
   }
@@ -1026,7 +1056,7 @@ export class ImportArchiveQueryService {
         : {}),
       ...(number
         ? {
-            OR: [{ document_number: { in: number.forms } }, ...(number.apart ? [{ document_number: { in: number.apart.numbers }, document_prefix: { in: number.apart.prefixes } }] : []), { document_number: null, document_hmac: { in: number.hidden } }, ...(number.document ? [{ document_hmac: number.document }] : [])],
+            OR: [{ document_number: { in: number.forms } }, ...(number.apart ? [{ document_number: { in: number.apart.numbers }, document_prefix: { in: number.apart.prefixes } }] : []), { document_number: null, document_hmac: { in: number.hidden } }, { name_hmacs: { hasSome: numberTokens(number) } }, ...(number.document ? [{ document_hmac: number.document }] : [])],
             row_number: await this.rowsWithNumber(set, number),
           }
         : {}),
@@ -1408,10 +1438,15 @@ const withNumber = (number: NumberSearch, store: { store_id: number }): Prisma.S
     ) h WHERE h."document_number" IS NULL
     ${number.document ? Prisma.sql`UNION ALL SELECT p.* FROM (
       SELECT * FROM "import_archive_entries" x WHERE ${tenantSql(store, 'x')} AND x."document_hmac" = ${number.document} OFFSET 0
-    ) p WHERE p."document_number" IS NULL OR p."document_number" <> ALL(${indexedNumbers(number)}::text[])` : Prisma.empty})`;
+    ) p WHERE p."document_number" IS NULL OR p."document_number" <> ALL(${indexedNumbers(number)}::text[])` : Prisma.empty}
+    UNION ALL SELECT t.* FROM (
+      SELECT * FROM "import_archive_entries" x WHERE x."name_hmacs" && ${numberTokens(number)}::varchar[] OFFSET 0
+    ) t WHERE ${tenantSql(store, 't')} AND (t."document_number" IS NULL OR t."document_number" <> ALL(${indexedNumbers(number)}::text[]))
+      AND (t."document_hmac" IS NULL OR t."document_hmac" <> ALL(${[...number.hidden, ...(number.document ? [number.document] : [])]}::text[])))`;
 
-const numberCondition = ({ forms, apart, hidden, document }: NumberSearch): Prisma.Sql => {
-  const written = Prisma.sql`e."document_number" = ANY(${forms}::text[]) OR (e."document_number" IS NULL AND e."document_hmac" = ANY(${hidden}::text[]))${document ? Prisma.sql` OR e."document_hmac" = ${document}` : Prisma.empty}`;
+const numberCondition = (number: NumberSearch): Prisma.Sql => {
+  const { forms, apart, hidden, document } = number;
+  const written = Prisma.sql`e."document_number" = ANY(${forms}::text[]) OR (e."document_number" IS NULL AND e."document_hmac" = ANY(${hidden}::text[])) OR e."name_hmacs" && ${numberTokens(number)}::varchar[]${document ? Prisma.sql` OR e."document_hmac" = ${document}` : Prisma.empty}`;
   return apart ? Prisma.sql`(${written} OR (e."document_number" = ANY(${apart.numbers}::text[]) AND e."document_prefix" = ANY(${apart.prefixes}::text[])))` : Prisma.sql`(${written})`;
 };
 
