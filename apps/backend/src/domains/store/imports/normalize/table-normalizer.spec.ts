@@ -1143,6 +1143,26 @@ describe('TableNormalizer · review 3 fixes', () => {
     expect(table.rows.map((row) => row.cells[3].merged)).toEqual([true, true, undefined]);
   });
 
+  it.each(['Costo Und.', 'Precio x und', 'Precio unidad', 'Valor unidad', 'Vr. und', 'Costo por unidad'])('repeats a merged «%s»: it is what each one costs', (title) => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Producto', title, 'Cantidad'], ['Camisa S', '25.000', '10'], ['Camisa M', '', '4'], ['Gorra', '12.000', '4']],
+      merges: [{ first_row: 2, last_row: 3, first_col: 1, last_col: 1 }],
+    });
+    expect(values(table, title)).toEqual([25000, 25000, 12000]);
+  });
+
+  it.each(['Costo total', 'Costo inventario', 'Valor total unidades', 'Unidades', 'Saldo'])('keeps a merged «%s» in its first row: it is of all of them together', (title) => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Producto', title, 'Categoría'], ['Camisa S', '25.000', 'Ropa'], ['Camisa M', '', 'Ropa'], ['Gorra', '12.000', 'Ropa']],
+      merges: [{ first_row: 2, last_row: 3, first_col: 1, last_col: 1 }],
+    });
+    expect(values(table, title)).toEqual([25000, null, 12000]);
+  });
+
   it('validates the DV written in its own column and a DV glued to a NIT', () => {
     const [table] = normalizer.normalize({
       table_key: 's1',

@@ -1899,7 +1899,7 @@ export class ImportStagingService {
     layout: CompiledLayout,
   ): Promise<unknown[]> {
     const key = IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded;
-    const prices: readonly unknown[] = [IMPORT_CASCADE_NOTICES.priceTotal, IMPORT_CASCADE_NOTICES.priceTax];
+    const prices: readonly unknown[] = [IMPORT_CASCADE_NOTICES.priceTotal, IMPORT_CASCADE_NOTICES.priceTax, IMPORT_CASCADE_NOTICES.countUsed];
     const stored = record(table.decided_by).notices;
     const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format' && decisionColumn(d.suggested) !== MEASURE_CARD);
     const settled = formats.length > 0 && formats.every((d) => d.status !== 'open');

@@ -1,11 +1,16 @@
 import { mapColumnsBySynonyms } from '@common/ai-ingest/sheets/column-mapper';
 import { canonicalImportDocument, ImportArchiveIndexer } from '../../archive/import-archive-index';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
+import { neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
+import { BulkColumnMapperService } from '../../../bulk-import/services/bulk-column-mapper.service';
+import { takesColumn } from '../../staging/staging-layout';
+import { TITLE_PAIRS, TITLE_TABLE } from './column-titles.table-spec';
 import { priceTitleDoubt } from './price-titles';
 import { classifySheet } from './testing/everyday-cascade';
 
 /**
- * QUI-1471 · todos los títulos de columna vistos en las revisiones r1 a r7.
+ * QUI-1471 · todos los títulos de columna vistos en las revisiones r1 a r14.
+ * La tabla de cada título está en `column-titles.table-spec.ts`; aquí, las hojas enteras.
  *
  * Como dueño que trae su negocio desde otro sistema, quiero que cada columna
  * quede en el mismo campo sin importar en qué orden vengan, para que un
@@ -92,8 +97,10 @@ const SHEETS: [sheet: string, target: ImportTargetKey, columns: Column[]][] = [
 
 const said = (columns: Column[]) => columns.map(([title]) => title).join(' | ');
 
+const alone: typeof SHEETS = TITLE_TABLE.flatMap((row) => row.titles.map((title): (typeof SHEETS)[number] => [row.sheet, row.target, [[title, row.value, row.field], ...row.beside]]));
+
 describe('título de columna → campo, en los dos órdenes', () => {
-  const cases = SHEETS.flatMap(([sheet, target, columns]) => [
+  const cases = [...SHEETS, ...TITLE_PAIRS, ...alone].flatMap(([sheet, target, columns]) => [
     [sheet, said(columns), target, columns] as const,
     [sheet, said([...columns].reverse()), target, [...columns].reverse()] as const,
   ]);
@@ -104,6 +111,28 @@ describe('título de columna → campo, en los dos órdenes', () => {
     // What is not taken is asked, never left out without a word.
     const asked = table.decisions.filter((d) => d.kind === 'column' && d.status === 'open').map((d) => d.column);
     expect(asked.sort()).toEqual(columns.filter(([, , field]) => field === null).map(([title]) => title).sort());
+  });
+});
+
+describe('lo que un título nunca puede ser', () => {
+  it.each(['Costo', 'Precio unitario de compra', 'Precio de última compra', 'Valor unitario costo'])('sin otro precio que «%s», nadie le pone precio de venta al producto: se pregunta', async (title) => {
+    for (const [titles, row] of [[`Código, Producto, ${title}, Existencias`, 'A-1, Martillo, 3000, 10'], [`Existencias, ${title}, Producto, Código`, '10, 3000, Martillo, A-1']]) {
+      const table = await classifySheet('Productos', titles, row);
+      expect(table.column_map.map((c) => c.field)).not.toContain('base_price');
+      expect(table.decisions.some((d) => d.status === 'open')).toBe(true);
+    }
+  });
+
+  const rejected = TITLE_TABLE.flatMap((row) => row.titles.flatMap((title) => (row.never ?? []).map((field) => [title, field, row.beside] as const)));
+  it.each(rejected)('«%s» nunca es %s', (title, field) => expect(neverTakes(title, field) || !takesColumn(title, field, [title])).toBe(true));
+
+  it('la carga masiva tampoco vende por lo que costó, ni llama al producto por su código', () => {
+    const map = (headers: string[], row: string[]) =>
+      Object.fromEntries(new BulkColumnMapperService().mapHeaders('products', headers, [Object.fromEntries(headers.map((h, i) => [h, row[i]]))]).headerToField);
+    for (const turn of [<T>(list: T[]) => list, <T>(list: T[]) => [...list].reverse()]) {
+      expect(map(turn(['Código del producto', 'Nombre del producto', 'Precio', 'Inventario valorizado']), turn(['001', 'Martillo', '5000', '120000']))).toEqual({ 'Código del producto': 'sku', 'Nombre del producto': 'name', Precio: 'base_price' });
+      expect(map(turn(['Código', 'Producto', 'Precio unitario de compra']), turn(['001', 'Martillo', '3000']))).toEqual({ 'Código': 'sku', Producto: 'name', 'Precio unitario de compra': 'cost_price' });
+    }
   });
 });
 
@@ -159,6 +188,22 @@ describe('título de columna → número, prefijo, fecha y total de lo anterior,
     ),
     ['historical_sales', [['Costo total', '600'], ['Total venta', '1000']], { total: '1000.0000' }],
     ['historical_sales', [['Total bruto', '840'], ['IVA', '160'], ['Total', '1000']], { total: '1000.0000' }],
+    // Dos fechas o dos totales: manda la lista cerrada, no la que esté primero (r15)
+    ...(
+      [
+        ['Fecha emisión', 'Fecha factura'], ['Fecha factura', 'Fecha venta'], ['Fecha de la factura', 'Fecha del pedido'], ['Fecha factura', 'Fecha entrega factura'], ['Fecha emisión', 'Fecha de entrega de la factura'],
+        ['Fecha registro', 'Fecha entrega'], ['Fecha', 'Fecha factura'], ['Fecha venta', 'Fecha despacho'], ['Fecha de registro', 'Fecha envío'], ['Emisión', 'Registro'], ['Fecha documento', 'Fecha comprobante'],
+        ['Fecha envío', 'Fecha entrega pedido'],
+      ] as const
+    ).map(([own, other]): [string, [string, string][], Read] => ['historical_sales', [[own, '15/03/2026'], [other, '20/04/2026'], ['Factura', 'FV-120']], { entry_date: '2026-03-15' }]),
+    ['payments_history', [['Fecha pago', '15/03/2026'], ['Fecha recibo', '20/04/2026']], { entry_date: '2026-03-15' }],
+    ...(
+      [
+        ['Total con IVA', 'Total'], ['Total factura', 'Total'], ['Total factura', 'Total venta'], ['Gran total', 'Total'], ['Total', 'Valor venta'], ['Valor', 'Total propina'], ['Total', 'Total propina'], ['Total a pagar', 'Total domicilio'],
+        ['Valor neto', 'Valor'], ['Valor', 'Valor domicilio'], ['Total', 'Total mercancía'], ['Total COP', 'Total'], ['Valor factura', 'Valor compra'], ['Neto a pagar', 'Total efectivo'],
+      ] as const
+    ).map(([own, other]): [string, [string, string][], Read] => ['historical_sales', [['Factura', 'FV-120'], [own, '1000'], [other, '840']], { total: '1000.0000' }]),
+    ['payments_history', [['Recibo', 'RC-1'], ['Valor pagado', '1000'], ['Abono a capital', '840']], { total: '1000.0000' }],
   ];
   const cases = ARCHIVED.flatMap(([kind, columns, read]) => [[kind, columns, read] as const, [kind, [...columns].reverse(), read] as const]);
   it.each(cases)('%s: %j', (kind, columns, read) => {

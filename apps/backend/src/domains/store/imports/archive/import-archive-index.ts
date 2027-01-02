@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { headerKey, titleKey } from '@common/ai-ingest/sheets/column-mapper';
 import { NORMALIZER_DEFAULT_LOCALE, headerSemantic, inferColumnSemantics } from '../normalize';
 import { positionalHeader } from '../normalize/layout-detection';
 import type { ImportDateOrder } from '../normalize/normalize.types';
@@ -61,6 +61,24 @@ const storeKey = (secret: string, storeId: number): Buffer => createHmac('sha256
 export function importDocumentHmac(secret: string, storeId: number, value: string): string | null {
   const document = canonicalImportDocument(value);
   return document === null ? null : createHmac('sha256', storeKey(secret, storeId)).update(document).digest('hex');
+}
+
+/**
+ * `import_archive_entries.document_hmac` of a number that may be the cédula of
+ * somebody and so is not written in clear: «10234» under «Número», with nobody's
+ * document in the row. It is marked, so it never is the one of a document: who
+ * has that cédula did not buy it. `null`: it has no figure.
+ */
+export function importNumberHmac(secret: string, storeId: number, value: string): string | null {
+  const key = numberKey(value);
+  return key === null ? null : `n${createHmac('sha256', storeKey(secret, storeId)).update(`number:${key}`).digest('hex').slice(1)}`;
+}
+
+/** «FV-0120», «fv 120» and «FV120» are one, and «10.234», «No. 10234» and «10234.0»; «FV-1-20» is not «FV-120». */
+function numberKey(value: string): string | null {
+  const written = withoutSigns(plainText(value).trim()).replace(/^(\d{1,3}(?:,\d{3})+|\d+)\.0+$|^(\d{1,3}(?:\.\d{3})+|\d+),0+$/, '$1$2');
+  const text = /^\d{1,3}([.,\s]\d{3})+$/.test(written) ? written.replace(/\D/g, '') : written;
+  return /\d/.test(text) ? (text.match(/\p{L}+|\d+/gu) ?? []).map((part) => part.replace(/^0+(?=\d)/, '')).join('-') : null;
 }
 
 // ─── Name of the third party ────────────────────────────────────────────────
@@ -386,6 +404,48 @@ export function voucherSeries(headers: readonly string[], rows: readonly (readon
   return pairs.length > 1 && different === pairs.length && pairs.every(([voucher]) => /\d/.test(voucher)) ? null : { series, number };
 }
 
+/**
+ * Which date and which total of a table are the ones of the document, from the
+ * surest to the least: the closed lists of {@link ImportArchiveIndexer}. Of two
+ * columns that may be it, the first of its list is, in any order of the file;
+ * one that is in no list is only taken when there is no other.
+ */
+const DATE_TITLES = [
+  '',
+  ...['emision', 'expedicion', 'elaboracion', 'facturacion', 'factura', 'venta', 'compra', 'documento', 'comprobante', 'nota', 'cotizacion', 'pago', 'abono', 'recaudo', 'consignacion', 'recibo', 'emitida', 'emitido', 'expedida', 'expedido', 'elaborada', 'elaborado', 'registro', 'generacion', 'movimiento', 'transaccion', 'operacion'],
+].map((what) => new RegExp(`^(${what === '' ? '(fecha|date|fec|docdate|dia)( hora)?' : `((fecha|date|fec|fch|f|dia) )?(hora )?${what}( hora)?( (factura|venta|compra|documento|comprobante|recibo|nota))?`})$`));
+const MONEY_WORD = '(valor|vr|vlr|monto|importe)';
+const OF_A_DOCUMENT = '(factura|venta|compra|documento|comprobante|recibo|nota|cotizacion)';
+const WITH_TAX = '((con|mas) (iva|impuestos?)|(iva|impuestos?) incluidos?)';
+const TOTAL_TITLES = [
+  // «Total COP» next to a «Total» in another currency.
+  new RegExp(`^(${MONEY_WORD} )?total( ${OF_A_DOCUMENT})?( en)? (cop|pesos)$`),
+  new RegExp(`^(${MONEY_WORD} )?(gran )?total( ${OF_A_DOCUMENT})? ${WITH_TAX}$`),
+  new RegExp(`^(${MONEY_WORD} )?(gran )?total ${OF_A_DOCUMENT}$`),
+  new RegExp(`^(${MONEY_WORD} )?(gran total|total (general|final|facturado)|doctotal)$`),
+  new RegExp(`^(${MONEY_WORD} )?total$`),
+  new RegExp(`^(${MONEY_WORD}|total|neto) (a )?pagar$`),
+  new RegExp(`^(total neto|neto total|neto|${MONEY_WORD} neto|neto ${OF_A_DOCUMENT})$`),
+  new RegExp(`^${MONEY_WORD} factura$`),
+  new RegExp(`^${MONEY_WORD} ${OF_A_DOCUMENT}$`),
+  /^(precio|importe) total$/,
+  ...['valor', 'vr', 'vlr', 'importe', 'monto'].map((word) => new RegExp(`^${word}( en)?( (cop|pesos))?$`)),
+];
+/** What a payment was worth, in the same way. */
+const PAID_TITLES = [
+  new RegExp(`^(${MONEY_WORD}|total) (pagado|pago|recibido|recibo|recaudado|recaudo|abonado|abono|cobrado|consignado)( (cop|pesos))?$`),
+  /^(pagado|recibido|recaudado|recaudo|abonado|abono|cobrado|consignado|pagos?|abonos)( (cop|pesos))?$/,
+];
+/** Of the two columns, the one whose title is first in the list; outside it, the shortest one. Never the one that comes first. */
+const byTitle = (list: readonly RegExp[]) => (a: string, b: string): number => {
+  const [x, y] = [titleKey(ownHeader(a)), titleKey(ownHeader(b))];
+  const rank = (title: string): number => (list.findIndex((one) => one.test(title)) + list.length + 1) % (list.length + 1);
+  return rank(x) - rank(y) || x.split(' ').length - y.split(' ').length || (x < y ? -1 : x > y ? 1 : 0);
+};
+/** Of two totals, the one that says better what the document is worth goes first. */
+export const byTotalTitle = byTitle(TOTAL_TITLES);
+const isListed = (list: readonly RegExp[], header: string): boolean => list.some((one) => one.test(titleKey(ownHeader(header))));
+
 const DATE = / (fecha|date|fec|docdate) /;
 const OTHER_DATE = / (vence|vencimiento|vto|due|nacimiento|cumpleanos|ingreso|retiro|corte|creacion|actualizacion|modificacion|ultima|ultimo|caducidad|pago) /;
 /** «Emisión», «Elaboración», «F. factura»: the date of the document without the word. Only when its values are dates. */
@@ -592,6 +652,7 @@ export interface ArchiveRowIndex {
   document_number: string | null;
   /** «Prefijo», when it comes apart from the number. */
   document_prefix: string | null;
+  /** Of the document of the third party or, without one, of the number that is not in clear ({@link importNumberHmac}). */
   document_hmac: string | null;
   /** One HMAC per word of the name of the third party; `null` = no column that names them for sure. */
   name_hmacs: string[] | null;
@@ -648,13 +709,14 @@ export class ImportArchiveIndexer {
       inferColumnSemantics(headers[at], valuesOf(at), NORMALIZER_DEFAULT_LOCALE, undefined, rendered ? { textRendering: 'sheetjs' } : {});
     // A column is of one thing: the one already taken is not looked at again, and the surest ones go first.
     const taken = new Set<number>();
-    const first = (...tests: ((h: string, at: number) => boolean)[]): number | null => {
+    const best = (order: (a: string, b: string) => number, ...tests: ((h: string, at: number) => boolean)[]): number | null => {
       for (const test of tests) {
-        const at = headers.findIndex((h, i) => !taken.has(i) && test(h, i));
-        if (at >= 0) return at;
+        const found = headers.flatMap((h, i) => (!taken.has(i) && test(h, i) ? [i] : []));
+        if (found.length) return found.sort((a, b) => order(headers[a], headers[b]) || a - b)[0];
       }
       return null;
     };
+    const first = (...tests: ((h: string, at: number) => boolean)[]): number | null => best(() => 0, ...tests);
     const take = (at: number | null): number | null => {
       if (at !== null) taken.add(at);
       return at;
@@ -667,10 +729,12 @@ export class ImportArchiveIndexer {
     const isOwnDate = (h: string) => has(h, DATE) && !has(h, OTHER_DATE);
     const isSomeDate = (h: string) => has(h, DATE) && !has(h, / (nacimiento|cumpleanos) /);
     const date = take(
-      first(
+      best(
+        byTitle(DATE_TITLES),
         (h) => ofPayment && isSomeDate(h) && has(h, DATE_OF_PAYMENT) && !has(h, DUE) && !has(h, CHANGED),
         (h) => kind === 'credit_notes' && isOwnDate(h) && has(h, DATE_OF_NOTE),
         (h) => DATE_ALONE.test(words(h)),
+        (h) => isOwnDate(h) && isListed(DATE_TITLES, h) && has(h, DATE_OF_DOCUMENT) && !(ofPayment && has(h, OF_THE_INVOICE)),
         (h) => isOwnDate(h) && has(h, DATE_OF_DOCUMENT) && !(ofPayment && has(h, OF_THE_INVOICE)),
         isOwnDate,
         (h, at) => has(h, DATE_BY_ITS_NAME) && mostlyDates(valuesOf(at)),
@@ -685,12 +749,14 @@ export class ImportArchiveIndexer {
     const isWorth = (h: string) => !has(h, OWED) && !has(h, NOT_THE_TOTAL) && !(ofPayment && has(h, OF_THE_INVOICE));
     const isTotal = (h: string) => has(h, TOTAL) && !has(h, PART_OF_TOTAL) && !has(h, DATE) && isWorth(h);
     const isAmount = (h: string) => has(h, AMOUNT) && !has(h, NOT_AN_AMOUNT) && isWorth(h);
-    const total = take(first(
+    const total = take(best(
+      byTitle(ofPayment ? [...PAID_TITLES, ...TOTAL_TITLES] : TOTAL_TITLES),
       (h) => ofPayment && PAID_AMOUNT.test(words(h)),
       (h) => ofPayment && PAID_TOTAL.test(words(h)),
       (h) => ofPayment && AMOUNT_ALONE.test(words(h)),
       (h, at) => ofPayment && PAID_ALONE.test(words(h)) && mostlyAmounts(valuesOf(at)),
       (h) => DOCUMENT_TOTAL.test(words(h)) && isWorth(h),
+      (h) => isListed(TOTAL_TITLES, h) && (isTotal(h) || isAmount(h)) && !has(h, PAID),
       (h) => isTotal(h) && !has(h, PAID),
       (h) => AMOUNT_ALONE.test(words(h)),
       (h) => isAmount(h) && !has(h, PAID),
@@ -797,7 +863,12 @@ export class ImportArchiveIndexer {
       // Apart, as the file has them: another sheet may say only «120», and FV-120 and POS-120 are two sales.
       document_number: isApart ? alone : isShown ? number : null,
       document_prefix: isApart ? prefix : null,
-      document_hmac: document ? importDocumentHmac(this.owner.secret, this.owner.store_id, document.value) : null,
+      // Nor lost: a number that stays out because it may be of a person is still found by who writes it whole.
+      document_hmac: document
+        ? importDocumentHmac(this.owner.secret, this.owner.store_id, document.value)
+        : number !== undefined && !isShown && number.length <= 64
+          ? importNumberHmac(this.owner.secret, this.owner.store_id, number)
+          : null,
       name_hmacs: names.length ? importNameHmacs(this.owner.secret, this.owner.store_id, names) : null,
       total: this.total ? totalOf(cell(this.total.at), this.total.rendered) : null,
     };

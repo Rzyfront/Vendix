@@ -56,7 +56,8 @@ import {
   type RuleOutcome,
   stockHistoryKind,
 } from './rule-level';
-import { priceTitleDoubt, type PriceTitleDoubt } from './price-titles';
+import { neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
+import { isClosedTarget, isCountUsed, isOtherCount, priceTitleDoubt, type PriceTitleDoubt } from './price-titles';
 import { saleLineTables } from './sale-lines';
 import {
   SETTLED_PAYROLL,
@@ -607,7 +608,7 @@ export class ImportCascadeService {
     if (by.rivals?.has(index)) return { ask: 'rival' };
     if (by.exact.has(index)) return {};
     const spec = specs.find((s) => s.key === target)?.fields.find((f) => f.key === field);
-    const ask = priceTitleDoubt(w.columns.find((c) => c.index === index)?.header ?? '', spec, target);
+    const ask = priceTitleDoubt(w.columns.find((c) => c.index === index)?.header ?? '', spec, target) ?? (isClosedTarget(target) ? 'unlisted' : null);
     return ask ? { ask } : {};
   }
 
@@ -1066,7 +1067,7 @@ export class ImportCascadeService {
       // «No importar esta columna» is a suggestion like any field: same
       // confidence × impact rule (§3.3), never decided on a high-impact
       // target (D13) nor while the target card is open.
-      if (spec && kField && (ignore || (fieldKeys.has(kField) && !usedFields.has(kField)))) {
+      if (spec && kField && (ignore || (fieldKeys.has(kField) && !usedFields.has(kField) && !neverTakes(column.header, kField)))) {
         const impact = highTarget ? 'high' : 'low';
         const confidence = k!.kind === 'choice' ? k!.confidence : null;
         const status = targetOpen ? 'open' : decisionStatus({ confidence, impact, suggested: true });
@@ -1234,6 +1235,9 @@ export class ImportCascadeService {
       const titles = w.columns.filter((c) => w.state.get(c.index)?.ask === doubt).map((c) => `«${c.header}»`);
       if (titles.length) notices.push({ key, params: { columns: titles.join(', ') } });
     }
+    const counted = columnMap.find((c) => isCountUsed(c.column, c.field));
+    const others = counted ? columnMap.filter((c) => !c.field && isOtherCount(c.column)).map((c) => `«${c.column}»`) : [];
+    if (counted && others.length) notices.push({ key: IMPORT_CASCADE_NOTICES.countUsed, params: { used: `«${counted.column}»`, columns: others.join(', ') } });
     result.notices = notices;
     return result;
   }

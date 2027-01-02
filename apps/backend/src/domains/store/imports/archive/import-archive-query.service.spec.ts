@@ -749,6 +749,39 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       });
     });
 
+    it('sin NIT ni prefijo, la venta 10234, la 100234 y la 1002345 se encuentran por su número; una cédula nunca queda en claro (QUI-1471, r15)', async () => {
+      await within(async (w, h) => {
+        const row = (number: string, name = 'Laura Gómez') => ['2025-03-01', number, name, '100'];
+        const { sets } = await w.keep(h.a, [
+          { ...YEAR_2025, lines: [['Fecha', 'Número', 'Cliente', 'Total'], row('1234'), row('10234'), row('100234', 'Pedro Ruiz'), row('1002345'), row('52123456', 'Pedro Ruiz'), row('FV-10234')] },
+          { ...YEAR_2025, lines: [['Fecha', 'No. documento', 'Cliente', 'Total'], row('20234')] },
+        ]);
+        const { sets: theirs } = await w.keep(h.b, [{ ...YEAR_2025, lines: [['Fecha', 'Número', 'Cliente', 'Total'], row('10234')] }]);
+        w.as(h.a, OWNER);
+        const of = async (path: string, filter: Record<string, unknown>) => {
+          const { body } = await search(w, path, filter).expect(200);
+          expect(body.meta.total).toBe(body.data.length);
+          return body.data.map((e: any) => [e.archive_id ?? Number(path.split('/')[1]), e.row_number]).sort();
+        };
+        const [sales, bare] = sets;
+        for (const path of [`/${sales}/entries`, '/kinds/historical_sales/entries']) {
+          for (const [number, rows] of [['1234', [2]], ['100234', [4]], ['1002345', [5]], ['52123456', [6]], ['10.234', [3]], ['FV-10234', [7]], ['10235', []], ['102', []]] as const) {
+            expect([path, number, await of(path, { number })]).toEqual([path, number, rows.map((n) => [sales, n])]);
+          }
+          // Also the one with a prefix in the same column, as with «120».
+          expect(await of(path, { number: '10234' })).toEqual([[sales, 3], [sales, 7]]);
+          expect(await of(path, { number: '10234', name: 'Pedro' })).toEqual([]);
+          expect(await of(path, { number: '100234', name: 'Pedro', date_from: '2025-01-01' })).toEqual([[sales, 4]]);
+          // It is the number of a sale, not the cédula of who bought.
+          expect(await of(path, { document: '52123456' })).toEqual([]);
+        }
+        expect(await of(`/${bare}/entries`, { number: '20234' })).toEqual([[bare, 2]]);
+        expect(theirs).toHaveLength(1);
+        const [{ n }] = await h.tx.$queryRawUnsafe<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM import_archive_entries WHERE document_number IN ('10234', '100234', '1002345', '52123456', '20234')`);
+        expect(n).toBe(0);
+      });
+    });
+
     it('«120» encuentra «000120», «FV-000120» y «#120», y al revés (QUI-1471)', async () => {
       await within(async (w, h) => {
         const row = (prefix: string, number: string) => [prefix, number, '2025-03-01', '52123456', 'Laura Gómez', '100'];

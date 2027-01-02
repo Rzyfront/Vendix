@@ -12,6 +12,7 @@ import {
   importDocumentHmac,
   importNameHmacs,
   importNameWords,
+  importNumberHmac,
   maskArchiveColumns,
   maskArchiveLabel,
   readImportName,
@@ -362,7 +363,8 @@ describe('Índice de una fila archivada (u6-02)', () => {
   ])('%j · %j: ningún documento de persona queda en claro', (headers, row, searchable) => {
     const read = indexer(headers, [row]).read(row);
     expect(read.document_number).toBeNull();
-    expect(read.document_hmac).toBe(searchable === null ? null : hmac(searchable));
+    // With nobody's document in the row, its number is still found by who writes it whole, and never as a document (r15).
+    expect(read.document_hmac).toBe(searchable === null ? importNumberHmac(owner.secret, 4, row[0]) : hmac(searchable));
   });
 
   /** Every document with every way to write its number, alone and inside another text (u6-36). */
@@ -722,6 +724,36 @@ describe('Índice de una fila archivada (u6-02)', () => {
       [['Prefijo', 'Número', 'Cédula', 'Total'], ['FV', '52123456', '52123456', '100']],
     ])('%j · %j: el documento de una persona no queda en claro', (headers, row) => {
       expect(numberIn(headers, row, 'historical_sales')).toBeNull();
+    });
+
+    /** M1 (r14): sin NIT, desde cinco cifras puede ser la cédula de alguien y no queda en claro; se encuentra por su huella. */
+    it.each(['10234', '100234', '1002345', '52123456', '1012345678', 'AB123456'])('«Número» %s sin NIT: se busca por el número y no queda en claro', (number) => {
+      for (const kind of ['historical_sales', 'purchases_history', 'payments_history', 'quotes']) {
+        for (const headers of [['Fecha', 'Número', 'Cliente', 'Total'], ['Número', 'Fecha', 'Total', 'Cliente']]) {
+          const row = headers.map((h) => ({ Fecha: '2025-11-01', Número: number, Cliente: 'Laura Gómez', Total: '100' })[h]!);
+          const read = new ImportArchiveIndexer(headers, [row], false, owner, kind).read(row);
+          expect(read).toMatchObject({ document_number: null, document_prefix: null, document_hmac: importNumberHmac(owner.secret, 4, number) });
+          expect(JSON.stringify(read)).not.toContain(number);
+        }
+      }
+    });
+
+    it('hasta cuatro cifras, con NIT o con prefijo el número sigue en claro y sin huella', () => {
+      const read = (headers: string[], row: string[]) => new ImportArchiveIndexer(headers, [row], false, owner, 'historical_sales').read(row);
+      expect(read(['Fecha', 'Número', 'Cliente', 'Total'], ['2025-11-01', '1234', 'Ana', '100'])).toMatchObject({ document_number: '1234', document_hmac: null });
+      expect(read(['Número', 'Cliente', 'Total'], ['FV-10234', 'Ana', '100'])).toMatchObject({ document_number: 'FV-10234', document_hmac: null });
+      expect(read(['Número', 'NIT', 'Total'], ['10234', '900123456', '100'])).toMatchObject({ document_number: '10234', document_hmac: hmac('900123456') });
+    });
+
+    it('la huella de un número no es la de un documento con las mismas cifras, ni la de otra tienda', () => {
+      const of = (value: string, store = 4) => importNumberHmac(owner.secret, store, value);
+      expect(of('52123456')).toMatch(/^n[0-9a-f]{63}$/);
+      expect(of('52123456')).not.toBe(hmac('52123456'));
+      expect(of('10234', 5)).not.toBe(of('10234'));
+      for (const same of ['10.234', '10,234', '010234', '#10234', 'No. 10234', '10234.0', ' 10234 ']) expect([same, of(same)]).toEqual([same, of('10234')]);
+      for (const same of ['fv10234', 'FV 10234', 'FV-010234']) expect([same, of(same)]).toEqual([same, of('FV-10234')]);
+      for (const other of ['102345', '1023', 'FV-10234', '10-234']) expect([other, of(other)]).not.toEqual([other, of('10234')]);
+      expect(of('sin número')).toBeNull();
     });
 
     it('el prefijo en su propia columna se guarda aparte del número', () => {

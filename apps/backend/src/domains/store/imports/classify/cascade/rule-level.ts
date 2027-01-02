@@ -8,7 +8,7 @@
  * The context hint (`?context=`) only breaks a tie between targets that
  * score the same: every target is scored, none is filtered out (D11).
  */
-import { headerKey, mapColumnsBySynonyms } from '@common/ai-ingest/sheets/column-mapper';
+import { headerKey, mapColumnsBySynonyms, titleKey } from '@common/ai-ingest/sheets/column-mapper';
 import {
   isImportUnsupportedKind,
   type ImportDeferredKind,
@@ -18,7 +18,7 @@ import {
   type MovementKind,
 } from '../../contracts/imports-contract';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
-import { isMoneyNotStock, isRivalField, priceTitleDoubt } from './price-titles';
+import { givesWay, isClosedTarget, isListedTitle, isRivalField, priceTitleDoubt } from './price-titles';
 import { WHOLE_NAME_TITLES } from '../../../bulk-import/services/bulk-column-mapper.service';
 import { importDefaultMovement } from '../../match/import-existing-choice';
 import { isLongTitle } from '../../normalize/layout-detection';
@@ -216,41 +216,47 @@ function score(
   const withData = columns.filter((c) => hasData(c.index, rows) && !(ofProducts && isSupplierDataHeader(c.header)));
   const byHeader = new Map(withData.map((c) => [c.header, c.index]));
   const synonyms = synonymsOf(spec);
-  const present = new Set(withData.map((c) => headerKey(c.header)));
+  const present = new Set(withData.map((c) => titleKey(c.header)));
   // «Descripción» also names a product, but next to «Nombre» it is the
   // description: a header equal to the label of its own field stays there
   // when the other field has a header of its own.
   for (const field of spec.fields) {
-    const label = headerKey(field.label);
+    const label = titleKey(field.label);
     if (!present.has(label)) continue;
     for (const [key, list] of Object.entries(synonyms)) {
-      const keys = list.map((s) => headerKey(s));
+      const keys = list.map((s) => titleKey(s));
       if (key === field.key || !keys.includes(label) || !keys.some((k) => k !== label && present.has(k))) continue;
-      synonyms[key] = list.filter((s) => headerKey(s) !== label);
+      synonyms[key] = list.filter((s) => titleKey(s) !== label);
     }
   }
-  const names = new Set(Object.values(synonyms).flatMap((list) => list.map((s) => headerKey(s))));
+  const names = new Set(Object.values(synonyms).flatMap((list) => list.map((s) => titleKey(s))));
   // «Precio proveedor» holds the word «precio» but it is not the sale price:
   // next to a supplier word only a whole known name maps; the rest is asked.
   const headers = withData
     .map((c) => c.header)
-    .filter((h) => !ofProducts || !mentionsSupplier(h) || names.has(headerKey(h)));
+    .filter((h) => !ofProducts || !mentionsSupplier(h) || names.has(titleKey(h)));
   const titles = columns.map((c) => c.header);
   // «Unidad de medida» is no size: the table is as known with it as without it.
   const units = new Set<string>();
-  const takes = (header: string, field: string): boolean | 'last' => {
+  const specOf = (field: string) => spec.fields.find((f) => f.key === field);
+  const isListed = (header: string, field: string) => isListedTitle(header, specOf(field), synonyms[field], spec.key);
+  const takes = (header: string, field: string): boolean | 'last' | 'whole' => {
     // «Nombres y apellidos, Firma» is not a list of customers: it takes a document or a way to reach them.
     if (field === 'full_name' && WHOLE_NAMES.has(headerKey(header)) && !titles.some((title) => REACHES_SOMEBODY.test(headerKey(title)))) return false;
     // «Tipo de IVA» is not «Tipo».
-    if (field === 'product_type' && !synonyms.product_type.some((s) => headerKey(s) === headerKey(header))) return false;
+    if (field === 'product_type' && !isListed(header, field)) return false;
     const cells = columnCells(byHeader.get(header), rows);
     if (isUnitNotField(header, field, cells)) units.add(header);
     if (spec.key === 'customers' && isNotOfCustomer(header, field, cells)) return false;
-    if (isMoneyNotStock(header, field) || !takesColumn(header, field, titles, cells)) return false;
+    if (!takesColumn(header, field, titles, cells)) return false;
     // «Precio mayorista» is the sale price only when no other column is, and then it is asked.
     // «Precio por caja» does not give way: next to «Precio por unidad», the person says which one the store sells at.
-    const doubt = priceTitleDoubt(header, spec.fields.find((f) => f.key === field), spec.key);
-    return doubt && doubt !== 'pack' ? 'last' : true;
+    const doubt = priceTitleDoubt(header, specOf(field), spec.key);
+    if (doubt) return doubt === 'pack' ? true : 'last';
+    // A title that is in no list only says what the table is about: it is asked ({@link isListedTitle}).
+    if (givesWay(header, field, titles)) return 'last';
+    if (!isClosedTarget(spec.key)) return true;
+    return isListed(header, field) ? 'whole' : 'last';
   };
   const mapping = mapColumnsBySynonyms(headers, synonyms, takes);
   // The same titles the other way round: where another column wins, only the order was deciding.
@@ -262,9 +268,8 @@ function score(
     const index = byHeader.get(header);
     if (index === undefined) continue;
     mapped.set(index, field);
-    if (isRivalField(spec.fields.find((f) => f.key === field)) && backwards.get(field) !== header) rivals.add(index);
-    const label = headerKey(header);
-    if (synonyms[field].some((s) => headerKey(s) === label)) exact.add(index);
+    if (isRivalField(specOf(field)) && backwards.get(field) !== header) rivals.add(index);
+    if (isListed(header, field)) exact.add(index);
   }
   const fieldsMapped = new Set(mapped.values());
   const required_ok = spec.required_groups.every((group) => group.some((f) => fieldsMapped.has(f)));

@@ -137,7 +137,7 @@ const NOT_MOVEMENT_DATE = [
  * Every name the adjustments target takes as its quantity, so the signature
  * and the target look at the same column (pinned by the cascade spec).
  */
-export const STOCK_QUANTITY = [...QUANTITY, 'existencia', 'existencias', 'stock', 'conteo', 'contado', 'saldo'];
+export const STOCK_QUANTITY = [...QUANTITY, 'existencia', 'existencias', 'stock', 'conteo', 'contado', 'inventario fisico', 'saldo'];
 /** What names a product and nothing else («Código» or «Nombre» may be a customer's). */
 const PRODUCT_ONLY = ['sku', 'referencia', 'producto', 'articulo', 'item', 'product'];
 const TOTALS = ['total', 'valor total', 'subtotal', 'total factura', 'costo total', 'valor compra', 'total compra', 'total venta'];

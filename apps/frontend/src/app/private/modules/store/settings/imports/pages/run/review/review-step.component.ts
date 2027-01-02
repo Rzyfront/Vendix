@@ -1813,6 +1813,9 @@ export class ReviewStepComponent {
         case 'imports.notice.price_tax':
           if (params?.['columns']) lines.push({ icon: 'alert-triangle', text: this.copy.priceTax(params['columns']) });
           break;
+        case 'imports.notice.count_used':
+          if (params?.['used'] && params['columns']) lines.push({ icon: 'info', text: this.copy.countUsed(params['used'], params['columns']) });
+          break;
         case 'imports.notice.file_brings_target': {
           const target = params?.['target'];
           const module = isImportTargetKey(target) ? IMPORT_TARGET_LABELS[target] : target;

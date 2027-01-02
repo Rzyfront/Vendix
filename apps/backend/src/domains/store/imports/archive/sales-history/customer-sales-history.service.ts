@@ -93,6 +93,7 @@ interface Entry {
   chunk: number;
   entry_date: string | null;
   document_number: string | null;
+  /** Of a document: the mark of a number that is not in clear (`importNumberHmac`) says nothing of whose the row is, as if there were none. */
   document_hmac: string | null;
   total: string | null;
 }
@@ -383,10 +384,10 @@ export class CustomerSalesHistoryService {
         ) e
         WHERE e."archive_id" = ANY(${idsOf(doubtful)}::int[]) AND e."state" <> 'erased' AND (EXISTS (
           SELECT 1 FROM "import_archive_entries" o WHERE ${tenantSql(store, 'o')} AND o."document_number" = e."document_number" AND o."archive_id" = e."archive_id" AND o."row_number" <> e."row_number"
-            AND o."state" <> 'erased' AND (o."document_hmac" = ANY(${theirs}::text[]) OR (o."document_hmac" IS NULL AND o."row_number" = e."row_number" + 1)) AND (o."entry_date" IS NULL OR e."entry_date" IS NULL OR o."entry_date" = e."entry_date")
+            AND o."state" <> 'erased' AND (o."document_hmac" = ANY(${theirs}::text[]) OR ((o."document_hmac" IS NULL OR o."document_hmac" LIKE 'n%') AND o."row_number" = e."row_number" + 1)) AND (o."entry_date" IS NULL OR e."entry_date" IS NULL OR o."entry_date" = e."entry_date")
         ) OR (e."document_number" IS NOT NULL AND e."archive_id" = ANY(${idsOf(alone)}::int[]) AND EXISTS (
           SELECT 1 FROM "import_archive_entries" o WHERE ${tenantSql(store, 'o')} AND o."archive_id" = e."archive_id" AND o."row_number" = e."row_number" + 1 AND o."document_number" IS NULL
-            AND o."state" <> 'erased' AND (o."document_hmac" IS NULL OR o."document_hmac" = ANY(${theirs}::text[])) AND (o."entry_date" IS NULL OR o."entry_date" = e."entry_date")
+            AND o."state" <> 'erased' AND ((o."document_hmac" IS NULL OR o."document_hmac" LIKE 'n%') OR o."document_hmac" = ANY(${theirs}::text[])) AND (o."entry_date" IS NULL OR o."entry_date" = e."entry_date")
         )))`,
     );
     const copies = new Set(found.map((row) => setOf(sets, row).copy));
@@ -516,7 +517,7 @@ export class CustomerSalesHistoryService {
             AND o."row_number" - h."row_number" = (
               SELECT COUNT(*) FROM "import_archive_entries" m
               WHERE ${tenantSql(store, 'm')} AND m."archive_id" = o."archive_id" AND m."row_number" > h."row_number" AND m."row_number" <= o."row_number" AND m."state" <> 'erased' AND m."chunk" IS NOT NULL
-                AND (m."document_hmac" IS NULL OR m."document_hmac" = ANY(${[...whose.hmacs]}::text[])) AND (m."entry_date" IS NULL OR m."entry_date" = h."entry_date")
+                AND ((m."document_hmac" IS NULL OR m."document_hmac" LIKE 'n%') OR m."document_hmac" = ANY(${[...whose.hmacs]}::text[])) AND (m."entry_date" IS NULL OR m."entry_date" = h."entry_date")
             )
         ), dated AS (
           SELECT o.*, COALESCE(o."entry_date", CASE WHEN o.lines AND o."document_number" IS NOT NULL AND MIN(o."entry_date") OVER sale = MAX(o."entry_date") OVER sale THEN MIN(o."entry_date") OVER sale END) AS day
@@ -860,7 +861,7 @@ export class CustomerSalesHistoryService {
   private async entries(where: Prisma.Sql, take: number | null, from: Prisma.Sql = Prisma.sql`"import_archive_entries"`): Promise<Entry[]> {
     return importScopedQueryRaw<Entry[]>(
       this.prisma.withoutScope(),
-      importScopedSql`SELECT e."archive_id", e."row_number", e."chunk", e."entry_date"::text AS "entry_date", e."document_number", e."document_hmac", e."total"::text AS "total"
+      importScopedSql`SELECT e."archive_id", e."row_number", e."chunk", e."entry_date"::text AS "entry_date", e."document_number", CASE WHEN e."document_hmac" LIKE 'n%' THEN NULL ELSE e."document_hmac" END AS "document_hmac", e."total"::text AS "total"
         FROM ${from} e
         WHERE ${tenantSql({ store_id: this.access.context().store_id }, 'e')} AND e."state" <> 'erased' AND e."chunk" IS NOT NULL AND ${where}
         ORDER BY e."row_number", e."archive_id" DESC ${take === null ? Prisma.empty : Prisma.sql`LIMIT ${take}`}`,

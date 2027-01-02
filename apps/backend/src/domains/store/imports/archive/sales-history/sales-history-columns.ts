@@ -1,7 +1,7 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { NORMALIZER_DEFAULT_LOCALE, inferColumnSemantics } from '../../normalize';
 import { parseNumberCell, parseRenderedNumber } from '../../normalize/value-parsers';
-import { ImportArchiveParty, archiveDocumentColumns, canonicalImportDocument, voucherSeries } from '../import-archive-index';
+import { ImportArchiveParty, archiveDocumentColumns, byTotalTitle, canonicalImportDocument, voucherSeries } from '../import-archive-index';
 
 /**
  * Which columns of a kept table say the number of a sale and its lines
@@ -188,6 +188,9 @@ export class SalesHistoryColumns {
       }
       return null;
     };
+    // Two that say the same of it: by what they say, never the one that comes first.
+    const total = (patterns: readonly RegExp[]): number | null =>
+      patterns.map((pattern) => headers.flatMap((header, at) => (pattern.test(header) ? [at] : [])).sort((a, b) => byTotalTitle(columns[a], columns[b]) || a - b)[0]).find((at) => at !== undefined) ?? null;
     const numbers = headers.flatMap((header, at) => (NUMBER.test(header) && !NOT_NUMBER.test(header) ? [at] : []));
     const found = numbers.find((at) => INVOICE.test(headers[at])) ?? numbers.find((at) => !ORDER.test(headers[at])) ?? numbers[0] ?? first([BARE_NUMBER]);
     // «Comprobante» = «FV-1» and «Consecutivo» = «2034», as the index reads them.
@@ -203,8 +206,8 @@ export class SalesHistoryColumns {
     this.name = first(NAME);
     this.quantity = first(QUANTITY);
     this.unit_price = first(UNIT_PRICE);
-    this.sale_total = first(SALE_TOTAL);
-    this.total = first(LINE_TOTAL);
+    this.sale_total = total(SALE_TOTAL);
+    this.total = total(LINE_TOTAL);
     this.subtotal = first(SUBTOTAL);
     this.tax = first(TAX);
     this.discount = first(DISCOUNT);

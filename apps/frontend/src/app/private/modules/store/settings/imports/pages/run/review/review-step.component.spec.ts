@@ -680,6 +680,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
           notices: [
             { key: 'imports.notice.price_total', params: { columns: '«Valor total»' } },
             { key: 'imports.notice.price_tax', params: { columns: '«Precio con IVA»' } },
+            { key: 'imports.notice.count_used', params: { used: '«Conteo físico»', columns: '«Existencia»' } },
           ],
         }),
       ],
@@ -687,6 +688,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     const notices = Array.from(el().querySelectorAll('[data-testid="notice"]')).map((line) => line.textContent?.trim());
     expect(notices[0]).toContain('«Valor total» puede ser el total de la fila');
     expect(notices[1]).toContain('«Precio con IVA»: el precio se guarda tal como está escrito');
+    expect(notices[2]).toContain('La cantidad se toma de «Conteo físico», que es lo contado, y no de «Existencia»');
   });
 
   it('balance de apertura: los totales, la diferencia y la línea que agrega Vendix, antes de cargar', async () => {

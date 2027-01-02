@@ -7,7 +7,7 @@ import { ImportArchiveAttachmentsRepository } from '../attachments/import-archiv
 import { ImportArchiveAttachmentsService, attachmentsOwner, importAttachmentsUploadPrefix } from '../attachments/import-archive-attachments.service';
 import type { ImportPersonEraseDto, ImportPersonPreviewDto } from '../dto/import-archive-erasure.dto';
 import { ImportArchiveExportService } from '../import-archive-export.service';
-import { importArchiveSecret, importDocumentHmac, maskArchiveColumns } from '../import-archive-index';
+import { importArchiveSecret, importDocumentHmac, importNumberHmac, maskArchiveColumns } from '../import-archive-index';
 import { IMPORT_ARCHIVE_AUDIT_ACTIONS, ImportArchiveQueryService, columnNames, importArchiveLabel, type ImportArchiveSet } from '../import-archive-query.service';
 import { IMPORT_ORIGINAL_DELETE_WORD, ImportSourceArchiveService } from '../import-source-archive.service';
 import { ImportArchiveContent, type ArchiveChunk } from './import-archive-content';
@@ -424,8 +424,11 @@ export class ImportPersonErasureService {
           if (name && rows.nameOf(c.map((cell, at) => (cells.includes(at) ? '' : cell))) !== name) found.unnamed.add(n);
           if (rows.isOfNobodyElse(c, new Set())) found.nameless.add(n);
           for (const at of cells) {
-            const hmac = importDocumentHmac(person.secret, set.run.store_id, c[at] ?? '');
-            if (hmac) found.hmacs.add(hmac);
+            // Their cédula under «Número» is in the index as a number.
+            for (const hmacOf of [importDocumentHmac, importNumberHmac]) {
+              const hmac = hmacOf(person.secret, set.run.store_id, c[at] ?? '');
+              if (hmac) found.hmacs.add(hmac);
+            }
           }
         } else if (seen || isConfirmed || (inIndex.has(n) && !isSame && !rows.namesAnother(c))) {
           (inIndex.has(n) ? found.index : found.content).add(n);

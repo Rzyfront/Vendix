@@ -10,7 +10,7 @@ import * as request from 'supertest';
 import { closeTwoStoreHarness, describeTwoStores, withTwoStores, type HarnessStore, type TwoStoreHarness } from '../../../../../../test/imports/two-store.harness';
 import { buildHandZip } from '../../extract/tabular/tabular.fixtures-spec';
 import { AGENT_IMPORT_GUARD_KEY } from '../../vex/agent-import.guard';
-import { importArchiveSecret, importDocumentHmac } from '../import-archive-index';
+import { importArchiveSecret, importDocumentHmac, importNumberHmac } from '../import-archive-index';
 import { DELETE, OWNER, PAYROLL, SALES, SALES_TABLE, archiveQueryWorld, type KeptSheet } from '../import-archive-query.world-spec';
 import { ImportArchiveErasureController } from './import-archive-erasure.controller';
 
@@ -532,6 +532,19 @@ describeTwoStores('Borrar del archivo histórico · Postgres (u6-14)', () => {
       expect(await found(w, sets[0], { state: 'erased' })).toEqual([2, 4]);
       expect(saying(w, h.a, 'Pedro Ruiz')).toHaveLength(1);
       expect(saying(w, h.a, 'Laura')).toEqual([]);
+    });
+  });
+
+  it('su cédula bajo «Número», sin NIT: al borrarla tampoco queda su huella, y la venta de otro sigue (QUI-1471, r15)', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [sales(['Número', 'Fecha', 'Cliente', 'Total'], [LAURA, '2025-04-15', 'Laura Gómez', '100'], ['10234', '2025-04-16', 'Pedro Ruiz', '200'])]);
+      expect(await found(w, sets[0], { number: LAURA })).toEqual([2]);
+      await erase(w, { names: ['Laura Gómez'] }).expect(200);
+      expect(await found(w, sets[0], { number: LAURA })).toEqual([]);
+      expect(await found(w, sets[0], { number: '10234' })).toEqual([3]);
+      expect(saying(w, h.a, LAURA, 'Laura')).toEqual([]);
+      const marks = [importNumberHmac(importArchiveSecret()!, h.a.store_id, LAURA)!, importDocumentHmac(importArchiveSecret()!, h.a.store_id, LAURA)!];
+      expect(await h.tx.import_archive_entries.count({ where: { store_id: h.a.store_id, document_hmac: { in: marks } } })).toBe(0);
     });
   });
 

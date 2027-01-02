@@ -87,6 +87,10 @@ const FIGURE_TYPES = new Set<NormalizedColumn['semantic']>(['money', 'number', '
 
 /** Titles whose figure is added up: merged over several rows it is of all of them together. */
 const ADDED_UP = /\b(cant(idad(es)?)?|stock|existencias?|inventario|unidades|unds?|uds?|qty|quantity|conteo|saldos?|total(es)?)\b/;
+/** «Costo Und.», «Precio x und», «Valor unidad»: what one costs, and it is of each row whatever else it says. */
+const PER_UNIT = /\b(precios?|costos?|costes?|tarifas?|pvp)\b|\b(valor|vr|vlr)\b.*\b(unds?|uds?|unidad|unitario|unit)\b/;
+/** «Costo total», «Costo del inventario»: of all of them together. */
+const OF_ALL = /\b(total(es)?|inventario|stock|existencias?|saldos?)\b/;
 
 interface Segment {
   table_key: string;
@@ -812,8 +816,9 @@ export class TableNormalizerSession {
 
 /** A figure under a title that is added up («Precio unitario» or «Peso» are of each row). */
 function isAddedUp(segment: Segment, fill: MergeFill): boolean {
-  const title = segment.base_names[fill.column] || segment.names[fill.column] || '';
-  return ADDED_UP.test(headerKey(title)) && (typeof fill.value === 'number' || parseNumberCell(fill.text) !== null || parseQuantityCell(fill.text) !== null);
+  const title = headerKey(segment.base_names[fill.column] || segment.names[fill.column] || '');
+  if (PER_UNIT.test(title) && !OF_ALL.test(title)) return false;
+  return ADDED_UP.test(title) && (typeof fill.value === 'number' || parseNumberCell(fill.text) !== null || parseQuantityCell(fill.text) !== null);
 }
 
 const VALUE_CHECKED_TYPES = new Set<NormalizedColumn['semantic']>([

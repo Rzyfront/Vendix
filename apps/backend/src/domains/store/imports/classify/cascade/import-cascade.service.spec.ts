@@ -918,14 +918,15 @@ describe('ImportCascadeService · nivel C (caché de la tienda)', () => {
     expect(second.http).not.toHaveBeenCalled();
   });
 
-  it('lo confirmado gana al sinónimo de R (no exacto) y sale «Recordado» aunque R decidiera el módulo', async () => {
+  it('lo confirmado gana a la pregunta de R (título fuera de la lista) y sale «Recordado» aunque R decidiera el módulo', async () => {
     const cachePrisma = memoryCachePrisma();
     const h = harness({ paused: true, cachePrisma });
     const rows = [['Nombre', 'Sku', 'Precio', 'Costo prom'], ['Arroz', 'A1', '3000', '1000'], ['Frijol', 'F1', '5000', '2000']];
     const first = table(await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] }), 's1');
     expect(first.target).toMatchObject({ key: 'products', decided_by: 'rule' });
-    expect(first.column_map[3]).toMatchObject({ field: 'cost_price', decided_by: 'rule', confidence: 0.95 });
-    // At confirm the person moved «Costo prom» (a synonym guess) to the barcode.
+    // «Costo prom» is in no list: it is asked.
+    expect(first.column_map[3]).toMatchObject({ field: null, decided_by: 'user' });
+    // At confirm the person said it is the barcode.
     await h.service.rememberConfirmed(
       confirmed(sheet('s1', rows), {
         ...first,

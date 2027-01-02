@@ -284,6 +284,7 @@ export const IMPORT_REVIEW_COPY = {
     `${columns} puede ser el total de la fila. Impórtala como precio o costo solo si es de una unidad; si no, elige «No importar esta columna»`,
   priceTax: (columns: string): string =>
     `${columns}: el precio se guarda tal como está escrito. Revisa en Impuestos si el tuyo ya va incluido en el precio; si no coincide con el archivo, se cobrará de más o de menos`,
+  countUsed: (used: string, columns: string): string => `La cantidad se toma de ${used}, que es lo contado, y no de ${columns}`,
   bringsTarget: (module: string): string => `Este archivo trae ${module}`,
   remembered: (when: string): string => `Recordado de tu importación del ${when}`,
   openingTotals: (debits: string, credits: string, difference: string): string =>

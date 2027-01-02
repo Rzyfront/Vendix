@@ -15,11 +15,22 @@ export function headerKey(value: string): string {
   );
 }
 
+/** They join the words of a title and say nothing: «Código del producto» is «Código producto». */
+const CONNECTORS = /\b(de|del|la|el|los|las|y)\b/g;
+
+/** {@link headerKey} without connectors: how two titles are compared, always. */
+export function titleKey(value: string): string {
+  const key = headerKey(value);
+  return key.replace(CONNECTORS, ' ').replace(/ +/g, ' ').trim() || key;
+}
+
 /**
  * Whether a header may take a field, whatever it says. `'last'`: only when no
  * other header of the table does («Precio mayorista» next to «Precio detal»).
+ * `'whole'`: all of it names that field, so it is of no other one named by some
+ * of its words («Ciudad del cliente» is a city, never the «cliente»).
  */
-export type TakesField<TField extends string> = (header: string, field: TField) => boolean | 'last';
+export type TakesField<TField extends string> = (header: string, field: TField) => boolean | 'last' | 'whole';
 
 /** Under every sure match, exact or not. */
 const LAST = 10_000;
@@ -44,14 +55,14 @@ export function mapColumnsBySynonyms<TField extends string>(
 ): ColumnMapping<TField> {
   const candidates: { header: string; field: TField; score: number }[] = [];
   for (const header of headers) {
-    const label = headerKey(header);
+    const label = titleKey(header);
     if (!label) continue;
     const padded = ` ${label} `;
     const named: { field: TField; key: string }[] = [];
     for (const field of Object.keys(synonyms) as TField[]) {
       let best = '';
       for (const synonym of synonyms[field]) {
-        const key = headerKey(synonym);
+        const key = titleKey(synonym);
         if (key.length > best.length && padded.includes(` ${key} `)) best = key;
       }
       if (best) named.push({ field, key: best });
@@ -60,11 +71,12 @@ export function mapColumnsBySynonyms<TField extends string>(
       .filter(({ field, key }) => !named.some((other) => other.field !== field && saysMore(other.key, key)))
       .flatMap(({ field, key }) => {
         const taken = takes(header, field);
-        const score = (label === key ? 1000 : 100) + key.length;
-        return taken ? [{ header, field, last: taken === 'last', score: taken === 'last' ? score - LAST : score }] : [];
+        const score = (label === key || taken === 'whole' ? 1000 : 100) + key.length;
+        return taken ? [{ header, field, whole: taken === 'whole', last: taken === 'last', score: taken === 'last' ? score - LAST : score }] : [];
       });
     // «Precio con IVA» is a price somebody has to confirm, or nothing: never the tax of the product.
-    candidates.push(...(own.some((c) => c.last) ? own.filter((c) => c.last) : own));
+    const whole = own.filter((c) => c.whole);
+    candidates.push(...(whole.length ? whole : own.some((c) => c.last) ? own.filter((c) => c.last) : own));
   }
   candidates.sort((a, b) => b.score - a.score);
 

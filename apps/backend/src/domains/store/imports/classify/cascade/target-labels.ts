@@ -179,6 +179,8 @@ export const IMPORT_CASCADE_NOTICES = {
   priceTotal: 'imports.notice.price_total',
   /** «Precio con IVA»: it is kept as written, whatever the tax of the store says. */
   priceTax: 'imports.notice.price_tax',
+  /** «Conteo físico» next to «Existencia»: which one is the quantity. */
+  countUsed: 'imports.notice.count_used',
 } as const;
 
 /** Fields of a non-inventory target that move stock: `column_movement` card (§5.3.2 b). */

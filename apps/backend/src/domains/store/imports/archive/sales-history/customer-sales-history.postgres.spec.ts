@@ -454,6 +454,17 @@ describeTwoStores('Compras anteriores del cliente · Postgres (u6-06)', () => {
     });
   });
 
+  it('una venta cuyo número tiene las cifras de su cédula no es una compra suya (QUI-1471, r15)', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      await w.keep(h.a, [
+        heads([['FV-1', '2025-04-15', '52123456', 'Laura Gómez', '100', 'Ana']]),
+        { table: SALES_TABLE, result: out, lines: [['Número', 'Fecha', 'Cliente', 'Total'], ['52123456', '2025-04-16', 'Pedro Ruiz', '200'], ['10234', '2025-04-17', 'Laura Gómez', '300']] },
+      ]);
+      expect(brief(await list(w, laura)).map(([number]: [string]) => number)).toEqual(['FV-1']);
+    });
+  });
+
   it('el NIT de una persona no busca la cédula de otra', async () => {
     await within(async (w, h) => {
       const one = await customer(h, h.a, '5212345', { verification_digit: '6' });

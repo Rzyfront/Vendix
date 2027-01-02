@@ -1,5 +1,6 @@
-import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { headerKey, titleKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { FieldSpec, ImportTargetKey } from '../../contracts/imports-contract';
+import { neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
 import { isOtherSalary } from '../../staging/staging-layout';
 import { isProductTarget } from './rule-level';
 import { IMPORT_STOCK_FIELDS } from './target-labels';
@@ -17,8 +18,9 @@ import { IMPORT_STOCK_FIELDS } from './target-labels';
  * - `pack`: «Precio por caja» and «Precio x 12» are of many units, unless the store sells by the box.
  * - `system`: «Cantidad sistema» is what the other system said, not what was counted.
  * - `rival`: «Precio 1» and «Precio 2» say the same of the field: nobody but the person knows which one is it.
+ * - `unlisted`: «Precio Rappi», «Precio US$»: no field has that title in its list ({@link isListedTitle}).
  */
-export type PriceTitleDoubt = 'total' | 'tax' | 'salary' | 'other' | 'pack' | 'system' | 'rival';
+export type PriceTitleDoubt = 'total' | 'tax' | 'salary' | 'other' | 'pack' | 'system' | 'rival' | 'unlisted';
 
 /** Fields with the quantity of a row. */
 const COUNT_FIELDS: ReadonlySet<string> = new Set([...IMPORT_STOCK_FIELDS, 'quantity']);
@@ -74,6 +76,39 @@ export function priceTitleDoubt(header: string, field: Pick<FieldSpec, 'key' | '
   return (SAYS_TAX.test(title) || PLUS_TAX.test(header)) && !(cost && WITHOUT_TAX.test(title)) ? 'tax' : null;
 }
 
-/** «Valor inventario», «Costo existencias»: money, never how many there are. */
-const MONEY_TITLE = /^(valor|vr|vlr|precio|costo|importe|monto)\b/;
-export const isMoneyNotStock = (header: string, field: string): boolean => IMPORT_STOCK_FIELDS.has(field) && MONEY_TITLE.test(headerKey(header));
+/** Modules whose fields are only taken by a title of their list: any other one is asked. */
+const CLOSED_TARGETS: ReadonlySet<ImportTargetKey> = new Set(['products', 'customers', 'suppliers', 'employees', 'inventory_adjustments']);
+export const isClosedTarget = (target: ImportTargetKey): boolean => CLOSED_TARGETS.has(target);
+
+/** Whose the row is: «Teléfono cliente», «Dirección del proveedor» are its «Teléfono» and its «Dirección». */
+const OF_THE_ROW_ITSELF: Partial<Record<ImportTargetKey, RegExp>> = {
+  customers: / (cliente|tercero|principal|1)$/,
+  suppliers: / (proveedor|tercero|principal|1)$/,
+  employees: / (empleado|trabajador|colaborador|principal|1)$/,
+};
+
+/** The title is in the list of the field: nothing else gives it a field without asking. */
+export function isListedTitle(header: string, field: Pick<FieldSpec, 'type'> | undefined, synonyms: readonly string[], target: ImportTargetKey): boolean {
+  const title = titleKey(header);
+  const own = field?.type === 'money' ? undefined : OF_THE_ROW_ITSELF[target];
+  // «Estado del cliente» is how they are with the store, not the «Estado» of their address.
+  const plain = own && !/^estado\b/.test(title) ? title.replace(own, '') : title;
+  return synonyms.some((synonym) => [title, plain].includes(titleKey(synonym)));
+}
+
+/** Titles of the list that give way to any other one of it: «Precio x und» next to «Precio venta», «Descripción del producto» next to «Nombre». */
+const LAST_RESORT: Readonly<Record<string, RegExp>> = {
+  name: /^(nombre comercial|descripcion (producto|articulo|item))$/,
+  base_price: /^precio ((x|por) )?(und|unidad)$/,
+};
+const COUNTED = /\b(conteo|contad[oa]s?|fisic[oa]s?)\b/;
+const isCounted = (title: string): boolean => COUNTED.test(titleKey(title)) && !/^(fecha|dia)\b/.test(titleKey(title));
+
+/** Whether another column of the table goes first: what was counted, before what the system said there was. */
+export function givesWay(header: string, field: string, titles: readonly string[]): boolean {
+  if (COUNT_FIELDS.has(field)) return !isCounted(header) && titles.some(isCounted);
+  return LAST_RESORT[field]?.test(titleKey(header)) ?? false;
+}
+/** The quantity is read from what was counted, and there is another one in the table. */
+export const isCountUsed = (header: string, field: string | null): boolean => field !== null && COUNT_FIELDS.has(field) && isCounted(header);
+export const isOtherCount = (header: string): boolean => /\b(cantidad|cant|stock|existencias?|inventario|saldo|unidades)\b/.test(titleKey(header)) && !isCounted(header) && !neverTakes(header, 'quantity');

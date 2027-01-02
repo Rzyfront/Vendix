@@ -1,5 +1,6 @@
-import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { headerKey, titleKey } from '@common/ai-ingest/sheets/column-mapper';
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
+import { neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
 import type { FieldSpec, FieldSpecType, ImportRowIssue } from '../contracts/imports-contract';
 import { decimalReading, separatorUsesOf, type SeparatorUse } from '../normalize/semantic-types';
 import { isUnitNotField } from '../normalize/unit-columns';
@@ -695,7 +696,7 @@ const PHONE_TITLE = /\b(telefonos?|tel|tlf|tfno|celular(es)?|cel|movil|whatsapp|
  * (u5-55); `cells`: the ones of the column, which tell it when it is «Medida».
  */
 export function takesColumn(header: string, field: string, headers: readonly string[], cells: readonly string[] = []): boolean {
-  if (isUnitNotField(header, field, cells)) return false;
+  if (neverTakes(header, field) || isUnitNotField(header, field, cells)) return false;
   if (!takesPersonName(header, field, headers)) return false;
   const key = headerKey(header);
   // «Fecha última compra» is a day: never the cost, the price nor how many there are.
@@ -728,12 +729,12 @@ export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldS
   const headers = columns.map((c) => c.header);
   return columns.map((column) => {
     if (column.field) return column;
-    const header = normalizeHeader(column.header);
+    const header = titleKey(column.header);
     if (!header) return column;
     const match = fields.find(
       (f) =>
         !used.has(f.key) &&
-        [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header) &&
+        [f.key, f.label, ...(f.synonyms ?? [])].some((name) => titleKey(name.replace(/_/g, ' ')) === header) &&
         takesColumn(column.header, f.key, headers, cells?.get(column.ref)),
     );
     if (!match) return column;
