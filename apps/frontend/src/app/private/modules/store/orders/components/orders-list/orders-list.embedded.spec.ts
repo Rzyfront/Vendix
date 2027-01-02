@@ -19,7 +19,7 @@ import { ServiceStationsService } from '../../../reservations/components/service
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { HOME_PANEL_ID } from '../../../dashboard/home-panels/home-panel-memory.service';
-import { DialogService, ToastService } from '../../../../../../shared/components/index';
+import { DialogService, TableColumn, ToastService } from '../../../../../../shared/components/index';
 
 describe('OrdersListComponent incrustado (QUI-1328)', () => {
   let fixture: ComponentFixture<OrdersListComponent>;
@@ -155,18 +155,44 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
     expect(el.querySelector('app-item-list')).toBeNull();
     expect(el.querySelector('.table-scrollable')).not.toBeNull();
     expect(component.embeddedColumns().map((c) => c.label)).toEqual([
-      'Orden', 'Fecha', 'Cliente', 'Canal', 'Mesa', 'Estado', 'Total', 'Saldo',
+      'Orden', 'Fecha', 'Cliente', 'Canal', 'Mesa', 'Estado', 'Total',
     ]);
+    // QUI-1553 — Ventas conserva su Saldo.
+    expect(component.columns().some((c) => c.key === 'pending_balance')).toBeTrue();
     expect(component.embeddedColumns().every((c) => c.priority === 1)).toBeTrue();
   });
 
-  it('muestra la fecha con la hora de la tienda y el canal de venta', () => {
+  it('QUI-1553: código corto, mesa sin zona y «Consumidor Final» sin cliente', () => {
+    getOrders.and.callFake(() =>
+      page([
+        {
+          ...row(1),
+          order_number: 'POS-2026-0766',
+          table_sessions: [{ id: 1, table: { id: 3, name: 'Mesa 4', zone: 'Terraza' } }],
+        },
+      ]),
+    );
+    component.loadOrders();
+    const order = component.orders()[0] as unknown as Record<string, unknown>;
+    const shown = (columns: TableColumn[], key: string): unknown => {
+      const column = columns.find((c) => c.key === key)!;
+      return column.transform ? column.transform(order[key], order) : order[key];
+    };
+    expect(shown(component.embeddedColumns(), 'order_number')).toBe('0766');
+    expect(shown(component.embeddedColumns(), 'mesa')).toBe('Mesa 4');
+    expect(shown(component.embeddedColumns(), 'customer_name')).toBe('Consumidor Final');
+    // Ventas los muestra como siempre.
+    expect(shown(component.columns(), 'order_number')).toBe('POS-2026-0766');
+    expect(shown(component.columns(), 'mesa')).toBe('Mesa 4 (Terraza)');
+  });
+
+  it('muestra la fecha corta en 24 h con la hora de la tienda y el canal de venta', () => {
     const text = (key: string, value: unknown) =>
       component.embeddedColumns().find((column) => column.key === key)!.transform!(value, {});
-    const year = new Date().getUTCFullYear();
-    // 22:21 UTC = 5:21 p. m. en Bogotá.
-    expect(text('created_at', `${year}-06-15T22:21:00.000Z`)).toMatch(/^15 .*jun.*5:21/);
-    expect(text('created_at', '2020-06-15T22:21:00.000Z')).toContain('20');
+    // 22:21 UTC = 17:21 en Bogotá.
+    expect(text('created_at', '2026-06-15T22:21:00.000Z')).toBe('15/06/26 17:21');
+    expect(text('created_at', '2026-12-26T11:00:00.000Z')).toBe('26/12/26 06:00');
+    expect(text('created_at', 'no es fecha')).toBe('—');
     expect(text('created_at', null)).toBe('—');
     expect(text('channel', 'pos')).toBe('POS');
     expect(text('channel', 'ecommerce')).toBe('Online');
@@ -460,32 +486,34 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
       for (const sheet of foreign) sheet.disabled = false;
     });
 
-    it('orden, fecha, total y saldo van en una línea, los montos a la derecha; cede Cliente', () => {
+    it('orden, fecha, cliente y total van en una línea, el total a la derecha; cede Cliente', () => {
       expect(cells(1).length).toBe(20);
-      for (const column of [1, 2, 3, 7, 8]) {
+      for (const column of [1, 2, 3, 7]) {
         for (const cell of cells(column)) expect(lines(cell)).toBe(1);
       }
-      for (const column of [7, 8]) {
-        const cell = cells(column)[0];
-        expect(cell.textContent?.trim()).toBe('$1.250.000');
-        expect(cell.scrollWidth).toBeLessThanOrEqual(cell.clientWidth);
-        expect(getComputedStyle(cell).textAlign).toBe('right');
-        expect(getComputedStyle(cell).fontVariantNumeric).toContain('tabular-nums');
-      }
+      const total = cells(7)[0];
+      expect(total.textContent?.trim()).toBe('$1.250.000');
+      expect(total.scrollWidth).toBeLessThanOrEqual(total.clientWidth);
+      expect(getComputedStyle(total).textAlign).toBe('right');
+      expect(getComputedStyle(total).fontVariantNumeric).toContain('tabular-nums');
       const client = cells(3)[0];
       expect(client.textContent?.trim()).toBe(LONG_NAME);
       expect(client.scrollWidth).toBeGreaterThan(client.clientWidth);
       expect(getComputedStyle(client).textOverflow).toBe('ellipsis');
     });
 
-    it('el saldo pendiente se resalta y las celdas son compactas a cualquier ancho', () => {
-      const color = (cell: Element): string => getComputedStyle(cell).color;
-      expect(color(cells(8)[0])).not.toBe(color(cells(7)[0]));
-      // Relleno de 0.375rem × 0.5rem también por debajo de 768 px.
+    it('QUI-1553: cabe sin desplazarse a los lados en media pantalla de portátil', () => {
+      // (1366 − menú 200 − márgenes 32 − separación 12) / 2, menos los bordes.
+      el().style.width = '559px';
+      const scroller = el().querySelector<HTMLElement>('.table-container')!;
+      expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth);
+    });
+
+    it('las celdas son compactas a cualquier ancho', () => {
       const td = getComputedStyle(cells(1)[0].closest('td')!);
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
       expect(parseFloat(td.paddingTop)).toBeCloseTo(0.375 * rem, 1);
-      expect(parseFloat(td.paddingLeft)).toBeCloseTo(0.5 * rem, 1);
+      expect(parseFloat(td.paddingLeft)).toBeLessThanOrEqual(0.3125 * rem + 0.1);
     });
 
     it('ordenar vuelve arriba sin quitar las filas de la pantalla', () => {

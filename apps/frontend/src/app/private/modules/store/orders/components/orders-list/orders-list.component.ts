@@ -59,7 +59,7 @@ import {
 } from '../../interfaces/order.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { orderStateColor } from '../../../../../../shared/utils/status-tone.util';
-import { currentStoreDay, formatPanelDateTime } from '../../../../../../shared/utils/date.util';
+import { currentStoreDay, formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPrintService } from '../../services/order-print.service';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';
@@ -80,6 +80,7 @@ import {
   readCancelCreditNoteRequired,
 } from '../../utils/cancel-credit-note.util';
 import { isEmptiedOrder } from '../../utils/emptied-order.util';
+import { shortOrderNumber } from '../../utils/short-order-number.util';
 import { canSendOrder } from '../../utils/order-dispatch.util';
 import type { DispatchMethod } from '../dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { formatOrderDateRange, parseOrderDateRange } from '../../utils/order-date-range.util';
@@ -743,14 +744,19 @@ export class OrdersListComponent {
   /**
    * QUI-1328 — columnas de la tabla incrustada: las que sirven para atender el
    * servicio. Todas con prioridad 1 para que `app-table` no oculte ninguna en
-   * pantallas angostas (ahí se desplaza la tabla por dentro). Orden y montos
-   * nunca se parten: el ancho que sobra o falta lo absorbe Cliente, que corta
-   * con puntos suspensivos.
+   * pantallas angostas (ahí se desplaza la tabla por dentro). Orden, fecha y
+   * total nunca se parten; el ancho que falta lo cede Cliente, que se corta con
+   * puntos suspensivos (y nunca pasa de 10rem), igual que Mesa.
+   * QUI-1553 — versión compacta solo del Panel principal: código corto, mesa sin
+   * zona y sin Saldo. `columns` (Ventas) no cambia.
    */
   readonly embeddedColumns = computed<TableColumn[]>(() => {
-    const money = 'whitespace-nowrap tabular-nums';
     const overrides: Record<string, Partial<TableColumn>> = {
-      order_number: { label: 'Orden', cellClass: () => 'whitespace-nowrap' },
+      order_number: {
+        label: 'Orden',
+        cellClass: () => 'whitespace-nowrap tabular-nums',
+        transform: (value: unknown) => shortOrderNumber(value),
+      },
       created_at: {
         label: 'Fecha',
         cellClass: () => 'whitespace-nowrap tabular-nums',
@@ -760,21 +766,21 @@ export class OrdersListComponent {
         label: 'Cliente',
         sortable: false,
         grow: true,
-        cellClass: () => 'w-20 !min-w-full truncate',
+        cellClass: () => 'w-14 !min-w-[min(100%,10rem)] truncate',
       },
       channel: { label: 'Canal' },
       mesa: {
         label: 'Mesa',
-        // La zona se corta solo donde la mitad es angosta.
-        cellClass: () => 'max-w-20 truncate sm:max-w-40 lg:max-w-20 2xl:max-w-40',
+        cellClass: () => 'max-w-12 truncate 2xl:max-w-24',
+        // `mesa` trae «nombre (zona)» para Ventas; aquí va solo el nombre.
+        transform: (value: unknown, order?: Order) =>
+          order?.table_sessions?.[0]?.table?.name ?? String(value),
       },
       list_state: { label: 'Estado' },
-      net_total: { label: 'Total', align: 'right', cellClass: () => money },
-      pending_balance: {
-        label: 'Saldo',
+      net_total: {
+        label: 'Total',
         align: 'right',
-        cellClass: (value: unknown) =>
-          `${money} ${Number(value) > 0 ? 'font-semibold !text-amber-700' : '!text-text-secondary'}`,
+        cellClass: () => 'whitespace-nowrap tabular-nums',
       },
     };
     const byKey = new Map(this.columns().map((column) => [column.key, column]));
@@ -2448,21 +2454,14 @@ export class OrdersListComponent {
     );
   }
 
-  /** «22 dic, 5:21 p. m.»; con el año solo si no es el actual. */
+  /** «26/12/26 06:00» en la hora de la tienda, siempre en 24 h. */
   private formatEmbeddedDate(value: unknown): string {
     if (typeof value !== 'string' || !value) return '—';
     const timezone = this.storeSettings?.timezone() ?? 'America/Bogota';
-    const year = (date: string | Date) => formatPanelDateTime(date, timezone, { year: 'numeric' });
-    return (
-      formatPanelDateTime(value, timezone, {
-        day: 'numeric',
-        month: 'short',
-        ...(year(value) === year(new Date()) ? {} : { year: '2-digit' as const }),
-        hour: 'numeric',
-        minute: '2-digit',
-        hour12: true,
-      }) || '—'
-    );
+    // `formatStoreDateTime` y no el del panel: aquí la hora no sigue la
+    // preferencia de 12/24 h de la persona (QUI-1553).
+    const text = formatStoreDateTime(value, timezone);
+    return text.replace(/^(\d{2}\/\d{2}\/)\d{2}(\d{2})/, '$1$2') || '—';
   }
 
   formatChannel(channel: string | undefined): string {

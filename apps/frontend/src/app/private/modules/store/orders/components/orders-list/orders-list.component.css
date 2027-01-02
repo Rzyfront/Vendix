@@ -15,12 +15,22 @@
 }
 
 /* Tabla compacta del listado incrustado: solo baja los tokens que lee
-   `app-table`; el listado normal conserva los suyos. */
+   `app-table`; el listado normal conserva los suyos. QUI-1553 — medidas para
+   que las ocho columnas quepan en media pantalla de portátil (1366 px); el
+   estado de dos palabras puede ir en dos líneas solo cuando falta ancho. */
 .orders-embedded-table {
-  --table-cell-padding: 0.375rem 0.5rem;
-  --table-cell-min-width: 3rem;
+  --fs-sm: var(--fs-xs);
+  --table-cell-padding: 0.375rem 0.1875rem;
+  --table-cell-min-width: 2rem;
   --table-actions-direction: row;
-  --table-badge-white-space: nowrap;
+  --table-badge-white-space: normal;
+}
+
+@media (min-width: 96rem) {
+  .orders-embedded-table {
+    --table-cell-padding: 0.375rem 0.3125rem;
+    --table-badge-white-space: nowrap;
+  }
 }
 
 /* Loading state */
