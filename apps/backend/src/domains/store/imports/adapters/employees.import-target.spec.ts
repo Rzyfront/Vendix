@@ -225,6 +225,11 @@ describe('EmployeesImportTarget · validateRows', () => {
       (target as unknown as { parse(data: unknown, existing: unknown, today: string): { dto: Record<string, unknown> } }).parse(row.data, current, '2026-06-01').dto;
     expect(parse(rows[0], null)).toMatchObject({ first_name: 'Ana', last_name: 'Ruiz' });
     expect(parse(rows[3], existing)).toMatchObject({ first_name: 'Ana', last_name: 'Ruiz' });
+    // The last name they already have does not come twice («Ana Ruiz Ruiz»).
+    const kept = { ...existing, first_name: 'Ana María' };
+    expect(parse(rows[0], kept)).toMatchObject({ first_name: 'Ana', last_name: 'Ruiz' });
+    expect(parse(rows[0], { ...kept, last_name: 'Ruiz Gómez' })).toMatchObject({ first_name: 'Ana', last_name: 'Ruiz Gómez' });
+    expect(parse(rows[0], { ...kept, last_name: 'Pérez' })).toMatchObject({ first_name: 'Ana Ruiz', last_name: 'Pérez' });
   });
 
   it('QUI-1471 · who already left in the file warns that they stay active and enter the payroll', async () => {
@@ -970,6 +975,26 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
       ]);
       expect((await target.revert([it], [], ctx(h)))[0].status).toBe('blocked');
       expect((await state(h, access)).employee).toBe('active');
+    });
+  });
+
+  it('QUI-1471 · quien ya atiende reservas no se deshace; si su profesional se desactiva, sí', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      const provider = (await h.insert('service_providers', { store_id: h.a.store_id, user_id: access.user_id })) as number;
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+
+      expect(await target.laterActivity([it], ctx(h))).toEqual([
+        { item_id: it.id, reason: 'used_downstream', ref: { ref_table: 'service_providers', ref_id: provider } },
+      ]);
+      expect((await target.revert([it], [], ctx(h)))[0].status).toBe('blocked');
+      await h.tx.$executeRaw(Prisma.sql`UPDATE service_providers SET is_active = false WHERE id = ${provider}`);
+      expect((await target.revert([it], [], ctx(h)))[0].status).toBe('reverted');
     });
   });
 

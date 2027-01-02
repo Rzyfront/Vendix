@@ -322,6 +322,16 @@ function splitWholeName(name: string): [string, string | null] {
   return parts.length === 1 ? [parts[0], null] : [parts.slice(0, cut).join(' '), parts.slice(cut).join(' ')];
 }
 
+/** «Ana Ruiz» of somebody whose last name is «Ruiz Gómez» is «Ana»: the last name is kept apart and would come twice. */
+function withoutLastName(name: string, lastName: string): string {
+  const words = name.trim().split(/\s+/);
+  const last = looseKey(lastName).split(' ').filter(Boolean);
+  for (let n = Math.min(last.length, words.length - 1); n > 0; n--) {
+    if (looseKey(words.slice(-n).join(' ')) === last.slice(0, n).join(' ')) return words.slice(0, -n).join(' ');
+  }
+  return name;
+}
+
 /** Canonical `TYPE:number` key of an employee document. */
 function documentKey(type: string, number: string): string {
   return `${type.toUpperCase()}:${employeeDocumentNumber(number)}`;
@@ -657,6 +667,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         issues.push(issue('first_name', ODD_NAME_CODE, `Se guardará con nombres «${first}» y apellidos «${last}»; corrígelos si no es así`, 'warning'));
       } else if (looseKey(first) === looseKey(`${existing.first_name} ${existing.last_name}`)) {
         first = null;
+      } else {
+        first = withoutLastName(first, existing.last_name);
       }
     }
     const oddName = oddNameWarning(data);
@@ -1563,6 +1575,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         dependents: EMPLOYEE_DEPENDENTS,
       }),
       await this.laterAccess(provisioning, probe.run, ctx),
+      await this.stillAttends(provisioning, probe.run, ctx),
       // Somebody corrected their salary or retired them: the undo does not take that away.
       await probe.changedAfterImport([...updated, ...asCreated.filter((item) => item.after_hash !== null)], EMPLOYEE_ENTITY_TABLE),
       await this.terminated(provisioning, probe.run, ctx),
@@ -1580,6 +1593,32 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     });
     const gone = new Set(found.map(({ id }) => id));
     return items.filter((item) => gone.has(item.entity_id as number)).map((item) => ({ item_id: item.id, reason: 'changed_after_import' as const }));
+  }
+
+  /** Employees of the run that attend bookings: without their access the agenda would go on offering them. */
+  private async stillAttends(items: ImportRunItem[], run: { organization_id: number }, ctx: RevertCtx): Promise<LaterActivity[]> {
+    const people = items.flatMap((item) => {
+      if (item.entity_id === null) return [];
+      const receipt = provisioningReceipt(item.receipt);
+      // An account from before the run may have attended bookings already.
+      const user_id = receipt?.user_created && receipt.employee_id === item.entity_id ? receipt.user_id : null;
+      return [{ item_id: item.id, employee_id: item.entity_id, user_id }];
+    });
+    if (people.length === 0) return [];
+    const userIds = people.flatMap(({ user_id }) => (user_id === null ? [] : [user_id]));
+    const found = await ctx.tx.service_providers.findMany({
+      where: {
+        is_active: true,
+        store: { organization_id: run.organization_id },
+        OR: [{ employee_id: { in: people.map(({ employee_id }) => employee_id) } }, { user_id: { in: userIds } }],
+      },
+      select: { id: true, employee_id: true, user_id: true },
+      orderBy: { id: 'asc' },
+    });
+    return people.flatMap((person): LaterActivity[] => {
+      const provider = found.find((p) => p.employee_id === person.employee_id || (person.user_id !== null && p.user_id === person.user_id));
+      return provider ? [{ item_id: person.item_id, reason: 'used_downstream', ref: { ref_table: 'service_providers', ref_id: provider.id } }] : [];
+    });
   }
 
   /**
