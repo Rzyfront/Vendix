@@ -6,13 +6,14 @@ import {
   titleKey,
   unmappedHeadersWithData,
 } from '@common/ai-ingest/sheets/column-mapper';
-import { neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
+import { givesWay, isAmountField, neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
 import { SURNAMES_FIRST_TITLES, surnamesFirst, withSplitName } from './surnames-first';
 import {
   BulkImportDuplicateGroup,
   BulkImportDuplicateResolution,
   BulkImportEntity,
   MappedColumnEntry,
+  RivalColumns,
   UniquenessRule,
   UntrustedContentWarning,
 } from '../bulk-import.types';
@@ -311,7 +312,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
       entity: 'customers',
       synonyms: {
         first_name: ['nombre', 'nombres', 'primer nombre', 'nombre s', 'nombre comercial', 'first name'],
-        last_name: ['apellido', 'apellidos', 'last name'],
+        last_name: ['apellido', 'apellidos', 'primer apellido', 'last name'],
         full_name: [
           ...WHOLE_NAME_TITLES,
           'nombre completo',
@@ -321,6 +322,8 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'nombre completo cliente',
           'razon social o nombre',
           'nombre o razon social',
+          // «Nombre / Razón social».
+          'nombre razon social',
           'nombres o razon social',
           'full name',
           'customer',
@@ -344,6 +347,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'nit',
           'cc',
           'identificacion',
+          'numero de identificacion',
           'rut',
           'doc',
           'document number',
@@ -416,6 +420,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'razon social',
           'empresa',
           'nombre proveedor',
+          'nombre razon social',
           'name',
           'supplier',
           'supplier name',
@@ -449,6 +454,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'tax id',
           'documento',
           'identificacion',
+          'numero de identificacion',
           'numero documento',
           'cedula',
         ],
@@ -760,7 +766,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
       entity: 'employees',
       synonyms: {
         first_name: ['nombre', 'nombres', 'first name'],
-        last_name: ['apellido', 'apellidos', 'last name'],
+        last_name: ['apellido', 'apellidos', 'primer apellido', 'last name'],
         full_name: [...WHOLE_NAME_TITLES, 'nombre completo', 'empleado', 'colaborador', 'full name'],
         document_type: ['tipo documento', 'tipo doc', 'document type'],
         document_number: [
@@ -1017,6 +1023,9 @@ export class BulkColumnMapperService {
    * 1. Explicit caller overrides (`column_mapping`), validated against entity fields.
    * 2. Deterministic synonym matching (`mapColumnsBySynonyms`).
    * 3. Content-based inference for still-unmapped columns (never overrides 1 or 2).
+   *
+   * `rivals`: two columns with a title of the list of one price, cost, salary
+   * or quantity. Which one the store uses is for the person to say (QUI-1471).
    */
   mapHeaders(
     entity: BulkImportEntity,
@@ -1028,6 +1037,7 @@ export class BulkColumnMapperService {
     headerToField: Map<string, string>;
     unmapped_with_data: string[];
     missing_required: string[][];
+    rivals: RivalColumns[];
   } {
     const profile = this.getProfile(entity);
     const validFields = new Set(Object.keys(profile.synonyms));
@@ -1075,7 +1085,12 @@ export class BulkColumnMapperService {
         remainingSynonyms[field] = syns;
       }
     }
-    const takes = (header: string, field: string) => !neverTakes(header, field);
+    const takes = (header: string, field: string): boolean | 'last' => {
+      if (neverTakes(header, field)) return false;
+      // «Descripción» is the name of the product only when no other column is.
+      const describes = entity === 'products' && field === 'name' && titleKey(header) === 'descripcion';
+      return describes || givesWay(header, field, headers) ? 'last' : true;
+    };
     let synMap = mapColumnsBySynonyms(remainingHeaders, remainingSynonyms, takes);
     // Un parecido parcial no vale para estos campos: se reparte sin ellos. La
     // columna descartada tampoco se adivina por contenido («Tipo de precio»
@@ -1102,6 +1117,16 @@ export class BulkColumnMapperService {
         source: 'synonym',
         confidence: 0.95,
       });
+    }
+    const isListed = (header: string, field: string) => profile.synonyms[field].some((s) => titleKey(s) === titleKey(header));
+    const rivals: RivalColumns[] = [];
+    for (const [header, field] of synMap) {
+      if (!isAmountField(field) || !isListed(header, field)) continue;
+      const others = unmappedHeadersWithData(remainingHeaders, headerToField, sampleRows)
+        .filter((other) => isListed(other, field) && takes(other, field) === takes(header, field));
+      if (others.length) rivals.push({ field, columns: remainingHeaders.filter((h) => h === header || others.includes(h)) });
+      // Nor is the one that waits for the answer guessed by its content as something else.
+      others.forEach((other) => discardedHeaders.add(other));
     }
 
     // 3. Content-based inference for still-unmapped headers with data
@@ -1146,6 +1171,7 @@ export class BulkColumnMapperService {
       headerToField,
       unmapped_with_data: unmapped,
       missing_required: missing,
+      rivals,
     };
   }
 

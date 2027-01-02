@@ -129,6 +129,30 @@ interface Reading {
 
 const last = (chain: RecordChain): RecordChain['said'][number] => chain.said[chain.said.length - 1];
 
+/** A file of these imports, as `import_sources` has it. */
+export interface ReportedFile {
+  id: number;
+  sha256: string;
+  file_name: string;
+  origin_ref: string | null;
+  storage_status: string;
+}
+
+/**
+ * Names of the files nobody could read (with a password, damaged or empty):
+ * they have no sheet, so no total says that something of them is missing. One
+ * that was changed for another, or is read under the same name, is solved.
+ */
+export function unreadFiles(files: readonly ReportedFile[], read: ReadonlySet<number>): string[] {
+  const good = files.filter((file) => read.has(file.id));
+  const replaced = new Set(files.map((file) => /^replaces_source:(\d+)$/.exec(file.origin_ref ?? '')?.[1]));
+  const left = files.filter(
+    (file) =>
+      !read.has(file.id) && file.storage_status !== 'pending_upload' && !replaced.has(String(file.id)) && !good.some((other) => other.sha256 === file.sha256 || other.file_name === file.file_name),
+  );
+  return [...new Set(left.map((file) => file.file_name))];
+}
+
 export const fileOf = (table: StoredReconciliationTable): string => table.whole ?? `${table.sha256}|${table.table_key}`;
 
 function readings(runs: readonly CountedRun[]): Map<string, Reading> {
@@ -320,7 +344,7 @@ export function reconcile({ runs, missing, retried, declared, repeated = NO_REPE
       } else if (unexplained.isPositive() && !unexplained.isZero()) {
         notes.push(`En Vendix quedaron ${text(unexplained)} de más: puede ser ${surplusOf(base, { unread, silent, several: runs.length > 1 })}.`);
       } else if (unexplained.isNegative()) {
-        notes.push(`${text(unexplained.abs())} de la diferencia no están en ninguna fila que se quedara por fuera: revisa el total o las filas que cambiaste en Revisar.`);
+        notes.push(`${text(unexplained.abs())} de la diferencia no salen en las filas que faltan. Mira si tu archivo trae filas repetidas, que se cargan una sola vez; si no, revisa el total o las filas que cambiaste en Revisar.`);
       }
 
       return {

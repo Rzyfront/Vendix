@@ -1,6 +1,6 @@
 import { RepeatedCache } from './reconciliation.cache';
 import { withinBudget } from './reconciliation.store';
-import { figureText, overallStatus, reconcile, shareRows, type CountedRun, type ReconciliationInput } from './reconciliation.rules';
+import { figureText, overallStatus, reconcile, shareRows, unreadFiles, type CountedRun, type ReconciliationInput } from './reconciliation.rules';
 import { repeatedRecords, type RecordRow, type StoredRecord } from './reconciliation.records';
 import { printedLines, unitsTotalText } from './reconciliation-totals';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
@@ -452,6 +452,24 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
     expect(line).toMatchObject({ difference_text: '−$50', headline: 'Ya estaba en la tienda 1 factura de $20 que esta carga no sumó' });
     expect(line.notes).toContain('Si lo que ya estaba lo cargaste en otra importación, agrégala con «Sumar otras importaciones».');
     expect(line.notes.join(' ')).toContain('$30 de la diferencia');
+    expect(line.notes.join(' ')).toContain('filas repetidas, que se cargan una sola vez');
+  });
+
+  describe('un archivo que no se pudo leer', () => {
+    const file = (id: number, file_name: string, over = {}) => ({ id, file_name, sha256: `h${id}`, origin_ref: null, storage_status: 'stored', ...over });
+
+    it('se dice por su nombre, una vez', () => {
+      expect(unreadFiles([file(1, 'productos.xlsx'), file(2, 'clientes.xlsx'), file(3, 'clientes.xlsx')], new Set([1]))).toEqual(['clientes.xlsx']);
+      expect(unreadFiles([file(1, 'productos.xlsx')], new Set([1]))).toEqual([]);
+    });
+
+    it('deja de decirse si se cambió por otro, se leyó con el mismo nombre o es el mismo archivo; uno que no terminó de subir no cuenta', () => {
+      const good = file(2, 'bien.xlsx', { origin_ref: 'replaces_source:1' });
+      expect(unreadFiles([file(1, 'con clave.xlsx'), good], new Set([2]))).toEqual([]);
+      expect(unreadFiles([file(1, 'clientes.xlsx'), file(2, 'clientes.xlsx')], new Set([2]))).toEqual([]);
+      expect(unreadFiles([file(1, 'a.xlsx', { sha256: 'h2' }), file(2, 'b.xlsx')], new Set([2]))).toEqual([]);
+      expect(unreadFiles([file(1, 'a.xlsx', { storage_status: 'pending_upload' })], new Set())).toEqual([]);
+    });
   });
 
   it('un balance de prueba no inventa el total de sus movimientos', () => {

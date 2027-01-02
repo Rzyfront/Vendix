@@ -258,6 +258,7 @@
 **/employees/bulk-upload-modal/employee-bulk-upload-modal.component.spec.ts
 **/employees/employee-list/employee-list.component.spec.ts
 **/expenses-list/expenses-list.component.spec.ts
+**/expenses/components/expense-opening-confirm/expense-opening-confirm.component.spec.ts
 **/expenses/components/expense-payment-source/expense-payment-source.component.spec.ts
 **/expenses/components/expense-receipt/expense-receipt.spec.ts
 **/expenses/expense-register.spec.ts

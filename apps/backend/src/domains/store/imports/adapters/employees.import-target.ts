@@ -142,7 +142,7 @@ const PAYMENT_FREQUENCIES: Readonly<Record<string, string>> = {
 
 export const EMPLOYEE_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'first_name', label: 'Nombres', type: 'string', required: false, synonyms: ['nombre', 'nombres', 'primer nombre', 'nombre s', 'first name'], max_length: 100 },
-  { key: 'last_name', label: 'Apellidos', type: 'string', required: false, synonyms: ['apellido', 'apellidos', 'last name'], max_length: 100 },
+  { key: 'last_name', label: 'Apellidos', type: 'string', required: false, synonyms: ['apellido', 'apellidos', 'primer apellido', 'last name'], max_length: 100 },
   { key: 'full_name', label: 'Nombre completo', type: 'string', required: false, synonyms: [...WHOLE_NAME_TITLES, 'nombre completo', 'nombre empleado', 'nombre trabajador', 'nombre colaborador', 'empleado', 'trabajador', 'colaborador', 'full name'], description: 'Si no vienen nombres y apellidos por separado' },
   { key: 'document_type', label: 'Tipo de documento', type: 'enum', required: false, synonyms: ['tipo documento', 'tipo de documento', 'tipo de identificación', 'tipo id', 'document type'], enum_values: [...DOCUMENT_TYPES], examples: ['CC'], description: 'Si falta, cédula de ciudadanía (CC)' },
   { key: 'document_number', label: 'Número de documento', type: 'document', required: true, synonyms: ['documento', 'número documento', 'numero documento', 'cédula', 'cedula', 'cedula ciudadania', 'número cédula', 'numero identificacion', 'cc', 'nit', 'identificación', 'identificacion', 'document number'], max_length: 50 },

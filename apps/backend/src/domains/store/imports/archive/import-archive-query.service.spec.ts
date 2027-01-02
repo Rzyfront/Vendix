@@ -782,6 +782,30 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       });
     });
 
+    it('una cédula escrita como número trae todas las compras de esa persona, con número de factura o sin él (QUI-1471, r15)', async () => {
+      await within(async (w, h) => {
+        const { sets } = await w.keep(h.a, [
+          { ...YEAR_2025, lines: [['Factura', 'Fecha', 'NIT', 'Cliente', 'Total'], ...['FV-1', 'FV-2', 'FV-3'].map((number) => [number, '2025-03-01', '52123456', 'Laura Gómez', '100']), ['FV-4', '2025-03-01', '79555444', 'Pedro Ruiz', '100']] },
+          { ...YEAR_2025, lines: [['Fecha', 'Cédula', 'Cliente', 'Total'], ['2025-04-01', '52.123.456', 'Laura Gómez', '100']] },
+        ]);
+        const [numbered, bare] = sets;
+        const of = async (path: string, filter: Record<string, unknown>) => {
+          const { body } = await search(w, path, filter).expect(200);
+          expect(body.meta.total).toBe(body.data.length);
+          return body.data.map((e: any) => [e.archive_id ?? Number(path.split('/')[1]), e.row_number]).sort();
+        };
+        const all = [[numbered, 2], [numbered, 3], [numbered, 4], [bare, 2]].sort();
+        for (const typed of ['52123456', '52.123.456']) {
+          expect(await of('/kinds/historical_sales/entries', { number: typed })).toEqual(all);
+          expect(await of('/kinds/historical_sales/entries', { document: typed })).toEqual(all);
+          expect(await of(`/${numbered}/entries`, { number: typed })).toEqual(all.filter(([id]) => id === numbered));
+          expect(await of(`/${bare}/entries`, { number: typed })).toEqual([[bare, 2]]);
+        }
+        expect(await of('/kinds/historical_sales/entries', { number: '52123456', date_from: '2025-04-01' })).toEqual([[bare, 2]]);
+        expect(await of('/kinds/historical_sales/entries', { number: 'FV-1' })).toEqual([[numbered, 2]]);
+      });
+    });
+
     it('«120» encuentra «000120», «FV-000120» y «#120», y al revés (QUI-1471)', async () => {
       await within(async (w, h) => {
         const row = (prefix: string, number: string) => [prefix, number, '2025-03-01', '52123456', 'Laura Gómez', '100'];

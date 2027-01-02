@@ -61,13 +61,16 @@ export const TITLE_TABLE: TitleRows[] = [
   { ...counts, beside: [['SKU', 'A-1', 'sku']], value: '8', field: 'quantity', titles: ['Cantidad', 'Existencia', 'Existencias', 'Conteo', 'Conteo físico', 'Cantidad física', 'Cantidad contada', 'Inventario físico'] },
   { ...counts, beside: [['SKU', 'A-1', 'sku'], ['Cantidad contada', '8', 'quantity']], value: '10', field: null, titles: ['Cantidad sistema', 'Cantidad teórica', 'Existencia', 'Cantidad', 'Stock', 'Cantidad dañada'] },
   // ── Clientes
-  { ...customers, beside: CUSTOMER, value: 'Ana Ruiz', field: 'full_name', titles: ['Cliente', 'Nombre cliente', 'Nombre del cliente', 'Nombre completo', 'Nombre o razón social', 'Nombres y apellidos', 'Nombre y apellido', 'Apellidos y nombres', 'Apellido y nombre', 'Nombre(s) y apellido(s)'] },
+  { ...customers, beside: [['Nombre', 'Ana', 'first_name'], ['Teléfono', '3005550090', 'phone']], value: '1090000900', field: 'document_number', titles: ['Cédula', 'Número de documento', 'Número de identificación'] },
+  { ...customers, beside: [['Nombre', 'Ana', 'first_name'], ...CUSTOMER], value: 'Ruiz', field: 'last_name', titles: ['Apellidos', 'Primer apellido'] },
+  { ...customers, beside: CUSTOMER, value: 'Ana Ruiz', field: 'full_name', titles: ['Nombre / Razón social', 'Cliente', 'Nombre cliente', 'Nombre del cliente', 'Nombre completo', 'Nombre o razón social', 'Nombres y apellidos', 'Nombre y apellido', 'Apellidos y nombres', 'Apellido y nombre', 'Nombre(s) y apellido(s)'] },
   { ...customers, beside: CUSTOMER, value: 'Ana Ruiz', field: 'first_name', titles: ['Nombre', 'Nombres', 'Primer nombre', 'Nombre comercial'] },
   { ...customers, beside: [['Cliente', 'Ana Ruiz', 'full_name'], ...CUSTOMER], value: 'C001', field: null, never: ['first_name', 'last_name', 'full_name'], titles: ['Código cliente', 'Código del cliente', 'Id cliente', 'Tipo de cliente', 'Tipo cliente', 'Estado del cliente', 'Cliente desde'] },
   { ...customers, beside: [['Cliente', 'Ana Ruiz', 'full_name'], ...CUSTOMER], value: 'Luis Paz', field: null, titles: ['Nombre vendedor', 'Nombre contacto', 'Nombre mascota', 'Nombre comercial', 'Contacto', 'Correo vendedor'] },
   { ...customers, beside: [['Cliente', 'Ana Ruiz', 'full_name'], ...CUSTOMER], value: 'Medellín', field: 'city', titles: ['Ciudad', 'Nombre ciudad', 'Ciudad del cliente'] },
   { ...customers, beside: [['Cliente', 'Ana Ruiz', 'full_name'], ...CUSTOMER], value: 'Norte', field: 'location_name', titles: ['Nombre sucursal', 'Sucursal'] },
   // ── Empleados
+  { ...employees, beside: [['Nombres', 'Ana', 'first_name'], ...EMPLOYEE, ['Salario', '2000000', 'base_salary']], value: 'Ruiz', field: 'last_name', titles: ['Apellidos', 'Primer apellido'] },
   { ...employees, beside: [['Nombre completo', 'Ana Ruiz', 'full_name'], ...EMPLOYEE], value: '2000000', field: 'base_salary', titles: ['Salario', 'Salario base', 'Salario actual', 'Sueldo', 'Salario básico'] },
   { ...employees, beside: [['Nombre completo', 'Ana Ruiz', 'full_name'], ...EMPLOYEE], value: '1800000', field: null, titles: ['Salario neto', 'Salario anterior', 'Salario anual', 'Salario integral', 'Salario + transporte', 'Salario + auxilio', 'Salario con auxilio de transporte', 'Salario 2025'] },
   { ...employees, beside: [['Nombres y apellidos', 'Ana Ruiz', 'full_name'], ...EMPLOYEE, ['Salario', '2000000', 'base_salary']], value: 'Algo', field: null, titles: ['Nombre del jefe', 'Nombre contacto de emergencia', 'Nombre mascota', 'Nombre sucursal', 'Cuenta contable'] },
@@ -88,4 +91,22 @@ export const TITLE_PAIRS: [sheet: string, target: ImportTargetKey, columns: [tit
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Existencia', '10', null], ['Conteo físico', '8', 'stock_quantity']]],
   ['Conteo', 'inventory_adjustments', [['SKU', 'A-1', 'sku'], ['Existencia', '10', null], ['Conteo físico', '8', 'quantity']]],
   ['Conteo', 'inventory_adjustments', [['SKU', 'A-1', 'sku'], ['Existencias', '10', null], ['Conteo', '8', 'quantity']]],
+  // Dos títulos de la lista para el mismo valor: ni el largo ni el orden deciden, se pregunta por los dos (r15)
+  ...([['Existencias', 'Inventario inicial'], ['Existencias', 'Cantidad inicial'], ['Cantidad', 'Saldo actual'], ['Conteo físico', 'Cantidad contada']] as const).map(
+    ([a, b]): (typeof TITLE_PAIRS)[number] => ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], [a, '12', null], [b, '5', null]]],
+  ),
+  ...([['Precio de venta', 'Precio unitario'], ['Precio de venta', 'Precio público'], ['Precio de venta', 'Precio normal'], ['Precio de venta', 'Precio x und'], ['Precio', 'Valor']] as const).map(
+    ([a, b]): (typeof TITLE_PAIRS)[number] => ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], [a, '5000', null], [b, '4000', null], ['Costo', '3000', 'cost_price']]],
+  ),
+  ...([['Costo', 'Costo promedio'], ['Costo', 'Último costo'], ['Costo', 'Precio compra']] as const).map(
+    ([a, b]): (typeof TITLE_PAIRS)[number] => ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], [a, '3000', null], [b, '2000', null]]],
+  ),
+  // Lo que hay hoy va antes de lo que había al comienzo (r15)
+  ...([['Inventario inicial', 'Inventario actual'], ['Stock inicial', 'Existencia actual']] as const).map(
+    ([a, b]): (typeof TITLE_PAIRS)[number] => ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], [a, '12', null], [b, '5', 'stock_quantity']]],
+  ),
+  ['Empleados', 'employees', [['Nombre completo', 'Ana Ruiz', 'full_name'], ...EMPLOYEE, ['Salario básico', '2000000', null], ['Salario mensual', '2200000', null]]],
+  ['Conteo', 'inventory_adjustments', [['SKU', 'A-1', 'sku'], ['Cantidad', '10', null], ['Existencias', '8', null]]],
+  // El nombre comercial no es el de la persona si otra columna lo tiene (r15)
+  ['Clientes', 'customers', [['Nombre', 'Ana Ruiz', 'first_name'], ['Nombre comercial', 'Tienda Ana', null], ...CUSTOMER]],
 ];

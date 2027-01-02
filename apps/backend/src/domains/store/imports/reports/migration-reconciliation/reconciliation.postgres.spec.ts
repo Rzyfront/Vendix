@@ -318,6 +318,32 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(line(printed, 'receivables').origin_from).toBe('file_total');
   });
 
+  it('un archivo que no se pudo leer se dice y el informe no «Cuadra»; leído con el mismo nombre en otra importación, sí (r15)', async () => {
+    const store = await createStore();
+    const whole = { bad: [], rows: [bill(store, 'FV-1', '100')], total: { balance: '100' } };
+    const job = await load(store, [portfolio(store, whole)]);
+    expect(await view(store, job)).toMatchObject({ status: 'match' });
+    const locked = { store_id: store.store_id, organization_id: store.organization_id, run_id: job.run_id, file_name: 'productos.xlsx', sha256: `${sequence}e`.padStart(64, '0'), size_bytes: 1, storage_status: 'stored' };
+    await db().import_sources.create({ data: locked });
+    const before = await view(store, job);
+    expect(before.status).toBe('review');
+    expect(before.notices.join(' ')).toContain('El archivo «productos.xlsx» no se pudo leer');
+    // The line is of another file, and it still is as it was.
+    expect(line(before, 'receivables').status).toBe('match');
+
+    await db().import_sources.updateMany({ where: { run_id: job.run_id, file_name: 'cartera.xlsx' }, data: { file_name: 'productos.xlsx' } });
+    const after = await view(store, job);
+    expect(after.status).toBe('match');
+    expect(after.notices.join(' ')).not.toContain('no se pudo leer');
+  });
+
+  it('lo que se puede corregir sale en la primera página, aunque lo demás valga más (r15)', async () => {
+    const store = await createStore();
+    const job = await load(store, [portfolio(store, { rows: [bill(store, 'FV-1', '900'), bill(store, 'FV-2', '800'), bill(store, 'FV-3', '5', { party_tax_id: '' }), bill(store, 'FV-4', '700')], out: [1, 2] })]);
+    const page = async (n: number) => (await as(store, () => report.rows(job.public_id, { line: 'receivables', page: n, limit: 1 }))).data.map((row) => [row.row_number, row.outcome]);
+    expect([await page(1), await page(2), await page(3)]).toEqual([[[3, 'error']], [[1, 'excluded']], [[2, 'excluded']]]);
+  });
+
   it('la fila que se reintenta cuenta una vez, con su último resultado', async () => {
     const store = await createStore();
     const sha = 'c'.repeat(64);

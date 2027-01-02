@@ -126,6 +126,12 @@ interface NumberSearch {
   apart: { prefixes: string[]; numbers: string[] } | null;
   /** The same number in the rows that do not have it in clear: it may be a cédula ({@link importNumberHmac}). */
   hidden: string[];
+  /**
+   * What was written may also be a cédula or a NIT: every row of that person
+   * comes too, with its number in clear or not. Only some of them would read as
+   * all there is, because who searches stops at the first answer.
+   */
+  document: string | null;
 }
 
 const cased = (text: string): string[] => [text, text.toUpperCase(), text.toLowerCase(), capitalized(text)];
@@ -144,7 +150,7 @@ function paddedFigures(figure: string): string[] {
   return [...new Set([figure, own, ...Array.from({ length: Math.max(0, PADDED_DIGITS - own.length) }, (_, i) => own.padStart(own.length + i + 1, '0'))])];
 }
 
-function numberForms(written: string): Omit<NumberSearch, 'hidden'> {
+function numberForms(written: string): Omit<NumberSearch, 'hidden' | 'document'> {
   // «#120» is how some lists write it.
   const number = written.replace(/^#\s*(?=\d)/, '');
   if (/^\d+$/.test(number)) {
@@ -163,15 +169,19 @@ function numberForms(written: string): Omit<NumberSearch, 'hidden'> {
   return { forms: [...new Set(ways.flatMap(cased))], apart: prefix ? { prefixes: [...new Set(cased(prefix))], numbers: figures } : null };
 }
 
-/** From here on a number may be a document, and «No. documento» without more is kept as one. */
-const MAY_BE_A_DOCUMENT = /^#?\s*\d[\d.\s]{3,}\d$/;
+/** From here on a number may be a document, with its check digit or without it. */
+const MAY_BE_A_DOCUMENT = /^#?\s*\d[\d.,\s]{3,}\d(\s*-\s*\d)?$/;
 
 /** `secret`: without it only the numbers in clear are found. */
 function numberSearch(written: string, secret: string | null, storeId: number): NumberSearch {
   const found = numberForms(written);
-  if (!secret) return { ...found, hidden: [] };
-  const hidden = [...found.forms.map((form) => importNumberHmac(secret, storeId, form)), MAY_BE_A_DOCUMENT.test(written) ? importDocumentHmac(secret, storeId, written) : null];
-  return { ...found, hidden: [...new Set(hidden.filter((hmac): hmac is string => hmac !== null))] };
+  if (!secret) return { ...found, hidden: [], document: null };
+  const hidden = found.forms.map((form) => importNumberHmac(secret, storeId, form));
+  return {
+    ...found,
+    hidden: [...new Set(hidden.filter((hmac): hmac is string => hmac !== null))],
+    document: MAY_BE_A_DOCUMENT.test(written) ? importDocumentHmac(secret, storeId, written) : null,
+  };
 }
 
 /** What the index of numbers has of them: {@link NumberSearch.apart} also brings the «120» of other prefixes. */
@@ -981,7 +991,7 @@ export class ImportArchiveQueryService {
         : {}),
       ...(number
         ? {
-            OR: [{ document_number: { in: number.forms } }, ...(number.apart ? [{ document_number: { in: number.apart.numbers }, document_prefix: { in: number.apart.prefixes } }] : []), { document_number: null, document_hmac: { in: number.hidden } }],
+            OR: [{ document_number: { in: number.forms } }, ...(number.apart ? [{ document_number: { in: number.apart.numbers }, document_prefix: { in: number.apart.prefixes } }] : []), { document_number: null, document_hmac: { in: number.hidden } }, ...(number.document ? [{ document_hmac: number.document }] : [])],
             row_number: await this.rowsWithNumber(set, number),
           }
         : {}),
@@ -1359,10 +1369,13 @@ const withNumber = (number: NumberSearch, store: { store_id: number }): Prisma.S
     ) f
     UNION ALL SELECT h.* FROM unnest(${number.hidden}::text[]) AS n(hmac) CROSS JOIN LATERAL (
       SELECT * FROM "import_archive_entries" x WHERE ${tenantSql(store, 'x')} AND x."document_hmac" = n.hmac OFFSET 0
-    ) h WHERE h."document_number" IS NULL)`;
+    ) h WHERE h."document_number" IS NULL
+    ${number.document ? Prisma.sql`UNION ALL SELECT p.* FROM (
+      SELECT * FROM "import_archive_entries" x WHERE ${tenantSql(store, 'x')} AND x."document_hmac" = ${number.document} OFFSET 0
+    ) p WHERE p."document_number" IS NULL OR p."document_number" <> ALL(${indexedNumbers(number)}::text[])` : Prisma.empty})`;
 
-const numberCondition = ({ forms, apart, hidden }: NumberSearch): Prisma.Sql => {
-  const written = Prisma.sql`e."document_number" = ANY(${forms}::text[]) OR (e."document_number" IS NULL AND e."document_hmac" = ANY(${hidden}::text[]))`;
+const numberCondition = ({ forms, apart, hidden, document }: NumberSearch): Prisma.Sql => {
+  const written = Prisma.sql`e."document_number" = ANY(${forms}::text[]) OR (e."document_number" IS NULL AND e."document_hmac" = ANY(${hidden}::text[]))${document ? Prisma.sql` OR e."document_hmac" = ${document}` : Prisma.empty}`;
   return apart ? Prisma.sql`(${written} OR (e."document_number" = ANY(${apart.numbers}::text[]) AND e."document_prefix" = ANY(${apart.prefixes}::text[])))` : Prisma.sql`(${written})`;
 };
 

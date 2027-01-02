@@ -428,6 +428,24 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
     });
     expect(productsBulk.uploadProducts).not.toHaveBeenCalled();
   });
+  it('dos columnas que dicen lo mismo de un precio o una cantidad: nada se aplica hasta que la persona elige (QUI-1471)', async () => {
+    const rows = [{ Nombre: 'Martillo', Codigo: 'M-1', Precio: '5000', Existencias: '12', 'Inventario inicial': '5' }];
+    await runWithContext(CTX, async () => {
+      const dry = await service.dryRun('products', { rows });
+      expect(dry.status).toBe('needs_decision');
+      expect(dry.pending_decisions).toHaveLength(1);
+      expect(dry.pending_decisions[0]).toContain('«Existencias», «Inventario inicial»');
+      // Aceptar una huérfana o la carga inicial no responde esta pregunta.
+      await expect(
+        service.apply('products', PRODUCTS_APPLY, { session_id: dry.session_id, orphan_variant_policy: 'discard', initial_load_ack: true }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
+      expect(productsBulk.uploadProducts).not.toHaveBeenCalled();
+
+      const chosen = await service.dryRun('products', { rows, column_mapping: { Existencias: 'stock_quantity' } });
+      expect(chosen.status).toBe('ready');
+      expect(chosen.rows[0].data).toMatchObject({ stock_quantity: 12 });
+    });
+  });
   it('Hallazgo 9: la política de huérfanas enviada en el apply crea la fila como producto independiente o la reporta como descartada, nunca en silencio', async () => {
     const rows = [
       { Nombre: 'Camiseta', Codigo: 'CAM-01', Precio: '45000' },

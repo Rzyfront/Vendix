@@ -810,7 +810,10 @@ export class ImportArchiveIndexer {
     this.ambiguous = maybe.filter((at) => !somebody(at) && !has(headers[at], PERSON));
     // An «Id Cliente» may be a code of the other system: any other document goes first.
     const ids = all.filter((at) => has(headers[at], PERSON_ID) && !named.includes(at) && !has(headers[at], COMMERCIAL));
-    const documents = [...sure, ...maybe, ...ids];
+    // «NIT proveedor» next to «NIT cliente»: the one of who the sheet is about, whichever comes first.
+    const about = this.party.kind ?? (kind === 'purchases_history' ? 'supplier' : kind === 'historical_sales' || kind === 'credit_notes' ? 'customer' : null);
+    const isAbout = (at: number): boolean => about !== null && kindOfPerson(headers[at]) === about;
+    const documents = [...sure.filter(isAbout), ...sure.filter((at) => !isAbout(at)), ...maybe, ...ids];
     this.documents = [...documents.filter((at) => !somebody(at)), ...documents.filter(somebody)];
     // A bare «Número» may be the one of a cédula, unless another column has the document of the third party.
     this.doubtful = this.number !== null && (has(headers[this.number], COMMERCIAL_DOCUMENT) || (bare !== null && !(this.isInvoice && saysVoucher) && !sure.some((at) => !somebody(at))));

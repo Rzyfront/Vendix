@@ -728,14 +728,15 @@ export function missingRows(
     db,
     importScopedSql`WITH found AS MATERIALIZED (${lastResults(store_id, runIds, solved, line)}), paged AS MATERIALIZED (
         SELECT l.*, (COUNT(*) OVER ())::int AS total FROM found l WHERE ${tenantSql(store, 'l')}
-        ORDER BY abs(l.amount) DESC NULLS LAST, l."run_id", l."source_id", l."table_key", l."row_number"
+        -- The ones that can be corrected go first: the button that does it comes with their page.
+        ORDER BY (l."outcome" = 'error') DESC, abs(l.amount) DESC NULLS LAST, l."run_id", l."source_id", l."table_key", l."row_number"
         OFFSET ${offset}::int LIMIT ${limit}::int
       )
       SELECT p."run_id", p."source_id", p."table_key", p."row_number", p."outcome", p."failure_code", p.amount::text AS amount, p.total,
         COALESCE((SELECT COALESCE(${named}) FROM "import_staging_rows" s WHERE s."row_number" = p."row_number" AND ${tenantSql(store, 's')} AND s."table_id" =
           (SELECT t."id" FROM "import_tables" t WHERE t."run_id" = p."run_id" AND ${tenantSql(store, 't')} AND t."source_id" = p."source_id" AND t."table_key" = p."table_key" LIMIT 1) LIMIT 1), ${kept}) AS document
       FROM paged p
-      ORDER BY abs(p.amount) DESC NULLS LAST, p."run_id", p."source_id", p."table_key", p."row_number"`,
+      ORDER BY (p."outcome" = 'error') DESC, abs(p.amount) DESC NULLS LAST, p."run_id", p."source_id", p."table_key", p."row_number"`,
   );
 }
 

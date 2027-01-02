@@ -1,8 +1,8 @@
-import { mapColumnsBySynonyms } from '@common/ai-ingest/sheets/column-mapper';
+import { mapColumnsBySynonyms, titleKey } from '@common/ai-ingest/sheets/column-mapper';
 import { canonicalImportDocument, ImportArchiveIndexer } from '../../archive/import-archive-index';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
-import { neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
-import { BulkColumnMapperService } from '../../../bulk-import/services/bulk-column-mapper.service';
+import { givesWay, neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
+import { BULK_ENTITY_PROFILES, BulkColumnMapperService } from '../../../bulk-import/services/bulk-column-mapper.service';
 import { takesColumn } from '../../staging/staging-layout';
 import { TITLE_PAIRS, TITLE_TABLE } from './column-titles.table-spec';
 import { priceTitleDoubt } from './price-titles';
@@ -43,7 +43,6 @@ const SHEETS: [sheet: string, target: ImportTargetKey, columns: Column[]][] = [
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Costo con IVA', '4000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Precio compra con IVA', '4000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Costo sin IVA', '3000', 'cost_price'], ['Costo con IVA', '3570', null]]],
-  ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Costo', '3000', null], ['Precio compra', '4000', 'cost_price']]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Cantidad', '10', 'stock_quantity'], ['Precio unitario', '5000', 'base_price'], ['Valor total', '50000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Cantidad', '10', 'stock_quantity'], ['Precio', '5000', 'base_price'], ['Costo total', '30000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Valor inventario', '50000', null]]],
@@ -111,6 +110,68 @@ describe('título de columna → campo, en los dos órdenes', () => {
     // What is not taken is asked, never left out without a word.
     const asked = table.decisions.filter((d) => d.kind === 'column' && d.status === 'open').map((d) => d.column);
     expect(asked.sort()).toEqual(columns.filter(([, , field]) => field === null).map(([title]) => title).sort());
+  });
+});
+
+describe('dos títulos de la lista para el mismo valor (r15)', () => {
+  const { base_price, cost_price, stock_quantity } = BULK_ENTITY_PROFILES.products.synonyms;
+  const mapper = new BulkColumnMapperService();
+  const bulk = (entity: 'products' | 'customers', headers: string[], value = (at: number) => String(at + 1)) =>
+    mapper.mapHeaders(entity, headers, [Object.fromEntries(headers.map((h, i) => [h, value(i)]))]);
+
+  it.each([['base_price', base_price], ['cost_price', cost_price], ['stock_quantity', stock_quantity]] as const)('%s: cualquier par se pregunta, en el importador y en la carga masiva', async (field, titles) => {
+    const wrong: string[] = [];
+    for (const [at, a] of titles.entries()) {
+      // Con el siguiente y con el primero: cada título se cruza con uno más corto y uno más largo.
+      for (const b of new Set([titles[(at + 1) % titles.length], titles[0]])) {
+        if (titleKey(a) === titleKey(b) || givesWay(a, field, [a, b]) || givesWay(b, field, [a, b])) continue;
+        for (const pair of [[a, b], [b, a]]) {
+          const rest = field === 'base_price' ? 'Costo' : 'Precio';
+          const table = await classifySheet('Productos', ['SKU', 'Producto', rest, ...pair].join(', '), 'A-1, Martillo, 9000, 12, 5');
+          const asked = table.decisions.filter((d) => d.kind === 'column' && d.status === 'open').map((d) => d.column);
+          if (!pair.every((title) => asked.includes(title))) wrong.push(`importador: ${pair.join(' | ')}`);
+          const { rivals } = bulk('products', ['SKU', 'Producto', rest, ...pair]);
+          if (JSON.stringify(rivals) !== JSON.stringify([{ field, columns: pair }])) wrong.push(`carga masiva: ${pair.join(' | ')}`);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('en la carga masiva, lo que la persona eligió ya no se pregunta; una columna vacía tampoco', () => {
+    const headers = ['Nombre', 'Precio', 'Existencias', 'Inventario inicial'];
+    const row = { Nombre: 'Martillo', Precio: '5000', Existencias: '12', 'Inventario inicial': '5' };
+    expect(mapper.mapHeaders('products', headers, [row]).rivals).toEqual([{ field: 'stock_quantity', columns: ['Existencias', 'Inventario inicial'] }]);
+    const chosen = mapper.mapHeaders('products', headers, [row], { Existencias: 'stock_quantity' });
+    expect(chosen.rivals).toEqual([]);
+    expect(chosen.headerToField.get('Existencias')).toBe('stock_quantity');
+    expect(chosen.headerToField.has('Inventario inicial')).toBe(false);
+    expect(mapper.mapHeaders('products', ['Nombre', 'Precio de venta', 'Precio'], [{ Nombre: 'Martillo', 'Precio de venta': '5000', Precio: '' }]).rivals).toEqual([]);
+  });
+
+  it.each([
+    ['products', 'Nombre', 'Descripción del producto', 'name'],
+    ['products', 'Nombre', 'Descripción', 'name'],
+    ['products', 'Nombre', 'Nombre comercial', 'name'],
+    ['customers', 'Nombre', 'Nombre comercial', 'first_name'],
+  ] as const)('carga masiva de %s: «%s» va antes que «%s»', (entity, name, other, field) => {
+    for (const headers of [[name, other], [other, name]]) {
+      const { headerToField } = bulk(entity, headers, () => 'De acero');
+      expect(headerToField.get(name)).toBe(field);
+      expect(headerToField.has(other)).toBe(false);
+      expect(bulk(entity, [other]).headerToField.get(other)).toBe(field);
+    }
+  });
+
+  it('carga masiva: lo contado va antes de lo que decía el sistema, sin preguntar', () => {
+    const { headerToField, rivals } = bulk('products', ['Nombre', 'Existencia actual', 'Conteo']);
+    expect(headerToField.get('Conteo')).toBe('stock_quantity');
+    expect(rivals).toEqual([]);
+    for (const headers of [['Nombre', 'Stock inicial', 'Stock actual'], ['Stock actual', 'Stock inicial', 'Nombre']]) {
+      const both = bulk('products', headers);
+      expect(both.headerToField.get('Stock actual')).toBe('stock_quantity');
+      expect(both.rivals).toEqual([]);
+    }
   });
 });
 

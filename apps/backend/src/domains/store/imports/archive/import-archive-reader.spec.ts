@@ -727,6 +727,17 @@ describe('Índice de una fila archivada (u6-02)', () => {
     });
 
     /** M1 (r14): sin NIT, desde cinco cifras puede ser la cédula de alguien y no queda en claro; se encuentra por su huella. */
+    it.each([
+      ['historical_sales', '52123456'],
+      ['purchases_history', '900123456'],
+    ])('con «NIT proveedor» y «NIT cliente», %s guarda el suyo sin importar el orden', (kind, document) => {
+      const columns = [['NIT proveedor', '900123456'], ['NIT cliente', '52123456'], ['Factura', 'FV-1'], ['Total', '100']];
+      for (const turn of [columns, [...columns].reverse()]) {
+        const row = turn.map(([, value]) => value);
+        expect(new ImportArchiveIndexer(turn.map(([title]) => title), [row], false, owner, kind).read(row).document_hmac).toBe(hmac(document));
+      }
+    });
+
     it.each(['10234', '100234', '1002345', '52123456', '1012345678', 'AB123456'])('«Número» %s sin NIT: se busca por el número y no queda en claro', (number) => {
       for (const kind of ['historical_sales', 'purchases_history', 'payments_history', 'quotes']) {
         for (const headers of [['Fecha', 'Número', 'Cliente', 'Total'], ['Número', 'Fecha', 'Total', 'Cliente']]) {

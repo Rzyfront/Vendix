@@ -1,6 +1,6 @@
 import { headerKey, titleKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { FieldSpec, ImportTargetKey } from '../../contracts/imports-contract';
-import { neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
+import { isCounted, neverTakes } from '@common/ai-ingest/sheets/column-title-rules';
 import { isOtherSalary } from '../../staging/staging-layout';
 import { isProductTarget } from './rule-level';
 import { IMPORT_STOCK_FIELDS } from './target-labels';
@@ -17,7 +17,8 @@ import { IMPORT_STOCK_FIELDS } from './target-labels';
  *   in thousands («Precio (miles)»), or a quantity that is not the stock («Unidades por caja», «Cantidad dañada»).
  * - `pack`: «Precio por caja» and «Precio x 12» are of many units, unless the store sells by the box.
  * - `system`: «Cantidad sistema» is what the other system said, not what was counted.
- * - `rival`: «Precio 1» and «Precio 2» say the same of the field: nobody but the person knows which one is it.
+ * - `rival`: «Precio 1» and «Precio 2», or «Precio de venta» and «Precio unitario», say the same of the field: nobody
+ *   but the person knows which one is it.
  * - `unlisted`: «Precio Rappi», «Precio US$»: no field has that title in its list ({@link isListedTitle}).
  */
 export type PriceTitleDoubt = 'total' | 'tax' | 'salary' | 'other' | 'pack' | 'system' | 'rival' | 'unlisted';
@@ -96,19 +97,6 @@ export function isListedTitle(header: string, field: Pick<FieldSpec, 'type'> | u
   return synonyms.some((synonym) => [title, plain].includes(titleKey(synonym)));
 }
 
-/** Titles of the list that give way to any other one of it: «Precio x und» next to «Precio venta», «Descripción del producto» next to «Nombre». */
-const LAST_RESORT: Readonly<Record<string, RegExp>> = {
-  name: /^(nombre comercial|descripcion (producto|articulo|item))$/,
-  base_price: /^precio ((x|por) )?(und|unidad)$/,
-};
-const COUNTED = /\b(conteo|contad[oa]s?|fisic[oa]s?)\b/;
-const isCounted = (title: string): boolean => COUNTED.test(titleKey(title)) && !/^(fecha|dia)\b/.test(titleKey(title));
-
-/** Whether another column of the table goes first: what was counted, before what the system said there was. */
-export function givesWay(header: string, field: string, titles: readonly string[]): boolean {
-  if (COUNT_FIELDS.has(field)) return !isCounted(header) && titles.some(isCounted);
-  return LAST_RESORT[field]?.test(titleKey(header)) ?? false;
-}
 /** The quantity is read from what was counted, and there is another one in the table. */
 export const isCountUsed = (header: string, field: string | null): boolean => field !== null && COUNT_FIELDS.has(field) && isCounted(header);
 export const isOtherCount = (header: string): boolean => /\b(cantidad|cant|stock|existencias?|inventario|saldo|unidades)\b/.test(titleKey(header)) && !isCounted(header) && !neverTakes(header, 'quantity');

@@ -19,7 +19,7 @@ import { importCanReadTarget } from '../import-report-permissions';
 import { buildReconciliationPdf } from './reconciliation.pdf';
 import { RepeatedCache } from './reconciliation.cache';
 import { MAX_REPEATED, NO_REPEATED, repeatedRecords, type RepeatedRecords } from './reconciliation.records';
-import { figureText, lineLabel, missingReasonText, overallStatus, reconcile, shareRows, type CountedRun } from './reconciliation.rules';
+import { figureText, lineLabel, missingReasonText, overallStatus, reconcile, shareRows, type CountedRun, unreadFiles } from './reconciliation.rules';
 import { consultGroups, fixableRuns, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration, sharedRecords, unsolvedTargets } from './reconciliation.store';
 import {
   RECONCILIATION_TARGETS,
@@ -383,7 +383,7 @@ export class ReconciliationService {
         where: { run_id: { in: run_ids } },
         select: { id: true, run_id: true, source_id: true, table_key: true, locator: true, target_key: true, deferred_kind: true, unsupported_kind: true },
       }),
-      this.prisma.import_sources.findMany({ where: { run_id: { in: run_ids } }, select: { id: true, run_id: true, file_name: true }, orderBy: { id: 'asc' } }),
+      this.prisma.import_sources.findMany({ where: { run_id: { in: run_ids } }, select: { id: true, run_id: true, file_name: true, sha256: true, origin_ref: true, storage_status: true }, orderBy: { id: 'asc' } }),
       // The rows «Corregir» would take (`retryErrors`): seven days later they are purged.
       fixableRuns(this.prisma, store_id, mine),
     ]);
@@ -403,6 +403,14 @@ export class ReconciliationService {
     const unsolved = await unsolvedTargets(this.prisma, store_id, run_ids, tables.filter((table) => UNCOMPARED_TARGETS.includes(table.target_key as ImportTargetKey)));
     if (unsolved.length > 0) {
       notices.push(`Hay filas de ${listed(unsolved.map((target) => IMPORT_TARGET_LABELS[target]))} que no se cargaron: por eso el informe dice «Revisar». Corrígelas o míralas en el detalle de cada importación.`);
+    }
+
+    const unread = unreadFiles(sources, new Set(tables.map((table) => table.source_id)));
+    if (unread.length > 0) {
+      const names = listed(unread.map((name) => `«${name}»`));
+      notices.push(unread.length === 1
+        ? `El archivo ${names} no se pudo leer: lo que trae no está en este informe. Súbelo de nuevo con el mismo nombre y agrega esa importación con «Sumar otras importaciones».`
+        : `Los archivos ${names} no se pudieron leer: lo que traen no está en este informe. Súbelos de nuevo con el mismo nombre y agrega esa importación con «Sumar otras importaciones».`);
     }
 
     const files = new Map<number, string>(sources.map((source) => [source.id, source.file_name]));
@@ -433,7 +441,7 @@ export class ReconciliationService {
     const undoneInPart = counted.some((r) => r.status === 'partially_reverted');
     const hasUnreadableRuns = found.length > open.length;
     const status: ReconciliationStatus =
-      unsolved.length > 0 || (undoneInPart && baseStatus === 'match')
+      unsolved.length > 0 || ((undoneInPart || unread.length > 0) && baseStatus === 'match')
         ? 'review'
         : lines.length === 0
           ? 'no_data'

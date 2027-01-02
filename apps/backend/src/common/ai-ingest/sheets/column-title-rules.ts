@@ -28,3 +28,29 @@ export function neverTakes(title: string, field: string): boolean {
   if (SALE_FIELDS.has(field)) return PAID_BY_THE_STORE.test(key);
   return COUNT_FIELDS.has(field) && (IN_MONEY.test(key) || title.includes('$'));
 }
+
+/** Where taking one of two columns loads another amount: prices, costs, salaries and quantities. */
+const AMOUNT_FIELDS: ReadonlySet<string> = new Set([...SALE_FIELDS, ...COUNT_FIELDS, 'cost_price', 'unit_cost', 'base_salary', 'debit', 'credit']);
+export const isAmountField = (field: string): boolean => AMOUNT_FIELDS.has(field);
+
+/** Names that give way to any other title of their list: «Descripción del producto» next to «Nombre», «Nombre comercial» next to «Nombre». */
+const LAST_RESORT: Readonly<Record<string, RegExp>> = {
+  name: /^(nombre comercial|descripcion (producto|articulo|item))$/,
+  first_name: /^nombre comercial$/,
+};
+const COUNTED = /\b(conteo|contad[oa]s?|fisic[oa]s?)\b/;
+export const isCounted = (title: string): boolean => COUNTED.test(titleKey(title)) && !/^(fecha|dia)\b/.test(titleKey(title));
+
+/** «Stock inicial» next to «Stock actual»: what there was and what there is. */
+const AT_THE_START = /\binicial(es)?\b/;
+const TODAY = /\b(cantidad|cant|stock|existencias?|inventario|saldo|unidades) actual(es)?\b/;
+const isOfToday = (title: string): boolean => TODAY.test(titleKey(title)) && !neverTakes(title, 'quantity');
+
+/** Whether another column of the table goes first: what was counted, before what the system said there was; what there is, before what there was. */
+export function givesWay(title: string, field: string, titles: readonly string[]): boolean {
+  if (COUNT_FIELDS.has(field)) {
+    if (isCounted(title)) return false;
+    return titles.some(isCounted) || (AT_THE_START.test(titleKey(title)) && titles.some(isOfToday));
+  }
+  return LAST_RESORT[field]?.test(titleKey(title)) ?? false;
+}

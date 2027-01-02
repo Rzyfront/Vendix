@@ -17,6 +17,9 @@ const UNITS = /^\d{1,9}(\.\d{1,6})?$/;
 const COUNT = /^\d{1,9}$/;
 const COUNT_LINES: readonly string[] = ['products', 'customers'];
 
+/** «12.375» and «12.375,5» as the report writes them: the dot is of the thousands. «12.5» can only be a decimal. */
+const figureOf = (typed: string): string => (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(typed) ? typed.replace(/\./g, '') : typed).replace(',', '.');
+
 /** The total the person reads in the previous system: nobody else can say it. */
 @Component({
   selector: 'app-import-reconciliation-total-modal',
@@ -41,8 +44,7 @@ const COUNT_LINES: readonly string[] = ['products', 'customers'];
         } @else {
           <app-input
             name="amount"
-            type="number"
-            step="any"
+            inputMode="decimal"
             [label]="copy.totalLabel"
             [error]="problem() || undefined"
             [ngModel]="amount()"
@@ -72,8 +74,9 @@ export class ReconciliationTotalModalComponent {
   readonly copy = IMPORT_RECONCILIATION_COPY;
   /** The sum of the rows is not what the other system said: only a total is offered to correct. */
   readonly amount = linkedSignal<unknown>(() => {
-    const { origin, origin_from } = this.line();
-    return origin !== null && (origin_from === 'person' || origin_from === 'file_total') ? origin : null;
+    const { origin, origin_from, money } = this.line();
+    if (origin === null || (origin_from !== 'person' && origin_from !== 'file_total')) return null;
+    return money ? origin : origin.replace('.', ',');
   });
   readonly problem = signal('');
   readonly busy = signal(false);
@@ -84,8 +87,9 @@ export class ReconciliationTotalModalComponent {
   }
 
   save(): void {
-    const text = String(this.amount() ?? '').trim().replace(',', '.');
+    const typed = String(this.amount() ?? '').trim();
     const { key, money } = this.line();
+    const text = money ? typed.replace(',', '.') : figureOf(typed);
     const count = COUNT_LINES.includes(key);
     if ((money ? AMOUNT : count ? COUNT : UNITS).test(text)) this.send(text);
     else this.problem.set(money ? this.copy.totalInvalid : count ? this.copy.countInvalid : this.copy.unitsInvalid);

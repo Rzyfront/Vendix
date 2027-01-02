@@ -246,6 +246,23 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     await paint();
   });
 
+  it('el punto es de los miles, como en el informe: 12.375 son doce mil trescientas setenta y cinco unidades', async () => {
+    await open(report({ lines: [silent({ key: 'inventory_units', label: 'Unidades en inventario', money: false, origin: '12.375', origin_text: '12,375', origin_from: 'person' })], status: 'no_data' }));
+    for (const [typed, amount] of [['12.375', '12375'], ['1.012.375,5', '1012375.5'], ['12.5', '12.5'], ['12375', '12375']]) {
+      button('Cambiar el total de Unidades en inventario').click();
+      await paint();
+      const modal = harness.fixture.debugElement.query(By.directive(ReconciliationTotalModalComponent)).componentInstance as ReconciliationTotalModalComponent;
+      // Lo guardado se muestra con coma: guardar sin tocarlo deja la misma cifra.
+      expect(modal.amount()).toBe('12,375');
+      modal.write(typed);
+      modal.save();
+      const request = http.expectOne(`${BASE}/source-totals`);
+      expect(request.request.body).withContext(typed).toEqual({ line: 'inventory_units', amount });
+      request.flush({ data: report({ lines: [silent({ key: 'inventory_units', label: 'Unidades en inventario', money: false, origin: '12.375', origin_text: '12,375', origin_from: 'person' })] }) });
+      await paint();
+    }
+  });
+
   it('el total de productos es un número entero, sin signo', async () => {
     await open(report({ lines: [silent({ key: 'products', label: 'Productos', money: false })], status: 'no_data' }));
     button('Escribir el total de Productos').click();

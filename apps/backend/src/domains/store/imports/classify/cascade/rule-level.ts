@@ -17,8 +17,9 @@ import {
   type ImportUnsupportedKind,
   type MovementKind,
 } from '../../contracts/imports-contract';
+import { givesWay } from '@common/ai-ingest/sheets/column-title-rules';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
-import { givesWay, isClosedTarget, isListedTitle, isRivalField, priceTitleDoubt } from './price-titles';
+import { isClosedTarget, isListedTitle, isRivalField, priceTitleDoubt } from './price-titles';
 import { WHOLE_NAME_TITLES } from '../../../bulk-import/services/bulk-column-mapper.service';
 import { importDefaultMovement } from '../../match/import-existing-choice';
 import { isLongTitle } from '../../normalize/layout-detection';
@@ -102,7 +103,7 @@ export interface RuleCandidate {
   columns: Map<number, string>;
   /** Column indexes matched by an exact label / synonym (not a word inside). */
   exact: Set<number>;
-  /** Of two columns that name one amount equally well («Precio 1», «Precio 2»), the one that came first. */
+  /** Of two columns that name one amount equally well («Precio 1», «Precio 2»; «Existencias», «Inventario inicial»), the one that was taken: both are asked. */
   rivals?: ReadonlySet<number>;
   /** Set when a specialized target explains nothing its general target does not, or gives way to it ({@link IMPORT_TARGET_YIELDS_TO}). */
   dominated_by?: ImportTargetKey;
@@ -202,6 +203,7 @@ export function isProductTarget(key: ImportTargetKey): boolean {
   return key === 'products' || IMPORT_TARGET_SPECIALIZES[key] === 'products';
 }
 
+const OF_ONE_UNIT = /^precio ((x|por) )?(und|unidad)$/;
 const WHOLE_NAMES: ReadonlySet<string> = new Set(WHOLE_NAME_TITLES.map(headerKey));
 const REACHES_SOMEBODY = /\b(documentos?|cedula|nit|cc|identificacion|rut|telefonos?|tel|cel|celular|movil|whatsapp|correo|e ?mail|cargo|salario|sueldo|clientes?)\b/;
 
@@ -262,13 +264,22 @@ function score(
   // The same titles the other way round: where another column wins, only the order was deciding.
   const backwards = new Map([...mapColumnsBySynonyms([...headers].reverse(), synonyms, takes)].map(([header, field]) => [field, header]));
   const rivals = new Set<number>();
+  // Two titles of the list of one amount: how long each one is says nothing of which one the store uses.
+  const hasRival = (header: string, field: string): boolean =>
+    isListed(header, field) &&
+    headers.some((other) => {
+      if (other === header || mapping.has(other)) return false;
+      if (isListed(other, field)) return takes(other, field) === takes(header, field);
+      // «Precio x unidad» next to «Precio x caja»: the store may sell either way.
+      return OF_ONE_UNIT.test(titleKey(header)) && priceTitleDoubt(other, specOf(field), spec.key) === 'pack' && mapColumnsBySynonyms([other], synonyms, takes).get(other) === field;
+    });
   const mapped = new Map<number, string>();
   const exact = new Set<number>();
   for (const [header, field] of mapping) {
     const index = byHeader.get(header);
     if (index === undefined) continue;
     mapped.set(index, field);
-    if (isRivalField(specOf(field)) && backwards.get(field) !== header) rivals.add(index);
+    if (isRivalField(specOf(field)) && (backwards.get(field) !== header || hasRival(header, field))) rivals.add(index);
     if (isListed(header, field)) exact.add(index);
   }
   const fieldsMapped = new Set(mapped.values());
