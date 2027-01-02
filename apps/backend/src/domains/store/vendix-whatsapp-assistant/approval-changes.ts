@@ -1,4 +1,5 @@
 import type { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { FLOW_CHANGE_PREFIX } from '../../../ai-engine/tools/domains/workflow-definition-diff';
 import type { ToolPreview } from '../../../ai-engine/tools/interfaces/tool.interface';
 import type { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { type ChangeDetails, MESSAGE, type Money, paidInOrder, receivedValue } from './approval-details';
@@ -270,7 +271,9 @@ function plainText(text: string, { isTool, money }: Writing): string {
     .trim();
 }
 
-function showValue(value: unknown, writing: Writing): string | null {
+function showValue(value: unknown, writing: Writing, verbatim = false): string | null {
+  // A flow's own texts (the AI rules) are approved exactly as they will be saved.
+  if (verbatim && typeof value === 'string') return value;
   if (value === null || value === undefined || value === '') return '';
   if (typeof value === 'boolean') return value ? 'sí' : 'no';
   if (typeof value === 'number') return value.toLocaleString('es-CO', { maximumFractionDigits: 4 });
@@ -298,8 +301,9 @@ export function describeChange(
         ? value.replace(REFUNDED_LINE, (_match, amount: string) => `(${writing.money(Number(amount))})`)
         : value,
     );
-    const before = showValue(from, writing);
-    const after = showValue(to, writing);
+    const verbatim = change.field.startsWith(FLOW_CHANGE_PREFIX);
+    const before = showValue(from, writing, verbatim);
+    const after = showValue(to, writing, verbatim);
     if (before === null || after === null) return null;
     lines.push(`• ${change.label}: ${before ? `${before} → ` : ''}${after || 'vacío'}`);
   }

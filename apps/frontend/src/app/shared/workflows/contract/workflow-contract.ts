@@ -533,6 +533,43 @@ export const WORKFLOW_AGENT_LIMITS = {
 } as const;
 
 /**
+ * QUI-1547: how «Responder con IA» closes the conversation once it has the
+ * customer's data, and the tool each way needs. Nothing that writes is
+ * mandatory: `handoff` only leaves the data ready for a person.
+ */
+export const WORKFLOW_AGENT_CLOSE_TOOLS = {
+  order: "vendix.order.create",
+  booking: "vendix.booking.create",
+  quotation: "vendix.quotation.create",
+  handoff: "vendix.whatsapp.handoff",
+} as const;
+export type WorkflowAgentClose = keyof typeof WORKFLOW_AGENT_CLOSE_TOOLS;
+export const WORKFLOW_AGENT_CLOSES = Object.keys(
+  WORKFLOW_AGENT_CLOSE_TOOLS,
+) as readonly WorkflowAgentClose[];
+
+/** What creates an order, booking or quotation, and the close it belongs to. */
+const CLOSE_OF_WRITE: Readonly<Record<string, WorkflowAgentClose>> = {
+  "vendix.order.create": "order",
+  "vendix.quotation.convert_to_order": "order",
+  "vendix.booking.create": "booking",
+  "vendix.quotation.create": "quotation",
+};
+
+/**
+ * QUI-1547: the way chosen in «Al terminar» leaves this tool out: it creates
+ * something else («pasar a una persona» creates nothing). Without a way
+ * chosen, the tools are the ones the person turned on.
+ */
+export function closeLeavesOut(
+  close: WorkflowAgentClose | undefined,
+  capability: string,
+): boolean {
+  const of = CLOSE_OF_WRITE[capability];
+  return close !== undefined && of !== undefined && of !== close;
+}
+
+/**
  * QUI-1215 · `ai_agent` stages only (required there): «Responder con IA»
  * answers the customer inside the WhatsApp chat that started the request,
  * with the owner's rules, resources and tools. Nothing is fixed: no goal or
@@ -552,6 +589,8 @@ export interface WorkflowAgentDef {
   history_messages?: number;
   /** Replies the AI may send in one conversation: 1..max_replies_cap. */
   replies_cap: number;
+  /** QUI-1547: how it closes the conversation. Absent = only what the rules say. */
+  on_close?: WorkflowAgentClose;
 }
 
 /** P2.7: what happens when a `vendix.*` action fails. */
@@ -1282,6 +1321,26 @@ export interface WorkflowActionInputSpec {
   max?: number;
 }
 
+/**
+ * QUI-1547: an input only the AI of a chat fills (never a node nor a form).
+ * `lines`: list of products with their quantity and note. `values`: object
+ * with one text per variable of a template. Without `shape`, a plain value.
+ */
+export interface WorkflowChatInputSpec extends WorkflowActionInputSpec {
+  shape?: "lines" | "values";
+}
+
+/**
+ * QUI-1547: inputs of one product that a `lines` chat input replaces. The
+ * price is never the AI's to say: each line takes the one of the catalog.
+ */
+export const WORKFLOW_CHAT_LINE_REPLACES = [
+  "product_id",
+  "product_variant_id",
+  "quantity",
+  "unit_price",
+] as const;
+
 /** Declarative entry of the Vendix action registry (P1.2). */
 export interface WorkflowActionSpec {
   label: string;
@@ -1297,6 +1356,13 @@ export interface WorkflowActionSpec {
    */
   idempotency: WorkflowActionIdempotency;
   inputs: Record<string, WorkflowActionInputSpec>;
+  /** QUI-1547: more inputs when the AI of a chat uses it as a tool. */
+  chat_inputs?: Record<string, WorkflowChatInputSpec>;
+  /**
+   * QUI-1547: it also runs in a chat without a linked customer (an order with
+   * only the name and phone they gave), then without `scope_input`.
+   */
+  scope_optional?: boolean;
   // ---- QUI-1225: unique capability catalog (node + AI tool), all optional ----
   /** Library category; absent = derived from `module` (`workflowCapability`). */
   category?: WorkflowCapabilityCategory;
@@ -1395,6 +1461,8 @@ export interface WorkflowCapabilityAiSpec {
    * too, whatever this says.
    */
   conversation?: boolean;
+  /** Default false. True restricts the tool exclusively to «Responder con IA» (`ai_agent`). */
+  conversation_only?: boolean;
   /** What the AI reads about the tool; default the capability description. */
   description?: string;
 }
@@ -1419,6 +1487,17 @@ const IN_ADVERTISING: WorkflowActionInputSpec = {
   type: "enum",
   values: [WORKFLOW_ADVERTISING_YES, "No"],
 };
+/** QUI-1547: the products the customer of a chat asked for, in one call. */
+const CHAT_LINES: WorkflowChatInputSpec = {
+  label: "Productos del catálogo con su cantidad (usa los id que devolvió la búsqueda)",
+  type: "text",
+  shape: "lines",
+  required: true,
+};
+const CHAT_CONTACT = {
+  contact_name: inText("Nombre que dio el cliente"),
+  contact_phone: inText("Teléfono que dio el cliente"),
+} as const;
 const inMoney = (label: string, required = true): WorkflowActionInputSpec => ({
   label,
   type: "money",
@@ -1918,6 +1997,22 @@ export const WORKFLOW_ACTION_CATALOG = {
     icon: "shopping-bag",
     kind: "write",
     scope: "conversation_customer",
+    scope_optional: true,
+    ai: {
+      description:
+        "Crea el pedido con todos los productos que pidió el cliente, en una sola llamada. Úsala cuando ya tengas los productos y los datos que piden las reglas. Busca antes cada producto para tener su id. El precio siempre es el del catálogo y el envío no se cobra aquí. Devuelve el número del pedido, sus productos y el total: confirma con esos datos.",
+    },
+    chat_inputs: {
+      items: CHAT_LINES,
+      ...CHAT_CONTACT,
+      delivery_type: {
+        label: "Entrega (pickup = recoge en la tienda, home_delivery = domicilio)",
+        type: "enum",
+        values: ["pickup", "home_delivery"],
+      },
+      delivery_address: inText("Dirección, barrio y ciudad de entrega"),
+      payment_method: inText("Medio de pago que eligió el cliente"),
+    },
     inputs: {
       product_id: inId("Producto"),
       quantity: { label: "Cantidad", type: "int", required: true, min: 1 },
@@ -2186,6 +2281,12 @@ export const WORKFLOW_ACTION_CATALOG = {
     icon: "file-text",
     kind: "write",
     scope: "conversation_customer",
+    scope_optional: true,
+    ai: {
+      description:
+        "Crea la cotización con todos los productos que pidió el cliente, en una sola llamada. Busca antes cada producto para tener su id. El precio siempre es el del catálogo. Devuelve el número de la cotización, sus productos y el total.",
+    },
+    chat_inputs: { items: CHAT_LINES, ...CHAT_CONTACT },
     inputs: {
       product_id: inId("Producto"),
       quantity: { label: "Cantidad", type: "int", required: true, min: 1 },
@@ -2720,6 +2821,35 @@ export const WORKFLOW_ACTION_CATALOG = {
     },
   },
   /**
+   * QUI-1547: the answer of «Responder con IA» is one approved template of the
+   * store, with its variables filled from the chat. Only for that stage: the
+   * chat comes from the request and it counts as the reply of the turn.
+   */
+  "vendix.whatsapp.reply_template": {
+    label: "Responder con una plantilla aprobada",
+    module: "Comunicación",
+    permission: "store:crm_campaigns:send",
+    idempotency: "at_most_once",
+    category: "communication",
+    description:
+      "La IA responde en el chat con una plantilla de WhatsApp aprobada de la tienda y llena sus variables con los datos de la conversación. También sirve con la ventana de 24 h cerrada.",
+    icon: "message-square",
+    kind: "write",
+    node: false,
+    ai: {
+      conversation_only: true,
+      description:
+        "Responde al cliente con una de las plantillas aprobadas de la lista. Escribe en values el texto de cada variable, con las claves que muestra la lista. Es tu respuesta de este turno: no escribas nada más.",
+    },
+    inputs: {
+      template: inText("Plantilla aprobada (su nombre en la lista)", true),
+      language: inText("Idioma de la plantilla (el de la lista)"),
+    },
+    chat_inputs: {
+      values: { label: "Texto de cada variable, por su clave", type: "text", shape: "values" },
+    },
+  },
+  /**
    * QUI-1215: hands the WhatsApp chat that started the request to a person
    * (user, role or group; empty = stays unassigned for the team), leaves the
    * summary as an internal note and stops the AI in that chat until a person
@@ -2791,17 +2921,17 @@ export const WORKFLOW_ACTION_CATALOG = {
     idempotency: "replay_safe",
     category: "sales",
     description:
-      "Busca en los productos activos publicados en la tienda online y devuelve nombre, precio, disponibilidad y variantes. Lo que no está publicado en la tienda online no aparece.",
+      "Busca en todos los productos y servicios activos que la tienda vende, estén o no publicados en la tienda online, y devuelve nombre, precio, disponibilidad y variantes.",
     icon: "search",
     kind: "read",
     node: false,
     ai: {
       description:
-        "Busca productos o servicios publicados en la tienda online por lo que pide el cliente. Devuelve id, nombre, precio de catálogo, si hay disponibilidad y sus variantes. Usa solo estos datos para hablar de precios y stock.",
+        "Busca productos y servicios activos de la tienda por el nombre completo o una parte (no importan tildes, plurales ni el orden). Busca un producto por llamada, con pocas palabras; si no aparece, prueba con otra palabra antes de decir que no hay. Devuelve todos los que coinciden con id, nombre, precio final, si hay disponibilidad y sus variantes; \"more\" dice cuántos faltaron. Ofrece los que coinciden y usa solo estos datos para hablar de precios y stock.",
     },
     inputs: {
       query: inText("Qué busca el cliente", true),
-      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 10 },
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 30 },
     },
   },
   "vendix.customer.orders_status": {
@@ -3060,6 +3190,11 @@ export const WORKFLOW_CHAT_INPUT_GUARDS: Partial<
     quantity: "free",
     product_variant_id: "store",
     notes: "free",
+    items: "store",
+    contact_name: "free",
+    contact_phone: "free",
+    delivery_address: "free",
+    payment_method: "free",
   },
   "vendix.receivable.register_payment": {
     receivable_id: "receivable",
@@ -3093,6 +3228,9 @@ export const WORKFLOW_CHAT_INPUT_GUARDS: Partial<
     quantity: "free",
     product_variant_id: "store",
     notes: "free",
+    items: "store",
+    contact_name: "free",
+    contact_phone: "free",
   },
   "vendix.quotation.convert_to_order": { quotation_id: "quotation" },
   "vendix.order.apply_coupon": { order_id: "order", coupon_code: "store" },
@@ -3145,6 +3283,7 @@ export const WORKFLOW_CHAT_INPUT_GUARDS: Partial<
     language: "store",
     params: "free",
   },
+  "vendix.whatsapp.reply_template": { template: "store", language: "store", values: "free" },
   "vendix.whatsapp.handoff": { summary: "free", customer_message: "free" },
   "vendix.whatsapp.end_turn": { minutes: "free" },
   "vendix.catalog.search_products": { query: "store", limit: "free" },
@@ -3221,10 +3360,16 @@ export interface WorkflowCapability {
   idempotency: WorkflowActionIdempotency;
   plan_feature: string | null;
   inputs: Record<string, WorkflowActionInputSpec>;
+  /** QUI-1547: inputs only the AI of a chat fills. */
+  chat_inputs: Record<string, WorkflowChatInputSpec>;
+  /** QUI-1547: it also runs in a chat without a linked customer. */
+  scope_optional: boolean;
   /** `conversation`: also offered in «Responder con IA» (a chat with a customer). */
   ai: {
     enabled: boolean;
     conversation: boolean;
+    /** True when the tool is only valid in «Responder con IA» (`ai_agent`). */
+    conversation_only: boolean;
     /** How each input is kept to the chat customer (WORKFLOW_CHAT_INPUT_GUARDS). */
     chat_guards: Readonly<Record<string, WorkflowChatGuard>>;
     tool_name: string;
@@ -3254,6 +3399,7 @@ export function workflowCapability(key: string): WorkflowCapability | null {
   const name = key as WorkflowVendixActionName;
   const spec = WORKFLOW_ACTION_CATALOG[name] as WorkflowActionSpec;
   const inputs = spec.inputs as Record<string, WorkflowActionInputSpec>;
+  const chatInputs = spec.chat_inputs ?? {};
   const description = spec.description ?? spec.label;
   const scope = spec.scope ?? "store";
   const scopeInput = scope === "conversation_customer" ? spec.scope_input ?? "customer_id" : null;
@@ -3275,11 +3421,14 @@ export function workflowCapability(key: string): WorkflowCapability | null {
     idempotency: spec.idempotency,
     plan_feature: spec.plan_feature ?? null,
     inputs,
+    chat_inputs: chatInputs,
+    scope_optional: spec.scope_optional === true,
     ai: {
       enabled: spec.ai?.enabled !== false && !needsAssignee,
       conversation:
         spec.ai?.conversation !== false &&
-        inputsWithoutChatGuard(inputs, chatGuards, scopeInput).length === 0,
+        inputsWithoutChatGuard({ ...inputs, ...chatInputs }, chatGuards, scopeInput).length === 0,
+      conversation_only: spec.ai?.conversation_only === true,
       chat_guards: chatGuards,
       tool_name: capabilityToolName(name),
       description: spec.ai?.description ?? description,
@@ -4844,6 +4993,10 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
               type: "integer",
               minimum: 1,
               maximum: WORKFLOW_AGENT_LIMITS.max_replies_cap,
+            },
+            on_close: {
+              description: "QUI-1547: how the AI closes the conversation.",
+              enum: [...WORKFLOW_AGENT_CLOSES],
             },
           },
         },

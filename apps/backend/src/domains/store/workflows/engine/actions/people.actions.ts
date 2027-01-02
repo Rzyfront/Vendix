@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { WorkflowAssigneeDef } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { CustomersService } from '../../../customers/customers.service';
 import { CreateCustomerDto } from '../../../customers/dto/create-customer.dto';
 import { UpdateCustomerDto } from '../../../customers/dto/update-customer.dto';
 import { CustomerCrmService } from '../../../customers/crm/profile/customer-crm.service';
+import { CrmConversationsService } from '../../../customers/crm/conversations/crm-conversations.service';
 import { CrmTasksService } from '../../../customers/crm/tasks/crm-tasks.service';
 import { CreateCrmTaskDto } from '../../../customers/crm/tasks/dto/crm-tasks.dto';
 import { SuppliersService } from '../../../inventory/suppliers/suppliers.service';
@@ -17,14 +18,16 @@ import { ReservationsService } from '../../../reservations/reservations.service'
 import { CreateBookingDto } from '../../../reservations/dto/create-booking.dto';
 import { CancelBookingDto } from '../../../reservations/dto/cancel-booking.dto';
 import { RescheduleBookingDto } from '../../../reservations/dto/reschedule-booking.dto';
-import { startedFromWhatsappChat } from '../../inbound/workflow-whatsapp-conversation';
+import { conversationOfInstance, startedFromWhatsappChat } from '../../inbound/workflow-whatsapp-conversation';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
+import { REPEATED_WITHIN_MS } from './chat-sale.util';
 import {
   WorkflowActionContext,
   WorkflowActionGroup,
   WorkflowActionHandlerMap,
   WorkflowActionInputError,
   WorkflowActionResult,
+  WorkflowNeedsPersonError,
   actionInputs,
   must,
   returnedId,
@@ -52,6 +55,8 @@ function supplierCode(): string {
 /** Vendix actions of the registry (P1.2): clientes, proveedores, empleados, etiquetas, tareas CRM y reservas. */
 @Injectable()
 export class WorkflowPeopleActions implements WorkflowActionGroup {
+  private readonly logger = new Logger(WorkflowPeopleActions.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly assignment: WorkflowAssignmentService,
@@ -61,6 +66,8 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     private readonly employees: EmployeesService,
     private readonly crmTasks: CrmTasksService,
     private readonly reservations: ReservationsService,
+    // QUI-1547: note of the booking made in the chat.
+    @Optional() private readonly conversations?: CrmConversationsService,
   ) {}
 
   readonly handlers: WorkflowActionHandlerMap = {
@@ -248,8 +255,155 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
       ...(variantId !== undefined && { product_variant_id: variantId }),
       notes: notes ?? `Agendada por el flujo ${ctx.instance.reference}`,
     });
+    const conversationId = fromWhatsapp
+      ? await conversationOfInstance(this.prisma.withoutScope() as never, ctx.instance.store_id, ctx.instance.id)
+      : null;
+    if (conversationId) {
+      if (this.prisma.products?.findFirst) {
+        const activeService = await ctx.asPublisher(() =>
+          this.prisma.products.findFirst({
+            where: { id: dto.product_id, store_id: ctx.instance.store_id, state: 'active' },
+            select: { id: true },
+          }),
+        );
+        if (!activeService) {
+          throw new WorkflowActionInputError(
+            `El servicio #${dto.product_id} no está activo en el catálogo de esta tienda.`,
+          );
+        }
+      }
+      const repeated = await ctx.asPublisher(() => this.repeatedBooking(ctx, conversationId, dto));
+      if (repeated) return repeated;
+    }
     const created = await ctx.asPublisher(() => this.reservations.create(dto));
-    return { record_id: returnedId(created, 'Booking service') };
+    const recordId = returnedId(created, 'Booking service');
+    const booking = created as { booking_number?: unknown } | null;
+    // Review r5 (m3): also when a person approved it, so the AI knows it exists.
+    const noted = conversationId
+      ? await ctx.asPublisher(() => this.noteBooking(conversationId, recordId, booking?.booking_number))
+      : false;
+    return {
+      record_id: recordId,
+      // QUI-1547: what the AI of a chat confirms to the customer.
+      receipt: {
+        kind: 'booking',
+        number: booking?.booking_number ?? null,
+        date: dto.date,
+        start_time: startTime,
+      },
+      ...(noted && { noted }),
+    };
+  }
+
+  /** Best effort: the booking already exists, a note never undoes it. */
+  private async noteBooking(conversationId: number, bookingId: number, number: unknown): Promise<boolean> {
+    if (!this.conversations) return false;
+    try {
+      const body = `Se creó la reserva ${typeof number === 'string' && number ? number : `#${bookingId}`} con lo acordado en este chat.`;
+      const ref = { business_ref_type: 'booking' as const, business_ref_id: bookingId };
+      return (await this.conversations.addSystemNote(conversationId, body, ref)) !== null;
+    } catch (e) {
+      this.logger.warn(`Note of booking ${bookingId} failed: ${(e as Error)?.message}`);
+      return false;
+    }
+  }
+
+  /**
+   * QUI-1547 · A booking of this service that the chat already has. The same day
+   * and time is that one: a customer that answers «sí, gracias» must not get a
+   * second. Another day, time, option or professional changes it (review r6 M2):
+   * each booking charges its own order, so nothing is created and a person, or
+   * the tool that reschedules, moves the one that is alive.
+   */
+  private async repeatedBooking(ctx: WorkflowActionContext, conversationId: number, dto: CreateBookingDto): Promise<WorkflowActionResult | null> {
+    const storeId = ctx.instance.store_id;
+    const marks = (await this.prisma.crm_messages.findMany({
+      where: {
+        store_id: storeId,
+        conversation_id: conversationId,
+        business_ref_type: 'booking',
+        business_ref_id: { not: null },
+      },
+      orderBy: { id: 'desc' },
+      select: { business_ref_id: true },
+      take: 20,
+    })) as Array<{ business_ref_id: number | null }>;
+    if (!marks.length) return null;
+    const alive = (await this.prisma.bookings.findMany({
+      where: {
+        store_id: storeId,
+        id: { in: marks.map((mark) => Number(mark.business_ref_id)) },
+        // One day of slack: «today» of the store may still be yesterday in UTC.
+        date: { gte: new Date(new Date(Date.now() - DAY_MS).toISOString().slice(0, 10)) },
+        status: { notIn: ['cancelled', 'no_show', 'completed'] },
+      },
+      orderBy: { id: 'desc' },
+      select: {
+        id: true,
+        booking_number: true,
+        product_id: true,
+        provider_id: true,
+        product_variant_id: true,
+        date: true,
+        start_time: true,
+        created_at: true,
+      },
+    })) as Array<{
+      id: number;
+      booking_number: string;
+      product_id?: number;
+      provider_id: number | null;
+      product_variant_id: number | null;
+      date: Date;
+      start_time: string;
+      created_at?: Date | null;
+    }>;
+    if (!alive.length) return null;
+    const dayOf = (date: Date) => date.toISOString().slice(0, 10);
+    const sameProduct = (booking: { product_id?: number }) =>
+      booking.product_id === undefined || booking.product_id === dto.product_id;
+    const same = alive.find(
+      (booking) =>
+        sameProduct(booking) &&
+        dayOf(booking.date) === dayOf(new Date(dto.date)) &&
+        booking.start_time === dto.start_time &&
+        booking.product_variant_id === (dto.product_variant_id ?? null),
+    );
+    if (!same) {
+      const live =
+        alive.find((booking) => sameProduct(booking)) ??
+        alive.find(
+          (booking) =>
+            booking.created_at && Date.now() - new Date(booking.created_at).getTime() <= REPEATED_WITHIN_MS,
+        );
+      if (!live) return null;
+      const otherService = live.product_id !== undefined && live.product_id !== dto.product_id;
+      throw new WorkflowNeedsPersonError(
+        otherService
+          ? `en este chat ya existe la reserva reciente ${live.booking_number} para el ${dayOf(live.date)} a las ${live.start_time}, ` +
+              `y ahora pide otro servicio. No se creó otra: una persona de la tienda debe confirmar si la reemplaza o si es aparte.`
+          : `en este chat ya existe la reserva ${live.booking_number} de ese servicio para el ${dayOf(live.date)} a las ${live.start_time}, ` +
+              `y ahora pide el ${dayOf(new Date(dto.date))} a las ${dto.start_time}. No se creó otra: una persona de la tienda debe mover la que ya existe o confirmar que es aparte.`,
+      );
+    }
+    if (dto.provider_id !== undefined && same.provider_id !== dto.provider_id) {
+      throw new WorkflowNeedsPersonError(
+        `en este chat ya existe la reserva ${same.booking_number} para ese servicio y esa hora, con otra persona que atiende. ` +
+          'Una persona de la tienda debe revisar si es otra o si se corrige la que ya existe.',
+      );
+    }
+    return {
+      record_id: same.id,
+      receipt: {
+        kind: 'booking',
+        number: same.booking_number,
+        date: dto.date,
+        start_time: dto.start_time,
+        already_created: true,
+        message: 'Ya existía: no se creó otra. Si el cliente quiere una más a la misma hora, pasa el chat a una persona.',
+      },
+      noted: true,
+    };
   }
 
   private async confirmBooking(

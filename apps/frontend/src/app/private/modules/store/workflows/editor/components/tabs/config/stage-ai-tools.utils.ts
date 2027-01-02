@@ -1,13 +1,17 @@
 import {
+  WORKFLOW_AGENT_CLOSE_TOOLS,
   WORKFLOW_AI_TOOL_CAPABILITIES,
   WORKFLOW_AI_TOOL_DEFAULT_MODE,
   WORKFLOW_CAPABILITY_CATEGORIES,
   WORKFLOW_LIMITS,
+  WorkflowAgentClose,
+  WorkflowAgentDef,
   WorkflowAiDef,
   WorkflowAiToolDef,
   WorkflowAiToolMode,
   WorkflowAssigneeDef,
   WorkflowCapability,
+  closeLeavesOut,
   workflowCapability,
 } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 
@@ -62,6 +66,7 @@ export interface AiToolsContext {
  */
 export function offersTool(capability: WorkflowCapability, context: AiToolsContext = {}): boolean {
   if (context.conversation && !capability.ai.conversation) return false;
+  if (capability.ai.conversation_only && !context.conversation) return false;
   const chatCustomerRead = capability.kind === 'read' && capability.scope_input !== null;
   return capability.ai.enabled && (!chatCustomerRead || context.conversation === true);
 }
@@ -235,3 +240,68 @@ export function withToolAssignee<T extends AiToolsHolder>(
   };
 }
 
+/** QUI-1547 · «Al terminar»: how «Responder con IA» closes the conversation. */
+export const AGENT_CLOSE_OPTIONS: readonly { value: WorkflowAgentClose | 'rules'; label: string; hint: string }[] = [
+  {
+    value: 'rules',
+    label: 'Según mis reglas',
+    hint: 'La IA sigue solo lo que escribiste en las reglas. Si dice que hizo algo que no hizo, no se envía: lo corrige o pasa el chat a una persona.',
+  },
+  {
+    value: 'handoff',
+    label: 'Organizar los datos y pasar a una persona',
+    hint: 'La IA pide lo que falta y deja el chat a una persona con el resumen en una nota interna. No crea nada.',
+  },
+  {
+    value: 'order',
+    label: 'Crear el pedido',
+    hint: 'La IA crea la orden con sus productos y la confirma. Si no se puede crear, pasa el chat a una persona.',
+  },
+  {
+    value: 'booking',
+    label: 'Crear la reserva',
+    hint: 'La IA agenda el servicio y lo confirma. Si no se puede crear, pasa el chat a una persona.',
+  },
+  {
+    value: 'quotation',
+    label: 'Crear la cotización',
+    hint: 'La IA crea la cotización y dice el total. Si no se puede crear, pasa el chat a una persona.',
+  },
+];
+
+/** Tools each way of closing needs, besides the hand-off. */
+const CLOSE_HELPERS: Partial<Record<WorkflowAgentClose, readonly string[]>> = {
+  order: ['vendix.catalog.search_products'],
+  // A booking always has its customer: the AI registers the one that is new.
+  booking: ['vendix.catalog.search_products', 'vendix.customer.create'],
+  quotation: ['vendix.catalog.search_products'],
+};
+
+/** Calls a turn needs to look up several products and still create what closes the chat. */
+const CLOSE_TOOL_CALLS = 10;
+
+/**
+ * Chooses how the AI closes and turns on the tools it needs. One that was off
+ * (or missing) gets «La usa sola»; one the person already set to «Pide
+ * permiso» stays so, except the hand-off, which never waits. What creates
+ * something else is turned off. A way that creates something raises the call cap,
+ * unless the person already wrote one.
+ */
+export function withAgentClose(agent: WorkflowAgentDef, close: WorkflowAgentClose | undefined): WorkflowAgentDef {
+  const { on_close: _previous, ...rest } = agent;
+  if (!close) return rest;
+  const handoff = WORKFLOW_AGENT_CLOSE_TOOLS.handoff;
+  const needed = [WORKFLOW_AGENT_CLOSE_TOOLS[close], handoff, ...(CLOSE_HELPERS[close] ?? [])];
+  let tools: WorkflowAiToolDef[] = (agent.tools ?? []).map((t) =>
+    closeLeavesOut(close, t.capability) ? { ...t, mode: 'off' } : t,
+  );
+  for (const capability of new Set<string>(needed)) {
+    const current = tools.find((t) => t.capability === capability);
+    if (!current) tools = [...tools, { capability, mode: 'auto' }];
+    else if (current.mode === 'off' || (capability === handoff && current.mode === 'ask')) {
+      tools = tools.map((t) => (t === current ? { ...t, mode: 'auto' } : t));
+    }
+  }
+  const creates = close !== 'handoff' && agent.max_tool_calls === undefined;
+  return { ...rest, tools, on_close: close, ...(creates && { max_tool_calls: CLOSE_TOOL_CALLS }) };
+}

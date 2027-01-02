@@ -6,7 +6,7 @@ import { CreateQuotationDto } from '../../../quotations/dto/create-quotation.dto
 import { CreatePaymentLinkDto } from '../../../payment-links/dto/create-payment-link.dto';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../../orders/shared/refund-cancelled-lines.util';
 import { WorkflowSalesActions } from './sales.actions';
-import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
+import { WorkflowActionContext, WorkflowActionInputError, WorkflowNeedsPersonError } from './workflow-action.types';
 
 const PERMISSIONS = ['store:orders:create', 'store:accounts_receivable:payment'];
 
@@ -129,6 +129,319 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
     prisma.workflow_instance_events.findFirst.mockImplementation(async ({ where }) =>
       where.instance_id === id ? CHAT_EVENT : null,
     );
+
+  describe('QUI-1547: the order and the quotation of a WhatsApp chat', () => {
+    const row = (id: number, name: string, over: Record<string, unknown> = {}) => ({
+      id,
+      name,
+      base_price: '10000',
+      product_type: 'physical',
+      requires_booking: false,
+      pricing_type: 'unit',
+      price_unit_quantity: 1,
+      is_on_sale: false,
+      sale_price: null,
+      service_pricing_type: null,
+      service_duration_minutes: null,
+      product_tax_assignments: [],
+      product_variants: [],
+      stock_levels: [],
+      ...over,
+    });
+    const conversations = { addSystemNote: jest.fn() };
+    const ITEMS = [
+      { product_id: 7, quantity: 2, notes: 'sin cebolla' },
+      { product_id: 8, quantity: 1 },
+    ];
+    let marks: unknown[];
+    let groups: unknown[];
+    const productOptions = { isEnabled: jest.fn(), applicableForProduct: jest.fn() };
+
+    beforeEach(() => {
+      fromChat(9);
+      marks = [];
+      groups = [];
+      productOptions.isEnabled.mockResolvedValue(true);
+      productOptions.applicableForProduct.mockImplementation(async (_store: number, id: number) => (id === 7 ? groups : []));
+      const catalog = [
+        row(7, 'Hamburguesa', { product_type: 'prepared' }),
+        row(8, 'Gaseosa', { base_price: '3000' }),
+        row(9, 'Corte', { requires_booking: true }),
+        row(10, 'Queso', { pricing_type: 'weight' }),
+        row(11, 'Camiseta', { product_variants: [{ id: 70, name: 'M', sku: 'M' }, { id: 71, name: 'L', sku: 'L' }] }),
+      ];
+      prisma.products.findMany = jest.fn(async ({ where }: any) => catalog.filter((p) => where.id.in.includes(p.id)));
+      prisma.crm_conversations = {
+        findFirst: jest.fn(async () => ({ contact_name: 'Ana WA', contact_address: '+573001112233' })),
+      };
+      prisma.crm_messages = { findMany: jest.fn(async () => marks) };
+      prisma.orders.findMany = jest.fn(async () => [
+        {
+          id: 700,
+          order_number: 'ORD-700',
+          grand_total: '23000',
+          notes: 'Entrega: Domicilio\nDirección: Calle 10 # 5-20\nContacto: Ana WA · +573001112233\nMedio de pago: Nequi',
+          internal_notes: null,
+          order_items: [
+            { product_id: 8, product_variant_id: null, quantity: '1', notes: null },
+            { product_id: 7, product_variant_id: null, quantity: '2', notes: 'Sin cebolla' },
+          ],
+        },
+      ]);
+      orders.create.mockResolvedValue({ id: 801, order_number: 'ORD-801', grand_total: '23000' });
+      quotations.create.mockResolvedValue({ id: 601, quotation_number: 'COT-601', grand_total: '23000' });
+      conversations.addSystemNote.mockResolvedValue(1);
+      actions = new WorkflowSalesActions(
+        prisma as never,
+        orders as never,
+        receivables as never,
+        quotations as never,
+        paymentLinks as never,
+        undefined,
+        conversations as never,
+        productOptions as never,
+      );
+    });
+
+    it('creates one real order with every product, the contact, the delivery and the payment', async () => {
+      const result = await run('vendix.order.create', {
+        items: ITEMS,
+        contact_name: 'Ana Ríos',
+        delivery_type: 'home_delivery',
+        delivery_address: 'Calle 10 # 5-20, barrio Centro',
+        payment_method: 'Nequi',
+      });
+      expect(orders.create).toHaveBeenCalledTimes(1);
+      // DINERO (review r12 m1): nobody charged it, so who delivers it collects it.
+      expect(orders.create.mock.calls[0][2]).toEqual({ enforcePriceOverridePermission: true, created_by_flow: true, unpaid_delivery: true, delivery_address: 'Calle 10 # 5-20, barrio Centro' });
+      const dto = orders.create.mock.calls[0][0];
+      expect(dto).toMatchObject({
+        channel: 'whatsapp',
+        customer_alias: 'Ana Ríos',
+        delivery_type: 'home_delivery',
+        subtotal: 23000,
+        total_amount: 23000,
+      });
+      expect(dto.items).toEqual([
+        expect.objectContaining({ product_id: 7, quantity: 2, unit_price: 10000, total_price: 20000, notes: 'sin cebolla', product_type: 'prepared' }),
+        expect.objectContaining({ product_id: 8, quantity: 1, unit_price: 3000, total_price: 3000 }),
+      ]);
+      expect(dto.notes).toContain('Dirección: Calle 10 # 5-20, barrio Centro');
+      expect(dto.notes).toContain('Contacto: Ana Ríos · +573001112233');
+      expect(dto.notes).toContain('Medio de pago: Nequi');
+      // What the AI confirms is what was saved.
+      expect(result).toMatchObject({
+        record_id: 801,
+        noted: true,
+        receipt: { kind: 'order', number: 'ORD-801', total: 23000, shipping_included: false },
+      });
+      expect(conversations.addSystemNote).toHaveBeenCalledWith(31, expect.stringContaining('ORD-801'), {
+        business_ref_type: 'order',
+        business_ref_id: 801,
+      });
+    });
+
+    it('the same order a moment later is the one already created, never a second one', async () => {
+      marks = [{ business_ref_id: 700 }];
+      await expect(run('vendix.order.create', { items: ITEMS })).resolves.toMatchObject({
+        record_id: 700,
+        receipt: { number: 'ORD-700', already_created: true },
+      });
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['more units', [{ product_id: 7, quantity: 3, notes: 'sin cebolla' }, ITEMS[1]]],
+      ['fewer units', [{ product_id: 7, quantity: 1, notes: 'sin cebolla' }, ITEMS[1]]],
+      ['one product more', [...ITEMS, { product_id: 11, product_variant_id: 70, quantity: 1 }]],
+      ['one product less', [ITEMS[0]]],
+      ['only the product to add', [{ product_id: 11, product_variant_id: 70, quantity: 1 }]],
+    ])('%s right after the order was created: a person corrects it, never a second order (review r3 M1)', async (_name, items) => {
+      marks = [{ business_ref_id: 700 }];
+      const failed = run('vendix.order.create', { items });
+      await expect(failed).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+      await expect(failed).rejects.toThrow('ORD-700');
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it('with the first order cancelled the new one is created', async () => {
+      marks = [{ business_ref_id: 700 }];
+      prisma.orders.findMany.mockResolvedValue([]);
+      await expect(run('vendix.order.create', { items: [ITEMS[1]] })).resolves.toMatchObject({ record_id: 801 });
+    });
+
+    it('a quotation that corrects the last one goes to a person; one of other products is created (review r3 M1)', async () => {
+      marks = [{ business_ref_id: 600 }];
+      prisma.quotations = {
+        findMany: jest.fn(async () => [
+          {
+            id: 600,
+            quotation_number: 'COT-600',
+            grand_total: '20000',
+            notes: null,
+            internal_notes: null,
+            quotation_items: [{ product_id: 7, product_variant_id: null, quantity: 2, notes: null }],
+          },
+        ]),
+      };
+      for (const items of [[{ product_id: 7, quantity: 3 }], [{ product_id: 7, quantity: 1 }], ITEMS]) {
+        await expect(run('vendix.quotation.create', { items })).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+      }
+      expect(quotations.create).not.toHaveBeenCalled();
+      await expect(run('vendix.quotation.create', { items: [ITEMS[1]] })).resolves.toMatchObject({ record_id: 601 });
+    });
+
+    it('the same data written another way is still the same order', async () => {
+      marks = [{ business_ref_id: 700 }];
+      await expect(
+        run('vendix.order.create', {
+          items: ITEMS,
+          contact_name: 'ana wa',
+          contact_phone: '300 111 2233',
+          delivery_address: 'calle 10 #5-20',
+          payment_method: 'nequi',
+        }),
+      ).resolves.toMatchObject({ record_id: 700 });
+    });
+
+    it.each([
+      ['another address', { items: ITEMS, delivery_address: 'Calle 9' }, /dirección/],
+      ['another contact', { items: ITEMS, contact_name: 'Luis' }, /contacto/],
+      ['another phone', { items: ITEMS, contact_phone: '3009998877' }, /contacto/],
+      ['another payment', { items: ITEMS, payment_method: 'Efectivo' }, /medio de pago/],
+      ['picking it up', { items: ITEMS, delivery_type: 'pickup' }, /entrega/],
+      ['a new note', { items: ITEMS, notes: 'para mi vecino' }, /nota/],
+      ['another note of a product', { items: [{ ...ITEMS[0], notes: 'con cebolla' }, ITEMS[1]] }, /notas de los productos/],
+    ])('the same products with %s: a person decides, never «done» (review r2 M3)', async (_name, map, message) => {
+      marks = [{ business_ref_id: 700 }];
+      const failed = run('vendix.order.create', map);
+      await expect(failed).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+      await expect(failed).rejects.toThrow(message);
+      await expect(failed).rejects.toThrow('ORD-700');
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a product that is not active', { items: [{ product_id: 99, quantity: 1 }] }, /99/],
+      ['a service that is booked', { items: [{ product_id: 9, quantity: 1 }] }, /agenda/],
+      ['a product sold by weight', { items: [{ product_id: 10, quantity: 1 }] }, /peso/],
+      ['a product without its variant', { items: [{ product_id: 11, quantity: 1 }] }, /70 = M; 71 = L/],
+      ['a delivery without address', { items: ITEMS, delivery_type: 'home_delivery' }, /dirección/],
+    ])('refuses %s and creates nothing', async (_name, map, message) => {
+      const failed = run('vendix.order.create', map);
+      await expect(failed).rejects.toBeInstanceOf(WorkflowActionInputError);
+      await expect(failed).rejects.toThrow(message);
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it('a product sold by weight needs a person: the AI cannot fix it by asking', async () => {
+      await expect(run('vendix.order.create', { items: [{ product_id: 10, quantity: 1 }] })).rejects.toBeInstanceOf(
+        WorkflowNeedsPersonError,
+      );
+    });
+
+    describe('options of a product (never created for less than it costs)', () => {
+      const group = (over: Record<string, unknown> = {}) => ({
+        name: 'Adiciones',
+        is_required: false,
+        min_select: 0,
+        options: [
+          { name: 'Tocineta', price_delta: '4000' },
+          { name: 'Salsa de la casa', price_delta: '0' },
+        ],
+        ...over,
+      });
+      const order = (notes?: string, extra: Record<string, unknown> = {}) =>
+        run('vendix.order.create', { items: [{ product_id: 7, quantity: 1, ...(notes && { notes }) }], ...extra });
+
+      it.each([
+        ['a mandatory choice', { name: 'Bebida', is_required: true }, undefined, {}, /Bebida/],
+        ['a minimum to choose', { name: 'Bebida', min_select: 1 }, undefined, {}, /Bebida/],
+        ['an addition with a price', {}, 'con adición de tocineta', {}, /Tocineta/],
+        ['the addition in the general note', {}, undefined, { notes: 'una con tocinetas' }, /Tocineta/],
+      ])('%s goes to a person', async (_name, over, notes, extra, message) => {
+        groups = [group(over)];
+        const failed = order(notes, extra);
+        await expect(failed).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+        await expect(failed).rejects.toThrow(message);
+        expect(orders.create).not.toHaveBeenCalled();
+      });
+
+      it.each([undefined, 'sin tocineta', 'con salsa de la casa', 'bien cocida'])('«%s» costs nothing more: it is created', async (notes) => {
+        groups = [group()];
+        await expect(order(notes)).resolves.toMatchObject({ record_id: 801 });
+      });
+
+      it('a store that does not use options sells it as it is', async () => {
+        groups = [group({ is_required: true })];
+        productOptions.isEnabled.mockResolvedValue(false);
+        await expect(order()).resolves.toMatchObject({ record_id: 801 });
+      });
+
+      it('the quotation follows the same rule', async () => {
+        groups = [group()];
+        await expect(
+          run('vendix.quotation.create', { items: [{ product_id: 7, quantity: 1, notes: 'con tocineta' }] }),
+        ).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+        expect(quotations.create).not.toHaveBeenCalled();
+      });
+    });
+
+    it('the same quotation a moment later is the one already created', async () => {
+      marks = [{ business_ref_id: 600 }];
+      prisma.quotations = {
+        findMany: jest.fn(async () => [
+          {
+            id: 600,
+            quotation_number: 'COT-600',
+            grand_total: '23000',
+            quotation_items: [
+              { product_id: 7, product_variant_id: null, quantity: 2, notes: 'sin cebolla' },
+              { product_id: 8, product_variant_id: null, quantity: 1, notes: null },
+            ],
+          },
+        ]),
+      };
+      await expect(run('vendix.quotation.create', { items: ITEMS })).resolves.toMatchObject({
+        record_id: 600,
+        receipt: { kind: 'quotation', number: 'COT-600', already_created: true },
+      });
+      expect(quotations.create).not.toHaveBeenCalled();
+    });
+
+    it('the same quotation with another note goes to a person', async () => {
+      marks = [{ business_ref_id: 600 }];
+      prisma.quotations = {
+        findMany: jest.fn(async () => [
+          {
+            id: 600,
+            quotation_number: 'COT-600',
+            grand_total: '20000',
+            notes: 'Contacto: Ana WA · +573001112233',
+            internal_notes: null,
+            quotation_items: [{ product_id: 7, product_variant_id: null, quantity: 2, notes: null }],
+          },
+        ]),
+      };
+      await expect(
+        run('vendix.quotation.create', { items: [{ product_id: 7, quantity: 2 }], notes: 'para el sábado' }),
+      ).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+      expect(quotations.create).not.toHaveBeenCalled();
+    });
+
+    it('creates the quotation with every product', async () => {
+      await expect(run('vendix.quotation.create', { items: ITEMS })).resolves.toMatchObject({
+        record_id: 601,
+        receipt: { kind: 'quotation', number: 'COT-601', total: 23000 },
+      });
+      expect(quotations.create.mock.calls[0][0].items).toHaveLength(2);
+    });
+
+    it('a note that fails does not undo the order', async () => {
+      conversations.addSystemNote.mockRejectedValue(new Error('x'));
+      await expect(run('vendix.order.create', { items: ITEMS })).resolves.toMatchObject({ record_id: 801, noted: false });
+    });
+  });
 
   describe('vendix.order.create (Vender)', () => {
     it('QUI-1533: inside a WhatsApp chat, the order and the quotation come from WhatsApp', async () => {

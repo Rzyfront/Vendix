@@ -8,6 +8,7 @@ import {
   WORKFLOW_EVENT_TOKENS,
   WORKFLOW_SCHEMA_V1,
   WORKFLOW_VENDIX_ACTIONS,
+  WorkflowDefinitionV1,
   capabilityFormFields,
   capabilityOfToolName,
   capabilityToolName,
@@ -249,9 +250,63 @@ describe('QUI-1225 validator — tools of the AI step', () => {
     expect(validateWorkflowDefinition(d).errors.map((e) => e.path).join()).toContain('stages[1].ai.tools');
   });
 
-  it('QUI-1215 r2 H8: «Buscar productos» says it only sees the online store catalog (owner and AI)', () => {
+  it('QUI-1547: «Buscar productos» says it sees every active product, online or not (owner and AI)', () => {
     const cap = workflowCapability('vendix.catalog.search_products')!;
-    expect(cap.description).toContain('tienda online');
-    expect(cap.ai.description).toContain('tienda online');
+    expect(cap.description).toMatch(/activos/);
+    expect(cap.ai.description).toMatch(/productos y servicios activos/);
+  });
+
+  describe('QUI-1547: «Al terminar» of «Responder con IA»', () => {
+    const agentFlow = (agent: Record<string, unknown>) =>
+      ({
+        schema: 'vendix.workflow/v1',
+        key: 'wa',
+        name: 'WA',
+        fields: [],
+        triggers: [{ kind: 'event', event: 'whatsapp.message_received' }],
+        stages: [
+          {
+            key: 'responder',
+            name: 'Responder',
+            type: 'ai_agent',
+            start: true,
+            agent: { rules: 'Atiende.', ...agent },
+            transitions: [{ to: 'fin', on: 'replied' }],
+          },
+          { key: 'fin', name: 'Fin', type: 'end', outcome: 'completed' },
+        ],
+      }) as unknown as WorkflowDefinitionV1;
+    const closeErrors = (agent: Record<string, unknown>) =>
+      validateWorkflowDefinition(agentFlow(agent))
+        .errors.filter((e) => e.path.includes('on_close'))
+        .map((e) => e.message);
+    const auto = (...keys: string[]) => keys.map((capability) => ({ capability, mode: 'auto' }));
+
+    it('is optional, and each way needs its tool and the hand-off on', () => {
+      expect(closeErrors({})).toEqual([]);
+      expect(closeErrors({ on_close: 'handoff', tools: auto('vendix.whatsapp.handoff') })).toEqual([]);
+      expect(closeErrors({ on_close: 'order', tools: auto('vendix.order.create', 'vendix.whatsapp.handoff') })).toEqual([]);
+      expect(closeErrors({ on_close: 'order', tools: auto('vendix.order.create') })).toHaveLength(1);
+      expect(closeErrors({ on_close: 'booking', tools: [] })).toHaveLength(2);
+      expect(closeErrors({ on_close: 'otra', tools: [] })).toHaveLength(1);
+    });
+
+    it('what creates something else must be off', () => {
+      const left = (mode: string) => [
+        ...auto('vendix.whatsapp.handoff'),
+        { capability: 'vendix.order.create', mode },
+      ];
+      expect(closeErrors({ on_close: 'handoff', tools: left('auto') })).toEqual([expect.stringContaining('«Vender»')]);
+      expect(closeErrors({ on_close: 'handoff', tools: left('off') })).toEqual([]);
+      expect(closeErrors({ tools: left('auto') })).toEqual([]);
+    });
+
+    it('the hand-off cannot wait for a person: it is the way out when nothing could be created', () => {
+      const tools = [
+        { capability: 'vendix.quotation.create', mode: 'ask' },
+        { capability: 'vendix.whatsapp.handoff', mode: 'ask' },
+      ];
+      expect(closeErrors({ on_close: 'quotation', tools })).toEqual([expect.stringContaining('sin pedir permiso')]);
+    });
   });
 });

@@ -306,6 +306,20 @@ export class CrmAgentStateService {
     });
   }
 
+  /** Counts a reply a person approved: it already left, whatever the cap says. */
+  async countReply(storeId: number, conversationId: number, cap?: number): Promise<void> {
+    await this.ensure(storeId, conversationId);
+    const limit = cap !== undefined ? Math.max(1, Math.min(CRM_AGENT_MAX_REPLIES_CAP, Math.floor(cap))) : undefined;
+    await this.db.crm_conversation_agent_state.updateMany({
+      where: { store_id: storeId, conversation_id: conversationId },
+      data: {
+        replies_count: { increment: 1 },
+        ...(limit !== undefined ? { replies_cap: limit } : {}),
+        row_version: { increment: 1 },
+      },
+    });
+  }
+
   /** A person (or a keyword of the customer) stops the AI in the chat. */
   async pause(
     storeId: number,

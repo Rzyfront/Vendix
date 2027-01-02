@@ -2,7 +2,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { WorkflowInstanceRow } from '../workflow-engine.types';
 import { WorkflowPeopleActions } from './people.actions';
 import { WorkflowVendixActionName } from '@common/workflows/contract';
-import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
+import { WorkflowActionContext, WorkflowActionInputError, WorkflowNeedsPersonError } from './workflow-action.types';
 
 type Seen = { user_id?: number; store_id?: number; permissions?: string[] };
 
@@ -40,6 +40,7 @@ describe('WorkflowPeopleActions', () => {
   const employees = { create: svc(31), update: svc(32) };
   const crmTasks = { create: svc(77) };
   const reservations = { confirm: svc(41), create: svc(42), cancel: svc(43), reschedule: svc(44) };
+  const conversations = { addSystemNote: jest.fn().mockResolvedValue(900) };
   let actions: WorkflowPeopleActions;
 
   const run = (
@@ -88,6 +89,7 @@ describe('WorkflowPeopleActions', () => {
       employees as never,
       crmTasks as never,
       reservations as never,
+      conversations as never,
     );
   });
 
@@ -303,7 +305,11 @@ describe('WorkflowPeopleActions', () => {
         customer_id: '12',
         provider_id: '3',
       });
-      expect(result).toEqual({ record_id: 42 });
+      expect(result).toEqual({
+        record_id: 42,
+        // QUI-1547: what the AI of a chat confirms.
+        receipt: { kind: 'booking', number: null, date: '2026-12-20', start_time: '09:30' },
+      });
       expect(reservations.create).toHaveBeenCalledTimes(1);
       expect({ ...reservations.create.mock.calls[0][0] }).toEqual({
         product_id: 8,
@@ -321,6 +327,99 @@ describe('WorkflowPeopleActions', () => {
       prisma.workflow_instance_events.findFirst.mockResolvedValueOnce({ payload: { conversation_id: 31 } });
       await run('vendix.booking.create', { product_id: '8', date: '2026-12-20', start_time: '09:30', end_time: '10:30' });
       expect(reservations.create.mock.calls[0][0]).toMatchObject({ channel: 'whatsapp' });
+    });
+
+    it('QUI-1547 (revisión r5 m3): la reserva creada en un chat queda marcada en él', async () => {
+      const inChat = { payload: { conversation_id: 31 } };
+      const map = { product_id: '8', date: '2026-12-20', start_time: '09:30', end_time: '10:30' };
+      prisma.crm_messages = { findMany: jest.fn().mockResolvedValue([]) };
+      prisma.workflow_instance_events.findFirst.mockResolvedValueOnce(inChat).mockResolvedValueOnce(inChat);
+      await expect(run('vendix.booking.create', map)).resolves.toMatchObject({ record_id: 42, noted: true });
+      expect(conversations.addSystemNote).toHaveBeenCalledWith(31, expect.stringContaining('#42'), {
+        business_ref_type: 'booking',
+        business_ref_id: 42,
+      });
+      // The note never undoes the booking.
+      conversations.addSystemNote.mockRejectedValueOnce(new Error('x'));
+      prisma.workflow_instance_events.findFirst.mockResolvedValueOnce(inChat).mockResolvedValueOnce(inChat);
+      const unnoted = await run('vendix.booking.create', map);
+      expect(unnoted.record_id).toBe(42);
+      expect(unnoted.noted).toBeUndefined();
+    });
+
+    describe('QUI-1547: la misma reserva repetida en el chat (revisión r3)', () => {
+      const map = { product_id: '8', date: '2026-12-20', start_time: '09:30', end_time: '10:30', provider_id: '3' };
+      const existing = (...rows: Array<Record<string, unknown>>) => {
+        prisma.workflow_instance_events.findFirst
+          .mockResolvedValueOnce({ payload: { conversation_id: 31 } })
+          .mockResolvedValueOnce({ payload: { conversation_id: 31 } });
+        prisma.crm_messages = { findMany: jest.fn().mockResolvedValue([{ business_ref_id: 50 }]) };
+        prisma.bookings = {
+          findMany: jest.fn().mockResolvedValue(
+            rows.map((over) => ({
+              id: 50,
+              booking_number: 'BKG-50',
+              product_id: 8,
+              provider_id: 3,
+              product_variant_id: null,
+              date: new Date('2026-12-20'),
+              start_time: '09:30',
+              created_at: new Date(),
+              ...over,
+            })),
+          ),
+        };
+      };
+
+      it('devuelve la que ya existe y no crea otra', async () => {
+        existing({});
+        await expect(run('vendix.booking.create', map)).resolves.toMatchObject({
+          record_id: 50,
+          noted: true,
+          receipt: { kind: 'booking', number: 'BKG-50', already_created: true },
+        });
+        expect(prisma.bookings.findMany.mock.calls[0][0].where).toMatchObject({
+          store_id: 1,
+          id: { in: [50] },
+          status: { notIn: ['cancelled', 'no_show', 'completed'] },
+        });
+        expect(reservations.create).not.toHaveBeenCalled();
+      });
+
+      // Revisión r6 (M2): las horas no se cruzan, así que la agenda no lo evita.
+      it.each([
+        ['otra hora que no se cruza', { start_time: '15:00' }],
+        ['otro día', { date: new Date('2026-12-22') }],
+        ['otra variante', { product_variant_id: 4 }],
+        ['otro servicio recién agendado (r21 m10)', { product_id: 99 }],
+      ])('mover la cita (%s) no crea una segunda reserva: decide una persona', async (_name, over) => {
+        existing(over);
+        const moved = run('vendix.booking.create', map);
+        await expect(moved).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+        await expect(moved).rejects.toThrow('BKG-50');
+        expect(reservations.create).not.toHaveBeenCalled();
+      });
+
+      it('con otro profesional (incluso cuando la reserva no tenía) decide una persona', async () => {
+        existing({ provider_id: 4 });
+        await expect(run('vendix.booking.create', map)).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+        existing({ provider_id: null });
+        await expect(run('vendix.booking.create', map)).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+        expect(reservations.create).not.toHaveBeenCalled();
+      });
+
+      it('rechaza un servicio inactivo en chat de WhatsApp (r21 m10)', async () => {
+        existing();
+        prisma.products = { findFirst: jest.fn().mockResolvedValue(null) };
+        await expect(run('vendix.booking.create', map)).rejects.toBeInstanceOf(WorkflowActionInputError);
+        expect(reservations.create).not.toHaveBeenCalled();
+        delete prisma.products;
+      });
+
+      it('sin una reserva viva de ese servicio sí se reserva', async () => {
+        existing();
+        await expect(run('vendix.booking.create', map)).resolves.toMatchObject({ record_id: 42 });
+      });
     });
 
     it('QUI-1225: una hora mal escrita o una fecha vacía fallan sin llamar al servicio', async () => {

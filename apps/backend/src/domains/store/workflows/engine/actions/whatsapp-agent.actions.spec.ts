@@ -164,7 +164,9 @@ describe('QUI-1215 · WhatsApp agent actions', () => {
         ),
       ).resolves.toEqual({ record_id: CONVERSATION });
       expect(queueDown.agentState.handOff).toHaveBeenCalled();
-      expect(queueDown.conversations.addSystemNote).toHaveBeenCalledTimes(1);
+      // QUI-1547: the person learns that the customer was not told.
+      expect(queueDown.conversations.addSystemNote).toHaveBeenCalledTimes(2);
+      expect(queueDown.conversations.addSystemNote).toHaveBeenLastCalledWith(CONVERSATION, expect.stringContaining('no se pudo enviar'));
 
       // The assignment fails (person no longer active): the AI is already quiet.
       const broken = setup({ candidates: [7] });

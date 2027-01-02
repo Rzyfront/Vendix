@@ -21,6 +21,7 @@ import {
   CrmConversationsQueryDto,
   CrmMessagesQueryDto,
   SendCrmMessageDto,
+  CrmTemplateDto,
 } from './dto/crm-conversations.dto';
 import { isActiveStoreStaff } from '../shared/crm-access';
 import { CRM_CAPTIONLESS_TYPES, CRM_CAPTION_MAX_LENGTH, resolveOutboundMedia } from './crm-message-attachments';
@@ -40,6 +41,7 @@ import {
   resolveInboxViewer,
 } from './crm-inbox-viewer';
 import { campaignSenders, type CampaignSender } from '../campaigns/campaign-senders';
+import { optedOutWhileWaiting } from '../contact-link/link-conversation';
 import {
   CrmAgentStateService,
   CrmAgentStateView,
@@ -450,13 +452,71 @@ export class CrmConversationsService {
     body: string,
     sender: CrmAutomaticSender,
   ): Promise<number | null> {
-    const text = body.trim();
+    return this.queueAutomatic(conversationId, { body }, sender);
+  }
+
+  /**
+   * QUI-1547 · An approved template as the answer of the AI of a flow. Checked
+   * like the ones a person sends from the inbox (approved, active, connected
+   * channel, every variable filled), so it throws the same readable errors. A
+   * template also goes out with the 24-hour window closed.
+   */
+  async sendAutomaticTemplate(
+    conversationId: number,
+    template: CrmTemplateDto,
+    sender: CrmAutomaticSender,
+  ): Promise<number | null> {
+    const variables = await resolveInboxTemplate(this.prisma, this.s3, template);
+    const conversation = await this.prisma.crm_conversations.findFirst({
+      where: { id: conversationId },
+      select: { id: true, store_id: true, channel: true, customer_id: true, contact_address: true },
+    });
+    if (!conversation || conversation.channel !== 'whatsapp') return null;
+    const isMarketing = await isAdvertisingMessage(this.prisma, {
+      store_id: conversation.store_id,
+      channel: 'whatsapp',
+      campaign_id: null,
+      template_name: template.name,
+      template_language: template.language,
+    });
+    if (isMarketing) {
+      const optedOut = await optedOutWhileWaiting(this.prisma as never, {
+        store_id: conversation.store_id,
+        conversation_id: conversation.id,
+        address: conversation.contact_address,
+        customer_ids: [conversation.customer_id],
+        since: new Date(0),
+      });
+      if (optedOut) {
+        throw new VendixHttpException(
+          ErrorCodes.CRM_INBOX_010,
+          'Este contacto pidió no recibir mensajes de publicidad por WhatsApp.',
+        );
+      }
+    }
+    return this.queueAutomatic(
+      conversationId,
+      { template: { name: template.name, language: template.language, variables } },
+      sender,
+    );
+  }
+
+  private async queueAutomatic(
+    conversationId: number,
+    content: {
+      body?: string;
+      template?: { name: string; language: string; variables: Prisma.InputJsonValue };
+    },
+    sender: CrmAutomaticSender,
+  ): Promise<number | null> {
+    const text = content.body?.trim() ?? '';
+    const { template } = content;
     const conversation = await this.prisma.crm_conversations.findFirst({
       where: { id: conversationId },
       include: CONVERSATION_INCLUDE,
     });
-    if (!conversation || conversation.channel !== 'whatsapp' || !text) return null;
-    if (!this.messaging.isWindowOpen(conversation.last_inbound_at)) return null;
+    if (!conversation || conversation.channel !== 'whatsapp' || (!text && !template)) return null;
+    if (!template && !this.messaging.isWindowOpen(conversation.last_inbound_at)) return null;
     const now = new Date();
     const created = await this.prisma.crm_messages.create({
       data: {
@@ -465,7 +525,13 @@ export class CrmConversationsService {
         direction: 'outbound',
         channel: 'whatsapp',
         status: 'queued',
-        body: text.slice(0, 4096),
+        ...(template
+          ? {
+              template_name: template.name,
+              template_language: template.language,
+              template_variables: template.variables,
+            }
+          : { body: text.slice(0, 4096) }),
         provider: PROVIDER_BY_CHANNEL.whatsapp,
         origin: 'flow',
         origin_key: (sender.origin_key ?? CRM_AI_ORIGIN_KEY).slice(0, 80),

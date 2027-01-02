@@ -4815,6 +4815,40 @@ describe('OrdersService', () => {
       }
     });
 
+    it('QUI-1547 · DINERO: un pedido por cobrar debe el total nuevo (solo sin pagos ni crédito)', async () => {
+      setupContext();
+      const contextSpy = spyContext();
+      try {
+        arrangeEditableDraft();
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        mockPrismaService.orders.updateMany.mockClear();
+        await service.updateOrderFromEditor(500, fullDto);
+        const owed = mockPrismaService.orders.updateMany.mock.calls
+          .map(([arg]: any[]) => arg)
+          .filter((arg) => arg.data.remaining_balance != null);
+        expect(owed).toHaveLength(1);
+        expect(Number(owed[0].data.remaining_balance)).toBe(129);
+        expect(owed[0].where).toEqual({
+          id: 500,
+          store_id: 1,
+          total_paid: 0,
+          AND: [
+            { OR: [{ payment_form: null }, { payment_form: { not: '2' } }] },
+            {
+              OR: [
+                { remaining_balance: { gt: 0 } },
+                { delivery_type: 'home_delivery', grand_total: 0 },
+              ],
+            },
+          ],
+        });
+      } finally {
+        contextSpy.mockRestore();
+      }
+    });
+
     it('actualiza un draft con items + cliente + envío y devuelve la orden completa', async () => {
       setupContext();
       const contextSpy = spyContext();
@@ -5569,6 +5603,31 @@ describe('OrdersService', () => {
       // Misma compuerta que la entrega/despacho: `findOne` entrega la última fila
       // primero; una última fila CANCELADA con una anterior viva también bloquea.
       expect(reasons(build([{ id: 2, status: 'cancelled' }, { id: 1, status: 'pending' }]))).toContain(pendingCode);
+    });
+
+    it('QUI-1547 — la dirección que asigna la tienda reemplaza la escrita en el chat', async () => {
+      setupContext();
+      const contextSpy = spyContext();
+      const snapshotAfter = async (shipping_address_id: number | null) => {
+        mockPrismaService.orders.update.mockClear();
+        arrangeEditableDraft();
+        mockPrismaService.orders.findFirst.mockReset()
+          .mockResolvedValueOnce({ ...draftOrder, shipping_address_id, shipping_address_snapshot: { address_line1: 'Calle 5' } } as any)
+          .mockResolvedValue({ ...persistedOrder, shipping_address_id: 33 } as any);
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        await service.updateOrderFromEditor(500, fullDto);
+        return mockPrismaService.orders.update.mock.calls
+          .map((c: any[]) => c[0].data)
+          .find((data: any) => data && 'grand_total' in data)?.shipping_address_snapshot;
+      };
+      try {
+        expect(await snapshotAfter(null)).toBe(Prisma.DbNull);
+        expect(await snapshotAfter(33)).toBeUndefined();
+      } finally {
+        contextSpy.mockRestore();
+      }
     });
 
     it('reutiliza solo la dirección huérfana ya asociada al borrador alias', async () => {
@@ -7683,6 +7742,30 @@ describe('OrdersService', () => {
         arrangeWithNote(`Sin cebolla ${MARKER}`);
         await service.updateOrderItems(700, line({ notes: '' }));
         expect(savedNotes()).toEqual([MARKER]);
+      });
+
+      it('QUI-1547 · DINERO: el saldo por cobrar sigue al total nuevo', async () => {
+        arrangeWithNote('Sin cebolla');
+        mockPrismaService.orders.updateMany.mockClear();
+        mockPrismaService.orders.update.mockClear();
+        await service.updateOrderItems(700, line());
+        const total = mockPrismaService.orders.update.mock.calls.map(([arg]: any[]) => arg.data.grand_total).find((value) => value != null);
+        expect(Number(total)).toBeGreaterThan(0);
+        expect(mockPrismaService.orders.updateMany).toHaveBeenCalledWith({
+          where: expect.objectContaining({
+            id: 700,
+            total_paid: 0,
+            AND: expect.arrayContaining([
+              {
+                OR: [
+                  { remaining_balance: { gt: 0 } },
+                  { delivery_type: 'home_delivery', grand_total: 0 },
+                ],
+              },
+            ]),
+          }),
+          data: { remaining_balance: total },
+        });
       });
 
       it('una nota nueva reemplaza la anterior', async () => {
