@@ -54,6 +54,7 @@
 **/core/services/browser-speech.service.spec.ts
 **/core/services/environment-switch.service.spec.ts
 **/core/services/fiscal-activation-wizard.service.spec.ts
+**/core/services/manifest.service.spec.ts
 **/core/services/menu-compact.service.spec.ts
 **/core/services/menu-filter.service.spec.ts
 **/core/services/organization-store-fiscal-status.service.spec.ts
