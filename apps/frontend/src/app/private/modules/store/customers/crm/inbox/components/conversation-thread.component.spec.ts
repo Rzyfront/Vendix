@@ -170,6 +170,34 @@ describe('ConversationThreadComponent email card', () => {
     expect(host.textContent).not.toContain('Nota interna');
   });
 
+  it('QUI-1558: the AI handoff summary renders as a note-like box with its title and line breaks', async () => {
+    const summary = 'Cliente pide factura.\nPrefiere que le escriban en la tarde.';
+    await render([
+      message({
+        channel: 'internal_note',
+        is_automatic: true,
+        body: `La IA pasó el chat al equipo. Resumen:\n${summary}`,
+      }),
+    ]);
+    const notice = host.querySelector('[data-testid="system-message"]');
+    expect(notice?.querySelector('.rounded-full')).toBeNull();
+    expect(notice?.querySelector('.rounded-2xl.border-dashed.max-w-xl')).not.toBeNull();
+    expect(notice?.querySelector('[data-testid="system-label"]')?.textContent).toBe('Aviso automático');
+    expect(notice?.querySelector('[data-testid="system-title"]')?.textContent).toBe('La IA pasó el chat al equipo');
+    const text = notice?.querySelector('[data-testid="system-text"]');
+    expect(text?.textContent).toBe(summary);
+    expect(text?.classList).toContain('whitespace-pre-wrap');
+    expect(host.textContent).not.toContain('Nota interna');
+  });
+
+  it('QUI-1558: a short automatic notice keeps its whole text and has no title', async () => {
+    await render([
+      message({ channel: 'internal_note', is_automatic: true, body: 'La IA pasó el chat a Ana Ruiz.' }),
+    ]);
+    expect(host.querySelector('[data-testid="system-title"]')).toBeNull();
+    expect(host.querySelector('[data-testid="system-text"]')?.textContent).toBe('La IA pasó el chat a Ana Ruiz.');
+  });
+
   it('an email without subject, origin or sender stays a plain bubble', async () => {
     await render([message({ subject: null, origin: null, from_address: null, body: 'Correo antiguo' })]);
     expect(cards().length).toBe(0);

@@ -803,3 +803,12 @@ export function insertAfterDoctype(html: string, value: string): string {
 function insertAt(text: string, index: number, value: string): string {
   return text.slice(0, index) + value + text.slice(index);
 }
+
+/** «La IA pasó el chat al equipo. Resumen:\n…», as the backend writes it on a handoff. */
+const HANDOFF_SUMMARY = /^(La IA pasó el chat [^\n]+?)\. Resumen:\s*(\S[\s\S]*)$/;
+
+/** QUI-1558: the handoff summary goes under its own title; any other notice is only text. */
+export function systemNotice(body: string | null): { title: string | null; text: string } {
+  const handoff = HANDOFF_SUMMARY.exec(body ?? '');
+  return handoff ? { title: handoff[1], text: handoff[2] } : { title: null, text: body ?? '' };
+}

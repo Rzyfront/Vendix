@@ -30,6 +30,7 @@ import {
   groupByDay,
   initials,
   personName,
+  systemNotice,
   timeLabel,
 } from '../crm-inbox.utils';
 import { MessageComposerComponent } from './message-composer.component';
@@ -453,23 +454,33 @@ export type ThreadAction =
             </div>
             @for (message of group.messages; track message.id) {
               @if (message.channel === 'internal_note' && message.is_automatic) {
-                <!-- QUI-1218: system line (e.g. «Pago recibido»); the customer never gets it. -->
+                <!-- QUI-1218: system notice (e.g. «Pago recibido»); the customer never gets it.
+                     QUI-1558: a box like the note, with its own icon, colour and label. -->
+                @let notice = systemNotice(message.body);
                 <div class="my-2 flex justify-center" data-testid="system-message">
                   <div
-                    class="inline-flex max-w-xl items-center gap-2 rounded-full border border-success/25 bg-success/10 px-3 py-1 text-xs font-semibold text-success"
+                    class="w-full min-w-0 max-w-xl rounded-2xl border border-dashed border-success/25 bg-success/10 px-4 py-3"
                   >
-                    <app-icon name="circle-check" [size]="12"></app-icon>
-                    @if (message.order_id; as orderId) {
-                      <a
-                        class="whitespace-pre-wrap break-words underline"
+                    <div class="mb-1 flex items-center gap-1 text-xs font-semibold text-success">
+                      <app-icon name="circle-check" [size]="12"></app-icon>
+                      <span data-testid="system-label">Aviso automático</span>
+                      <span class="ml-auto shrink-0 font-normal text-[var(--color-text-secondary)]">{{ time(message.created_at) }}</span>
+                    </div>
+                    @if (notice.title) {
+                      <p
+                        class="mb-1 break-words text-sm font-semibold text-[var(--color-text-primary)]"
+                        data-testid="system-title"
+                      >{{ notice.title }}</p>
+                    }
+                    <p
+                      class="whitespace-pre-wrap break-words text-sm text-[var(--color-text-primary)]"
+                      data-testid="system-text"
+                    >@if (message.order_id; as orderId) {<a
+                        class="font-semibold text-success underline"
                         data-testid="order-link"
                         [routerLink]="['/admin/orders', orderId]"
-                        >{{ message.body }}</a
-                      >
-                    } @else {
-                      <span class="whitespace-pre-wrap break-words">{{ message.body }}</span>
-                    }
-                    <span class="font-normal text-[var(--color-text-secondary)]">{{ time(message.created_at) }}</span>
+                        >{{ notice.text }}</a
+                      >} @else {<span>{{ notice.text }}</span>}</p>
                   </div>
                 </div>
               } @else if (message.channel === 'internal_note') {
@@ -1116,6 +1127,8 @@ export class ConversationThreadComponent {
     menu.close(true);
     this.action.emit(action);
   }
+
+  protected readonly systemNotice = systemNotice;
 
   protected time(iso: string): string {
     return timeLabel(iso);
