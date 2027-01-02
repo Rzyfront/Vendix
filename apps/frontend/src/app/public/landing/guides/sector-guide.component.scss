@@ -27,7 +27,7 @@
   gap: 1rem;
 }
 a {
-  color: var(--color-primary, #15803d);
+  color: var(--color-secondary, #092d20);
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
@@ -43,7 +43,7 @@ a {
   min-height: 44px;
 }
 a:focus-visible {
-  outline: 3px solid var(--color-primary, #15803d);
+  outline: 3px solid var(--color-secondary, #092d20);
   outline-offset: 4px;
 }
 .guide-content {
@@ -83,7 +83,7 @@ li {
   font-size: 1.15rem;
 }
 .guide-category {
-  color: var(--color-primary, #15803d);
+  color: var(--color-secondary, #092d20);
   font-weight: 700;
 }
 .preview-label {

@@ -20,7 +20,7 @@
 }
 .guides-eyebrow,
 .guide-category {
-  color: var(--color-primary, #15803d);
+  color: var(--color-secondary, #092d20);
   font-weight: 700;
 }
 .guides-eyebrow {
@@ -83,7 +83,7 @@
 .guide-card a {
   margin-top: auto;
   padding-top: 1rem;
-  color: var(--color-primary, #15803d);
+  color: var(--color-secondary, #092d20);
   font-weight: 700;
   min-height: 44px;
 }
@@ -103,14 +103,14 @@
   align-items: center;
   padding: 0.85rem 1.25rem;
   border-radius: 0.75rem;
-  color: var(--color-on-primary, #fff);
+  color: var(--color-text-on-primary, #092d20);
   background: var(--color-primary, #15803d);
   font-weight: 700;
   min-height: 44px;
   flex-shrink: 0;
 }
 a:focus-visible {
-  outline: 3px solid var(--color-primary, #15803d);
+  outline: 3px solid var(--color-secondary, #092d20);
   outline-offset: 5px;
 }
 @media (min-width: 768px) {

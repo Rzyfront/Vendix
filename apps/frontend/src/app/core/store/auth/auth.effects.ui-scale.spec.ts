@@ -7,6 +7,7 @@ import { Action } from '@ngrx/store';
 import { provideMockStore } from '@ngrx/store/testing';
 import { Subject, of } from 'rxjs';
 import { ToastService } from '../../../shared/components/toast/toast.service';
+import { VENDIX_BRAND_COLORS } from '../../constants/vendix-brand-colors';
 import { AppConfigService } from '../../services/app-config.service';
 import { AuthService } from '../../services/auth.service';
 import { ManifestService } from '../../services/manifest.service';
@@ -24,7 +25,10 @@ import { AuthEffects } from './auth.effects';
 import { AuthFacade } from './auth.facade';
 
 describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229)', () => {
-  function setup(authService: Partial<AuthService> = {}) {
+  function setup(
+    authService: Partial<AuthService> = {},
+    { isVendixDomain = true, applyBranding = (): void => undefined } = {},
+  ) {
     localStorage.removeItem('vendix_auth_state');
     const actions$ = new Subject<Action>();
     TestBed.configureTestingModule({
@@ -38,13 +42,13 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
         { provide: ToastService, useValue: { error: () => undefined } },
         {
           provide: TenantFacade,
-          useValue: { isVendixDomain$: of(true), domainConfig$: of(null) },
+          useValue: { isVendixDomain$: of(isVendixDomain), domainConfig$: of(null) },
         },
         { provide: NavigationService, useValue: {} },
         { provide: ConfigFacade, useValue: {} },
         { provide: AuthFacade, useValue: { user: signal(null) } },
         { provide: AppConfigService, useValue: {} },
-        { provide: ThemeService, useValue: { applyThemePreferences: () => undefined } },
+        { provide: ThemeService, useValue: { applyThemePreferences: () => undefined, applyBranding } },
         { provide: ManifestService, useValue: {} },
         { provide: OnboardingWizardService, useValue: {} },
         { provide: TokenRefreshTimerService, useValue: {} },
@@ -74,6 +78,31 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
     expect(scale.level()).toBe('large');
     login({ theme_mode: 'dark' });
     expect(scale.level()).toBe('compact');
+    sub.unsubscribe();
+  });
+
+  it('al guardar un ajuste de la tienda, el fondo y los textos siguen siendo los de la paleta', () => {
+    const applyBranding = jasmine.createSpy('applyBranding');
+    const { actions$, effects } = setup({}, { isVendixDomain: false, applyBranding });
+    const sub = effects.applyBrandingFromStoreSettings$.subscribe();
+
+    actions$.next({
+      type: AuthActions.updateStoreSettingsSuccess.type,
+      store_settings: { app: { primary_color: '#123456', secondary_color: '#654321' } },
+    } as Action);
+
+    expect(applyBranding.calls.mostRecent().args[0].colors).toEqual({
+      primary: '#123456',
+      secondary: '#654321',
+      accent: VENDIX_BRAND_COLORS.accent,
+      background: VENDIX_BRAND_COLORS.background,
+      surface: VENDIX_BRAND_COLORS.surface,
+      text: {
+        primary: VENDIX_BRAND_COLORS.text,
+        secondary: VENDIX_BRAND_COLORS.textSecondary,
+        muted: VENDIX_BRAND_COLORS.textMuted,
+      },
+    });
     sub.unsubscribe();
   });
 

@@ -386,8 +386,9 @@
   --color-primary-fade: rgba(var(--color-primary-rgb), 0.08);
   /* Texto sobre tintes del primario (`bg-primary/10`). Mezcla la marca con el
      color de texto del modo activo: más oscuro en light y más claro en dark, para
-     que marcas claras (amarillo, menta) se lean sobre su propio tinte. */
-  --color-primary-on-tint: color-mix(in srgb, var(--color-primary) 50%, var(--color-text-primary));
+     que marcas claras (amarillo, menta) se lean sobre su propio tinte. Con 50 % el
+     verde Vendix se quedaba en 4.1:1. */
+  --color-primary-on-tint: color-mix(in srgb, var(--color-primary) 42%, var(--color-text-primary));
   --color-success-dark: color-mix(in srgb, var(--color-success) 78%, #000);
 
   /* Permisos (QUI-1392): índigo fijo, para no confundirlos con los módulos, que

@@ -18,6 +18,7 @@ import { AppConfigService } from '../../services/app-config.service';
 import { ConfigFacade } from '../config';
 import { AuthFacade } from './auth.facade';
 import { isTokenExpired } from '../persistence';
+import { VENDIX_BRAND_COLORS } from '../../constants/vendix-brand-colors';
 import { ThemeService } from '../../services/theme.service';
 import { UiScaleService } from '../../services/ui-scale.service';
 import { ReadingPreferencesService } from '../../services/reading-preferences.service';
@@ -806,10 +807,14 @@ export class AuthEffects {
             colors: {
               primary: app.primary_color,
               secondary: app.secondary_color,
-              accent: app.accent_color || '#FFFFFF',
-              background: '#FFFFFF',
-              surface: '#F8F9FA',
-              text: { primary: '#1a1a1a', secondary: '#6b7280', muted: '#9ca3af' },
+              accent: app.accent_color || VENDIX_BRAND_COLORS.accent,
+              background: VENDIX_BRAND_COLORS.background,
+              surface: VENDIX_BRAND_COLORS.surface,
+              text: {
+                primary: VENDIX_BRAND_COLORS.text,
+                secondary: VENDIX_BRAND_COLORS.textSecondary,
+                muted: VENDIX_BRAND_COLORS.textMuted,
+              },
             },
             fonts: { primary: 'Inter' },
             favicon: app.favicon_url,

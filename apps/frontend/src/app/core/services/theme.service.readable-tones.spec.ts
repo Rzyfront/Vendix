@@ -72,6 +72,24 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
     expect(
       ColorUtils.contrastRatio(computed('--color-text-on-primary'), computed('--color-primary')),
     ).toBeGreaterThanOrEqual(4.5);
+
+    // El navegador resuelve la mezcla del token: `color(srgb r g b)`.
+    const probe = document.body.appendChild(document.createElement('span'));
+    probe.style.color = 'var(--color-primary-on-tint)';
+    const onTint =
+      '#' +
+      getComputedStyle(probe)
+        .color.match(/[\d.]+/g)!
+        .slice(0, 3)
+        .map((channel) => Math.round(Number(channel) * 255).toString(16).padStart(2, '0'))
+        .join('');
+    probe.remove();
+    const tint = ColorUtils.mixColors(VENDIX_BRAND_COLORS.surface, VENDIX_BRAND_COLORS.primary, 0.16);
+    for (const background of [VENDIX_BRAND_COLORS.surface, VENDIX_BRAND_COLORS.background, tint]) {
+      expect(ColorUtils.contrastRatio(onTint, background))
+        .withContext(`${onTint} sobre ${background}`)
+        .toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   for (const mode of ['light', 'dark'] as const) {
