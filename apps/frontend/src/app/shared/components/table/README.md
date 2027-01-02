@@ -85,6 +85,7 @@ interface TableAction {
 - Una fila sin acciones visibles no pinta boton.
 - Las acciones `danger` van al final, tras un separador y en rojo.
 - Una accion deshabilitada se ve con su motivo: `disabledReason`, luego `tooltip`, luego un texto generico.
+- `opensDetail: true` en la acción que abre el detalle (Ver/Editar/Abrir): el clic en la fila, o Enter/Espacio con el foco en ella, hace lo mismo. No lo combines con `(rowClick)`: se abriría dos veces.
 - Si una tabla pinta sus propias celdas, usa `app-row-actions-menu` con `[actions]` e `[item]`; no escribas botones sueltos.
 
 ### Action Variants

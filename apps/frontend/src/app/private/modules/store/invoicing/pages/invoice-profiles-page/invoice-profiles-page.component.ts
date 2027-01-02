@@ -969,6 +969,7 @@ export class InvoiceProfilesPageComponent {
             label: 'Editar',
             icon: 'edit',
             variant: 'primary',
+            opensDetail: true,
             action: (row: InvoiceProfile) => this.editProfile(row),
         },
         {

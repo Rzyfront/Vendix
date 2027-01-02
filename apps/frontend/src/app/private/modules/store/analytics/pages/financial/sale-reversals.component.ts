@@ -377,6 +377,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
       label: 'Ver orden',
       icon: 'eye',
       variant: 'ghost',
+      opensDetail: true,
       action: (row: ReversalDetailRow) => this.router.navigate(['/admin/orders', row.order_id]),
     },
   ];

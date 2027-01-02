@@ -373,6 +373,7 @@ export class PlatformProfilesComponent implements OnInit, OnDestroy {
     {
       label: 'Editar',
       icon: 'pencil',
+      opensDetail: true,
       action: (p: PlatformInvoiceProfile) => this.router.navigate([
         '/super-admin/fiscal/invoicing/profiles',
         p.id,

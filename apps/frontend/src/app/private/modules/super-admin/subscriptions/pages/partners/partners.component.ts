@@ -189,6 +189,7 @@ export class PartnersComponent {
       label: 'Editar',
       icon: 'edit',
       variant: 'primary',
+      opensDetail: true,
       action: (item: PartnerOrganization) => this.router.navigate(['/super-admin/subscriptions/partners', item.id]),
     },
   ];

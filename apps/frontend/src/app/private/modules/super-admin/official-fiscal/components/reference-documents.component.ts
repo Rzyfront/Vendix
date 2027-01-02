@@ -230,6 +230,7 @@ export class ReferenceDocumentsComponent {
       label: 'Editar',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (item: AdminReferenceDocument) => this.openEdit(item),
     },
     {

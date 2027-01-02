@@ -184,6 +184,7 @@ export class ShippingMethodsComponent implements OnInit {
       label: 'Editar',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (method) => this.openEditModal(method),
     },
     {

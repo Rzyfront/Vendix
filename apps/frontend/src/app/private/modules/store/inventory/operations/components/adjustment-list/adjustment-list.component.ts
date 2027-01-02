@@ -167,6 +167,7 @@ export class AdjustmentListComponent {
       label: 'Ver Detalle',
       icon: 'eye',
       variant: 'secondary',
+      opensDetail: true,
       action: (item: InventoryAdjustment) => this.viewDetail.emit(item),
     },
   ];

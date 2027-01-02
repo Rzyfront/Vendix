@@ -307,6 +307,7 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
       label: 'Editar',
       icon: 'edit',
       show: (item: PlatformResolution) => !item.archived_at,
+      opensDetail: true,
       action: (item: PlatformResolution) => this.openEdit(item),
     },
     {

@@ -273,6 +273,7 @@ export class McpPanelComponent {
       label: 'Ver actividad',
       icon: 'history',
       variant: 'secondary',
+      opensDetail: true,
       action: (row: McpConnection) => this.viewing.set(row),
     },
     {

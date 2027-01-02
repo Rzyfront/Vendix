@@ -584,6 +584,7 @@ export class MembershipAccessPageComponent implements OnInit {
       label: 'Editar',
       icon: 'edit',
       variant: 'info',
+      opensDetail: true,
       action: (item: GymAccessCredential) => this.editCredential(item),
     },
     {

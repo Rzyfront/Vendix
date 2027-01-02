@@ -246,6 +246,7 @@ export class TransferListComponent {
       label: 'Ver Detalle',
       icon: 'eye',
       variant: 'secondary',
+      opensDetail: true,
       action: (item: StockTransfer) => this.viewDetail.emit(item),
     },
   ];
