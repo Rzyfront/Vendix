@@ -1624,13 +1624,13 @@ input[type="range"] {
    encapsulación del componente: hay que alcanzarlos con ::ng-deep, igual que
    `markdown-editor.component.ts` hace con `.markdown-preview`. */
 :host ::ng-deep .plan-detail__md {
-  color: #2c394c; 
+  color: #2c394c;
   font-size: 0.875rem;
   line-height: 1.65;
 
   h2,
   h3 {
-    color: #182334; 
+    color: #182334;
     font-weight: 800;
     letter-spacing: -0.01em;
     margin: 1.25rem 0 0.5rem;
