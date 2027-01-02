@@ -35,6 +35,7 @@ import { DialogService } from '../../../../../../shared/components/dialog/dialog
 // Import service
 import { OrganizationStoreSettingsService } from '../../services/organization-store-settings.service';
 import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { VENDIX_BRAND_COLORS } from '../../../../../../core/constants/vendix-brand-colors';
 
 @Component({
   selector: 'app-store-configuration-modal',
@@ -514,9 +515,9 @@ export class StoreConfigurationModalComponent
     },
     app: {
       name: 'Mi Tienda',
-      primary_color: '#7ED7A5',
-      secondary_color: '#2F6F4E',
-      accent_color: '#FFFFFF',
+      primary_color: VENDIX_BRAND_COLORS.primary,
+      secondary_color: VENDIX_BRAND_COLORS.secondary,
+      accent_color: VENDIX_BRAND_COLORS.accent,
       logo_url: null,
       favicon_url: null,
       theme: 'default' as const,

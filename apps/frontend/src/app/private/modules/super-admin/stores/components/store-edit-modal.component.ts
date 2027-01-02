@@ -59,6 +59,7 @@ import {
   StoreUpdatePayload,
 } from '../contracts/store.contract';
 import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
+import { VENDIX_BRAND_COLORS } from '../../../../../core/constants/vendix-brand-colors';
 
 /**
  * At least one industry must be selected — mirrors the backend contract.
@@ -153,9 +154,9 @@ export class StoreEditModalComponent {
 
   /** Live preview values for the branding tab — update as the user types. */
   readonly logoPreviewUrl = signal<string | null>(null);
-  readonly brandPrimary = signal<string>('#7ED7A5');
-  readonly brandSecondary = signal<string>('#4A90A4');
-  readonly brandAccent = signal<string>('#F5A623');
+  readonly brandPrimary = signal<string>(VENDIX_BRAND_COLORS.primary);
+  readonly brandSecondary = signal<string>(VENDIX_BRAND_COLORS.secondary);
+  readonly brandAccent = signal<string>(VENDIX_BRAND_COLORS.accent);
 
   /** Logo upload flow — visibility of the image-source-modal. */
   readonly logoModalOpen = signal<boolean>(false);
@@ -531,9 +532,9 @@ export class StoreEditModalComponent {
     // Seed the live-preview signals so the brand card and slug preview are
     // correct on the very first render (without waiting for the user to type).
     this.logoPreviewUrl.set(logoUrl);
-    this.brandPrimary.set(colorPrimary ?? '#7ED7A5');
-    this.brandSecondary.set(colorSecondary ?? '#4A90A4');
-    this.brandAccent.set(colorAccent ?? '#F5A623');
+    this.brandPrimary.set(colorPrimary ?? VENDIX_BRAND_COLORS.primary);
+    this.brandSecondary.set(colorSecondary ?? VENDIX_BRAND_COLORS.secondary);
+    this.brandAccent.set(colorAccent ?? VENDIX_BRAND_COLORS.accent);
     this.slugPreviewUrl.set((detail.slug ?? '').trim());
     this.formDirty.set(false);
 
@@ -588,9 +589,9 @@ export class StoreEditModalComponent {
     // Clear the live-preview signals so a future open starts from the
     // default placeholders rather than lingering values.
     this.logoPreviewUrl.set(null);
-    this.brandPrimary.set('#7ED7A5');
-    this.brandSecondary.set('#4A90A4');
-    this.brandAccent.set('#F5A623');
+    this.brandPrimary.set(VENDIX_BRAND_COLORS.primary);
+    this.brandSecondary.set(VENDIX_BRAND_COLORS.secondary);
+    this.brandAccent.set(VENDIX_BRAND_COLORS.accent);
     this.slugPreviewUrl.set('');
     this.formDirty.set(false);
   }

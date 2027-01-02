@@ -110,10 +110,11 @@ export async function seedDefaultTemplates(prisma?: PrismaClient) {
           parrafo: '',
           logo_url: null,
           favicon_url: null,
+          // Paleta de Vendix (vendix-brand-colors.ts); literal: ese archivo no viaja en la imagen de producción.
           colores: {
-            primary_color: '#3B82F6',
-            secondary_color: '#10B981',
-            accent_color: '#F59E0B',
+            primary_color: '#29EC71',
+            secondary_color: '#092D20',
+            accent_color: '#97FFC6',
           },
         },
         general: {

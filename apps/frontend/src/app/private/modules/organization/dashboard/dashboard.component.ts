@@ -26,6 +26,7 @@ import type {
   OrganizationDashboardStats,
   StoreDistributionPoint,
 } from './services/organization-dashboard.service';
+import { VENDIX_BRAND_COLORS } from '../../../../core/constants/vendix-brand-colors';
 
 type DashboardPeriod = '6m' | '1y' | 'all';
 type Tone =
@@ -232,7 +233,7 @@ export class DashboardComponent implements OnInit {
     const trend = this.revenueTrend();
     if (!trend.length) return {};
 
-    const primaryColor = this.getCssVar('--color-primary', '#2ecc71');
+    const primaryColor = this.getCssVar('--color-primary', VENDIX_BRAND_COLORS.primary);
     const successColor = this.getCssVar('--color-success', '#22c55e');
     const errorColor = this.getCssVar('--color-error', '#ef4444');
     const mutedColor = this.getCssVar('--color-text-muted', '#94a3b8');
@@ -673,7 +674,7 @@ export class DashboardComponent implements OnInit {
 
   private getDistributionColors(): string[] {
     return [
-      this.getCssVar('--color-primary', '#2ecc71'),
+      this.getCssVar('--color-primary', VENDIX_BRAND_COLORS.primary),
       this.getCssVar('--color-secondary', '#162b21'),
       this.getCssVar('--color-accent', '#06b6d4'),
       this.getCssVar('--color-warning', '#fb923c'),

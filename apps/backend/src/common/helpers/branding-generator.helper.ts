@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { VENDIX_BRAND_COLORS } from '../constants/vendix-brand-colors';
 
 /**
  * Branding Configuration Interface
@@ -50,8 +51,8 @@ export interface ColorPalette {
  * ```typescript
  * const branding = brandingGenerator.generateBranding({
  *   name: 'My Store',
- *   primaryColor: '#7ED7A5',
- *   secondaryColor: '#2F6F4E',
+ *   primaryColor: '#29EC71',
+ *   secondaryColor: '#092D20',
  *   theme: 'light',
  * });
  * ```
@@ -62,15 +63,15 @@ export class BrandingGeneratorHelper {
    * Default branding colors (Vendix defaults)
    */
   private readonly DEFAULT_BRANDING = {
-    primary_color: '#7ED7A5',
-    secondary_color: '#2F6F4E',
-    background_color: '#F4F4F4',
-    surface_color: '#FFFFFF',
-    text_color: '#222222',
-    accent_color: '#FFFFFF',
-    border_color: '#E5E7EB',
-    text_secondary_color: '#555555',
-    text_muted_color: '#AAAAAA',
+    primary_color: VENDIX_BRAND_COLORS.primary,
+    secondary_color: VENDIX_BRAND_COLORS.secondary,
+    background_color: VENDIX_BRAND_COLORS.background,
+    surface_color: VENDIX_BRAND_COLORS.surface,
+    text_color: VENDIX_BRAND_COLORS.text,
+    accent_color: VENDIX_BRAND_COLORS.accent,
+    border_color: VENDIX_BRAND_COLORS.border,
+    text_secondary_color: VENDIX_BRAND_COLORS.textSecondary,
+    text_muted_color: VENDIX_BRAND_COLORS.textMuted,
   };
 
   /**
@@ -101,7 +102,9 @@ export class BrandingGeneratorHelper {
 
     // Validate and normalize colors
     const normalizedPrimary = this.normalizeColor(primaryColor);
-    const normalizedSecondary = this.normalizeColor(secondaryColor);
+    const normalizedSecondary = this.normalizeColor(
+      secondaryColor || this.DEFAULT_BRANDING.secondary_color,
+    );
 
     // Generate palette from primary and secondary
     const palette = this.generateColorPalette(
@@ -124,8 +127,8 @@ export class BrandingGeneratorHelper {
       text_color: palette.text,
       accent_color: options.accentColor || this.DEFAULT_BRANDING.accent_color,
       border_color: palette.border,
-      text_secondary_color: palette.text, // Could be adjusted to be lighter
-      text_muted_color: this.lightenColor(palette.text, 40),
+      text_secondary_color: this.DEFAULT_BRANDING.text_secondary_color,
+      text_muted_color: this.DEFAULT_BRANDING.text_muted_color,
     };
   }
 
@@ -172,8 +175,8 @@ export class BrandingGeneratorHelper {
       secondaryDark: this.darkenColor(secondary, 20),
       accent: this.generateAccentColor(primary, secondary),
       background: '#FFFFFF',
-      text: '#1F2937',
-      border: '#E5E7EB',
+      text: this.DEFAULT_BRANDING.text_color,
+      border: this.DEFAULT_BRANDING.border_color,
     };
   }
 
@@ -203,7 +206,7 @@ export class BrandingGeneratorHelper {
   /**
    * Lighten a hex color by a percentage
    *
-   * @param color - Hex color (e.g., "#7ED7A5")
+   * @param color - Hex color (e.g., "#29EC71")
    * @param percent - Percentage to lighten (0-100)
    * @returns Lightened hex color
    */
@@ -229,7 +232,7 @@ export class BrandingGeneratorHelper {
   /**
    * Darken a hex color by a percentage
    *
-   * @param color - Hex color (e.g., "#7ED7A5")
+   * @param color - Hex color (e.g., "#29EC71")
    * @param percent - Percentage to darken (0-100)
    * @returns Darkened hex color
    */

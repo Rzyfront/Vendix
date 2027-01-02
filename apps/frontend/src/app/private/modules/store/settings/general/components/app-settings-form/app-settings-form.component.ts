@@ -26,6 +26,7 @@ import { TooltipComponent } from '../../../../../../../shared/components/tooltip
 import { ExpandableCardComponent } from '../../../../../../../shared/components/expandable-card/expandable-card.component';
 import { dataUrlToFile } from '../../../../../../../shared/utils/data-url.util';
 import { LucideAngularModule } from 'lucide-angular';
+import { VENDIX_BRAND_COLORS } from '../../../../../../../core/constants/vendix-brand-colors';
 
 /** Formato hexadecimal de 6 dígitos — el mismo que valida el FormGroup. */
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
@@ -97,9 +98,9 @@ export class AppSettingsForm {
    * carga y desde cada handler de cambio. Es lo que alimenta la vista previa.
    */
   readonly brandPalette = signal<BrandPalette>({
-    primary: '#7ED7A5',
-    secondary: '#2F6F4E',
-    accent: '#FFFFFF',
+    primary: VENDIX_BRAND_COLORS.primary,
+    secondary: VENDIX_BRAND_COLORS.secondary,
+    accent: VENDIX_BRAND_COLORS.accent,
   });
 
   /**
@@ -147,15 +148,15 @@ export class AppSettingsForm {
       Validators.minLength(1),
       Validators.maxLength(100),
     ]),
-    primary_color: new FormControl('#7ED7A5', [
+    primary_color: new FormControl(VENDIX_BRAND_COLORS.primary, [
       Validators.required,
       Validators.pattern(/^#[0-9A-Fa-f]{6}$/),
     ]),
-    secondary_color: new FormControl('#2F6F4E', [
+    secondary_color: new FormControl(VENDIX_BRAND_COLORS.secondary, [
       Validators.required,
       Validators.pattern(/^#[0-9A-Fa-f]{6}$/),
     ]),
-    accent_color: new FormControl('#FFFFFF', [
+    accent_color: new FormControl(VENDIX_BRAND_COLORS.accent, [
       Validators.required,
       Validators.pattern(/^#[0-9A-Fa-f]{6}$/),
     ]),

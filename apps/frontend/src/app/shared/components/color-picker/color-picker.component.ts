@@ -12,8 +12,9 @@ import {
   ControlValueAccessor,
   NG_VALUE_ACCESSOR,
 } from '@angular/forms';
+import { VENDIX_BRAND_COLORS } from '../../../core/constants/vendix-brand-colors';
 
-const DEFAULT_COLOR = '#7ED7A5';
+const DEFAULT_COLOR = VENDIX_BRAND_COLORS.primary;
 
 @Component({
   selector: 'app-color-picker',

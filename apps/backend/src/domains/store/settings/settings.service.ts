@@ -87,6 +87,7 @@ import {
   readSettingsPath,
   type SettingsTransitionGuardDeps,
 } from './guards/settings-transition-guards';
+import { VENDIX_BRAND_COLORS } from '@common/constants/vendix-brand-colors';
 
 /** QUI-1003 — cambio de slug ya validado (anterior, nuevo y organización). */
 interface StoreSlugChange {
@@ -539,9 +540,9 @@ export class SettingsService {
     const branding = settings.branding || defaultSettings.branding;
 
     // Map branding to legacy app structure for compatibility
-    const primaryColor = branding.primary_color || '#7ED7A5';
-    const secondaryColor = branding.secondary_color || '#2F6F4E';
-    const accentColor = branding.accent_color || '#FFFFFF';
+    const primaryColor = branding.primary_color || VENDIX_BRAND_COLORS.primary;
+    const secondaryColor = branding.secondary_color || VENDIX_BRAND_COLORS.secondary;
+    const accentColor = branding.accent_color || VENDIX_BRAND_COLORS.accent;
 
     // Sign URLs on-demand before returning to frontend
     // Keys are stored in DB, but frontend needs signed URLs to access S3 objects

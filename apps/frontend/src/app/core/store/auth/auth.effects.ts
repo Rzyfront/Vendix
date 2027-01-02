@@ -18,6 +18,7 @@ import { AppConfigService } from '../../services/app-config.service';
 import { ConfigFacade } from '../config';
 import { AuthFacade } from './auth.facade';
 import { isTokenExpired } from '../persistence';
+import { VENDIX_BRAND_COLORS } from '../../constants/vendix-brand-colors';
 import { ThemeService } from '../../services/theme.service';
 import { UiScaleService } from '../../services/ui-scale.service';
 import { ReadingPreferencesService } from '../../services/reading-preferences.service';
@@ -801,15 +802,21 @@ export class AuthEffects {
           if (!storeSettings?.app) return;
 
           const app = storeSettings.app;
+          // Fondo y textos con los que cargó el dominio: los mismos que tras recargar.
+          const loaded = domainConfig?.customConfig?.branding;
           this.themeService.applyBranding({
             logo: { url: app.logo_url || '', alt: app.name || 'Store' },
             colors: {
               primary: app.primary_color,
               secondary: app.secondary_color,
-              accent: app.accent_color || '#FFFFFF',
-              background: '#FFFFFF',
-              surface: '#F8F9FA',
-              text: { primary: '#1a1a1a', secondary: '#6b7280', muted: '#9ca3af' },
+              accent: app.accent_color || VENDIX_BRAND_COLORS.accent,
+              background: loaded?.background_color || VENDIX_BRAND_COLORS.background,
+              surface: loaded?.surface_color || VENDIX_BRAND_COLORS.surface,
+              text: {
+                primary: loaded?.text_color || VENDIX_BRAND_COLORS.text,
+                secondary: loaded?.text_secondary_color || VENDIX_BRAND_COLORS.textSecondary,
+                muted: loaded?.text_muted_color || VENDIX_BRAND_COLORS.textMuted,
+              },
             },
             fonts: { primary: 'Inter' },
             favicon: app.favicon_url,

@@ -9,6 +9,7 @@ import {
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ButtonComponent } from '../../button/button.component';
 import { IconComponent } from '../../icon/icon.component';
+import { VENDIX_BRAND_COLORS } from '../../../../core/constants/vendix-brand-colors';
 
 @Component({
   selector: 'app-app-config-step',
@@ -557,7 +558,7 @@ import { IconComponent } from '../../icon/icon.component';
                       class="color-hex-input"
                       [value]="primaryColor"
                       (input)="onPrimaryColorChange($event)"
-                      placeholder="#7ed7a5"
+                      placeholder="#29ec71"
                     />
                   </div>
                 </div>
@@ -582,7 +583,7 @@ import { IconComponent } from '../../icon/icon.component';
                       class="color-hex-input"
                       [value]="secondaryColor"
                       (input)="onSecondaryColorChange($event)"
-                      placeholder="#2f6f4e"
+                      placeholder="#092d20"
                     />
                   </div>
                 </div>
@@ -719,9 +720,9 @@ export class AppConfigStepComponent implements OnInit {
   readonly previousStep = output<void>();
 
   // Color properties
-  primaryColor: string = '#7ed7a5';
-  secondaryColor: string = '#2f6f4e';
-  tertiaryColor: string = '#f59e0b';
+  primaryColor: string = VENDIX_BRAND_COLORS.primary;
+  secondaryColor: string = VENDIX_BRAND_COLORS.secondary;
+  tertiaryColor: string = VENDIX_BRAND_COLORS.accent;
 
   ngOnInit(): void {
     const fg = this.formGroup();
@@ -738,8 +739,8 @@ export class AppConfigStepComponent implements OnInit {
     }
   }
   suggestedColors: string[] = [
-    '#7ed7a5',
-    '#2f6f4e',
+    VENDIX_BRAND_COLORS.primary,
+    VENDIX_BRAND_COLORS.secondary,
     '#f59e0b',
     '#3b82f6',
     '#8b5cf6',

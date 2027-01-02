@@ -159,7 +159,7 @@ export interface PricingCardSelectEvent {
               <app-icon
                 [name]="!f.enabled ? 'minus' : f.is_limited ? 'minus-circle' : 'check'"
                 [size]="14"
-                [class.text-primary-600]="f.enabled && !isPopular()"
+                [class.text-primary-on-tint]="f.enabled && !isPopular()"
                 [class.text-white]="f.enabled && isPopular()"
                 [class.opacity-40]="!f.enabled"
                 class="mt-0.5 shrink-0"
@@ -204,7 +204,7 @@ export interface PricingCardSelectEvent {
             [variant]="isPopular() ? 'secondary' : isPendingRetry() ? 'primary' : isCurrent() ? 'outline' : 'primary'"
             [disabled]="isCurrent() && !isPendingRetry()"
             [fullWidth]="true"
-            [customClasses]="isPopular() ? 'bg-white text-primary-700 hover:bg-gray-50' : ''"
+            [customClasses]="isPopular() ? 'bg-white text-primary-900 hover:bg-gray-50' : ''"
             (clicked)="onSelect()"
           >
             {{ effectiveCtaLabel() }}

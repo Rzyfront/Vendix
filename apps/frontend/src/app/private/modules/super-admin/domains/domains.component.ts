@@ -41,6 +41,7 @@ import {
 // Import styles (CSS instead of SCSS to avoid loader issues)
 import './domains.component.css';
 import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
+import { VENDIX_BRAND_COLORS } from '../../../../core/constants/vendix-brand-colors';
 
 @Component({
   selector: 'app-domains',
@@ -352,7 +353,7 @@ export class DomainsComponent implements OnInit, OnDestroy {
       domain_type: [DomainType.PRIMARY, [Validators.required]],
       organization_id: [null, [Validators.required]],
       store_id: [null],
-      primary_color: ['#7ED7A5'],
+      primary_color: [VENDIX_BRAND_COLORS.primary],
       theme: ['light'],
     });
   }
@@ -364,7 +365,7 @@ export class DomainsComponent implements OnInit, OnDestroy {
       domain_type: DomainType.PRIMARY,
       organization_id: null,
       store_id: null,
-      primary_color: '#7ED7A5',
+      primary_color: VENDIX_BRAND_COLORS.primary,
       theme: 'light',
     });
   }

@@ -14,6 +14,7 @@ import { IconComponent } from '../../icon/icon.component';
 import { OnboardingWizardService } from '../../../../core/services/onboarding-wizard.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { interval } from 'rxjs';
+import { VENDIX_BRAND_COLORS } from '../../../../core/constants/vendix-brand-colors';
 
 @Component({
   selector: 'app-email-verification-step',
@@ -499,8 +500,8 @@ export class EmailVerificationStepComponent implements OnInit {
   lastResendTime: number | null = null;
 
   // Colors for Vendix branding
-  primaryColor = '#7ed7a5';
-  secondaryColor = '#2f6f4e';
+  primaryColor: string = VENDIX_BRAND_COLORS.primary;
+  secondaryColor: string = VENDIX_BRAND_COLORS.secondary;
 
   ngOnInit(): void {
     this.loadUserEmail();

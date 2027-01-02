@@ -22,6 +22,7 @@ import {
   DomainType,
   DomainStatus,
 } from '../interfaces/domain.interface';
+import { VENDIX_BRAND_COLORS } from '../../../../../core/constants/vendix-brand-colors';
 
 @Component({
   selector: 'app-domain-edit-modal',
@@ -184,7 +185,7 @@ export class DomainEditModalComponent {
       status: [DomainStatus.ACTIVE, [Validators.required]],
       organization_id: [null, [Validators.required]],
       store_id: [null],
-      primary_color: ['#7ED7A5'],
+      primary_color: [VENDIX_BRAND_COLORS.primary],
       theme: ['light'],
     });
   }
@@ -199,7 +200,7 @@ export class DomainEditModalComponent {
       status: domain.status,
       organization_id: domain.organization_id,
       store_id: domain.store_id || null,
-      primary_color: domain.config?.branding?.primary_color || '#7ED7A5',
+      primary_color: domain.config?.branding?.primary_color || VENDIX_BRAND_COLORS.primary,
       theme: domain.config?.branding?.theme || 'light',
     });
   }
@@ -278,7 +279,7 @@ export class DomainEditModalComponent {
       status: DomainStatus.ACTIVE,
       organization_id: null,
       store_id: null,
-      primary_color: '#7ED7A5',
+      primary_color: VENDIX_BRAND_COLORS.primary,
       theme: 'light',
     });
   }

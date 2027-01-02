@@ -45,6 +45,7 @@ import { StoreBindingPickerComponent } from '../store-binding-picker/store-bindi
 import { ImageUploadService } from '../../../../../../shared/services';
 import { dataUrlToFile } from '../../../../../../shared/utils';
 import { environment } from '../../../../../../../environments/environment';
+import { VENDIX_BRAND_COLORS } from '../../../../../../core/constants/vendix-brand-colors';
 
 type DomainAssetField = 'logo_url' | 'favicon';
 
@@ -630,9 +631,9 @@ export class DomainCreateModalComponent implements OnInit {
       store_name: [''],
       logo_url: [''],
       favicon: [''],
-      primary_color: ['#007bff'],
-      secondary_color: ['#6c757d'],
-      accent_color: ['#28a745'],
+      primary_color: [VENDIX_BRAND_COLORS.primary],
+      secondary_color: [VENDIX_BRAND_COLORS.secondary],
+      accent_color: [VENDIX_BRAND_COLORS.accent],
       // SEO
       seo_title: [''],
       seo_description: [''],
@@ -846,9 +847,9 @@ export class DomainCreateModalComponent implements OnInit {
       store_name: '',
       logo_url: '',
       favicon: '',
-      primary_color: '#007bff',
-      secondary_color: '#6c757d',
-      accent_color: '#28a745',
+      primary_color: VENDIX_BRAND_COLORS.primary,
+      secondary_color: VENDIX_BRAND_COLORS.secondary,
+      accent_color: VENDIX_BRAND_COLORS.accent,
       seo_title: '',
       seo_description: '',
       seo_keywords: '',

@@ -1,6 +1,7 @@
 import { Injectable, inject, DOCUMENT, PLATFORM_ID } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import { AppType, DomainConfig } from '../models/domain-config.interface';
+import { VENDIX_BRAND_COLORS } from '../constants/vendix-brand-colors';
 
 /**
  * ManifestService
@@ -31,7 +32,7 @@ export class ManifestService {
   private readonly document = inject(DOCUMENT);
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
-  private static readonly DEFAULT_THEME_COLOR = '#2F6F4E';
+  private static readonly DEFAULT_THEME_COLOR = VENDIX_BRAND_COLORS.secondary;
   /** Verde Vendix: color de la web comercial (igual que index.marketing-preview.html). */
   private static readonly MARKETING_THEME_COLOR = '#29EC71';
 
