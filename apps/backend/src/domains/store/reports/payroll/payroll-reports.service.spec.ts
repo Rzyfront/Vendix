@@ -59,7 +59,7 @@ describe('PayrollReportsService (RQ3.1)', () => {
     return true;
   };
 
-  const build = (fiscalScope: 'STORE' | 'ORGANIZATION') => {
+  const build = (fiscalScope: 'STORE' | 'ORGANIZATION', undone: number[] = []) => {
     const prisma: any = {
       payroll_items: {
         findMany: jest.fn(async ({ where }: any) =>
@@ -75,16 +75,20 @@ describe('PayrollReportsService (RQ3.1)', () => {
         findMany: jest.fn(async ({ where }: any) =>
           employees
             .filter((e) => {
+              // Quién no está en ninguna tienda: `importUndoneEmployeeIds`.
+              if (!where.OR) return e.stores.length === 0;
               const storeId = where.employee_stores?.some?.store_id;
               if (storeId !== undefined && !e.stores.includes(storeId)) return false;
               return where.OR.some(
-                (c: any) => c.status === e.status || c.id?.in?.includes(e.id),
+                (c: any) => (c.status === e.status && !c.id?.notIn?.includes(e.id)) || c.id?.in?.includes(e.id),
               );
             })
             .map(({ stores, status, ...rest }) => rest),
         ),
       },
       payroll_runs: { findMany: jest.fn() },
+      import_run_items: { findMany: jest.fn(async () => undone.map((entity_id) => ({ entity_id }))) },
+      withoutScope: () => prisma,
     };
     const fiscal: any = { getFiscalScope: jest.fn().mockResolvedValue(fiscalScope) };
     return new PayrollReportsService(prisma, fiscal);
@@ -141,6 +145,19 @@ describe('PayrollReportsService (RQ3.1)', () => {
     );
     expect(rows).toHaveLength(3);
     expect(rows.find((r) => r.employee_name === 'Beto Bernal')!.severance).toBe(999);
+  });
+
+  it('QUI-1471 · quien salió de su tienda al deshacer una importación no sale en $0; con nómina en el rango, sí', async () => {
+    const gone = { ...employees[2], id: 4, last_name: 'Zapata', stores: [] as number[] };
+    employees.push(gone, { ...gone, id: 5, last_name: 'Zuluaga' });
+    try {
+      const rows = await as(STORE_A, () => build('ORGANIZATION', [1, 4]).getPayrollProvisions('2026-01-01', '2026-06-30'));
+      const names = rows.map((r) => r.employee_name);
+      expect(names).not.toContain('Cata Zapata');
+      expect(names).toEqual(expect.arrayContaining(['Ana Alvarez', 'Cata Zuluaga']));
+    } finally {
+      employees.splice(3);
+    }
   });
 
   it('P3-5: STORE scope without a store in context fails closed with a 400 in Spanish, not a generic 500', async () => {

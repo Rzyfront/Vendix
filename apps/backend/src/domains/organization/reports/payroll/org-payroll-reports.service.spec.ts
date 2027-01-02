@@ -15,6 +15,7 @@ describe('OrgPayrollReportsService provisions (RQ3.1)', () => {
       getScopedWhere: jest.fn().mockResolvedValue({}),
       payroll_items: { findMany: itemsFind },
       employees: { findMany: employeesFind },
+      withoutScope: () => ({ employees: { findMany: async () => [] } }),
     };
     const fiscal: any = { requireFiscalScope: jest.fn().mockResolvedValue(fiscalScope) };
     return { service: new OrgPayrollReportsService({} as any, orgPrisma, fiscal), itemsFind, employeesFind };

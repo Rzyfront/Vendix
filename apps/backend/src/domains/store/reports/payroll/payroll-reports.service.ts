@@ -4,6 +4,7 @@ import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
+import { importUndoneEmployeeIds } from '@common/utils/import-undone-employees.util';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
   PAYROLL_REPORT_RUN_STATUSES,
@@ -192,12 +193,15 @@ export class PayrollReportsService {
       ? { employee_stores: { some: { store_id: scope.store_id } } }
       : {};
 
+    // Ni quien salió de su tienda al deshacer una importación, salvo que tenga nómina en el rango.
+    const undone = await importUndoneEmployeeIds(this.prisma.withoutScope(), scope.organization_id);
+
     const employees = await this.prisma.employees.findMany({
       where: {
         organization_id: scope.organization_id,
         ...storeFilter,
         OR: [
-          { status: 'active' },
+          { status: 'active', ...(undone.length ? { id: { notIn: undone } } : {}) },
           { id: { in: [...provisionsByEmployee.keys()] } },
         ],
       },

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { importUndoneEmployeeIds } from '@common/utils/import-undone-employees.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   PAYROLL_REPORT_RUN_STATUSES,
@@ -247,12 +248,15 @@ export class OrgPayrollReportsService {
         ? { employee_stores: { some: { store_id } } }
         : {};
 
+    // Ni quien salió de su tienda al deshacer una importación, salvo que tenga nómina en el rango.
+    const undone = await importUndoneEmployeeIds(this.orgPrisma.withoutScope(), organization_id);
+
     const employees = await this.orgPrisma.employees.findMany({
       where: {
         organization_id,
         ...storeFilter,
         OR: [
-          { status: 'active' },
+          { status: 'active', ...(undone.length ? { id: { notIn: undone } } : {}) },
           { id: { in: [...provisionsByEmployee.keys()] } },
         ],
       },
