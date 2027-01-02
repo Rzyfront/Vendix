@@ -391,6 +391,25 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
    */
   const DESKTOP = 900;
 
+  // Karma loads as global the unscoped sheet of the organization orders list
+  // (`.bg-surface { width: 100% }`, `* { overflow-x: hidden }`); the store panel
+  // does not have it and it would distort the measures.
+  let foreign: CSSStyleSheet[] = [];
+  const isForeign = (sheet: CSSStyleSheet): boolean =>
+    Array.from(sheet.cssRules).some(
+      (rule) =>
+        rule instanceof CSSStyleRule &&
+        rule.selectorText === '.bg-surface' &&
+        rule.style.width === '100%',
+    );
+  beforeEach(() => {
+    foreign = Array.from(document.styleSheets).filter(isForeign);
+    for (const sheet of foreign) sheet.disabled = true;
+  });
+  afterEach(() => {
+    for (const sheet of foreign) sheet.disabled = false;
+  });
+
   const base: CrmConversation = {
     id: 1,
     channel: 'whatsapp',

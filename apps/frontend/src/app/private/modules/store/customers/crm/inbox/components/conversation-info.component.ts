@@ -134,7 +134,7 @@ import { AgentStatusChipComponent } from './agent-status-chip.component';
   styles: [
     `
       :host {
-        @apply block;
+        @apply flex;
       }
       /* The badge is 24px tall; a finger gets a taller area below and beside it. */
       .crm-info__trigger::after {
