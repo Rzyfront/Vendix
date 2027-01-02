@@ -41,6 +41,14 @@ const TAKEN_OFF = /^ *(?:pesos )?(?:de (?:descuento|cupon|rebaja)|menos)\b/;
 const SUBJECT = /(?<!\b(?:te|se|me|nos) )\b(?:el|la|los|las|una?) (\p{L}{4,})(?: \p{L}+){0,3} (?:cuesta|vale|sale|queda|esta|es|son)n?\b/u;
 const ANYTHING = /^(?:unidad|precio|valor|total|pedido|orden|compra|cuenta|promo\p{L}*|oferta|producto|docena)s?$/u;
 const EACH = /\b(?:cada|c\/u|unidad)\b/;
+/** «$21.000 c/u»: it says so of the amount it follows, never of the next one. */
+const EACH_AFTER = /^ *(?:pesos )?\(?(?:cada un[oa]|c\/u|(?:por|la) unidad)(?!\p{L})/u;
+const EACH_SAID = /\b(?:cada un[oa]|c\/u|(?:por|la) unidad)(?!\p{L})/gu;
+/** «2 x Doble ($21.000 c/u): $42.000»: nothing in between, it is what that line costs. */
+const LINE_TOTAL = /^[^\p{L}\d\n]*$/u;
+/** «$42.000 las dos» */
+const ALL_OF_THEM = /^ *(?:pesos )?(?:por )?(?:las|los) (\p{L}+|\d+)/u;
+const DOZENS = /\b(?:docenas?|cien(?:tos?)?)\b/;
 const DENIED = /\b(?:no|ni|nunca|tampoco)\b/;
 const MAX_UNITS = 100;
 const MAX_SUMS = 20_000;
@@ -111,6 +119,34 @@ function isPriceOf(amount: number, said: string, groups: readonly Prices[], othe
   return !sums || [...sums].some((sum) => sameAmount(amount, sum));
 }
 
+/** How many units a line says: «2 x Gaseosa 400 ml». */
+const unitsIn = (said: string): number[] =>
+  words(said.replace(EACH_SAID, ' ')).map(numberOf).filter((n): n is number => n !== null && Number.isInteger(n) && n > 0 && n <= MAX_UNITS);
+
+/** What its row says before the amount `at`, since the amount before it. */
+const rowUpTo = (flat: string, matches: readonly RegExpMatchArray[], at: number): string => {
+  const previous = matches[at - 1];
+  return flat.slice(previous ? (previous.index ?? 0) + previous[0].length : 0, matches[at].index).split('\n').pop() ?? '';
+};
+
+/** What a row costs up to its unit price `at`: that line alone, or with the ones before it in the row. */
+function lineCosts(flat: string, matches: readonly RegExpMatchArray[], at: number): number[] {
+  const costOf = (i: number): number[] => {
+    const [price] = amountsIn(matches[i][0]);
+    const units = EACH_AFTER.test(flat.slice((matches[i].index ?? 0) + matches[i][0].length)) ? unitsIn(rowUpTo(flat, matches, i)) : [];
+    return units.length > 0 ? units.map((n) => n * price) : [price];
+  };
+  const row = flat.lastIndexOf('\n', matches[at].index) + 1;
+  let sums = costOf(at);
+  const costs = [...sums];
+  // «2 dobles a $21.000 c/u y 3 gaseosas a $4.000 c/u: $54.000»
+  for (let i = at - 1; i >= 0 && (matches[i].index ?? 0) >= row && costs.length < MAX_UNITS; i -= 1) {
+    sums = costOf(i).flatMap((cost) => sums.map((sum) => sum + cost));
+    costs.push(...sums);
+  }
+  return costs;
+}
+
 /** What the delivery costs, wherever it was said. */
 const deliveryIn = (flat: string): number[] => flat.split(/[.;!?\n](?!\d)|,(?!\d)/).filter((clause) => DELIVERY.test(clause)).flatMap(amountsIn);
 
@@ -131,7 +167,9 @@ export function offersAnotherPrice(sentence: string, { catalog, store = '', talk
     const [amount] = amountsIn(match[0]);
     if (!amount || (only && !only.some((one) => sameAmount(one, amount))) || authorized.some((one) => sameAmount(one, amount))) return false;
     const last = matches[i - 1];
-    const before = flat.slice(last ? last.index + last[0].length : 0, match.index);
+    const between = flat.slice(last ? last.index + last[0].length : 0, match.index);
+    const lastWasEach = !!last && EACH_AFTER.test(between);
+    const before = lastWasEach ? between.replace(EACH_AFTER, '') : between;
     const after = flat.slice(match.index + match[0].length, matches[i + 1]?.index);
     const clause = before.split(/[,;]/).pop() ?? '';
     const beside = `${clause} ${match[0]} ${after.split(/[,;]/)[0]}`;
@@ -146,6 +184,15 @@ export function offersAnotherPrice(sentence: string, { catalog, store = '', talk
     const around = { said: before, groups: inTheSentence.length > 0 ? inTheSentence : inTheTalk };
     const about = sides.length > 0 && matches.length === 1 ? sides : [...sides, around];
     if (!about.some(({ groups }) => groups.length > 0)) return false;
+    // Review r25 (M1): after «$21.000 c/u», the units of that line by that price.
+    const line = lastWasEach ? rowUpTo(flat, matches, i - 1) : '';
+    if (lastWasEach && LINE_TOTAL.test(before) && unitsIn(line).length > 0 && !DOZENS.test(line)) return !lineCosts(flat, matches, i - 1).some((cost) => sameAmount(cost, amount));
+    // «($42.000 c/u)» is one of each, never two.
+    if (EACH_AFTER.test(after)) {
+      const one = withUnits(new Set([0]), entries.map(({ prices }) => prices), amount, 1);
+      return !!one && ![...one].some((sum) => sum > 0 && sameAmount(amount, sum));
+    }
+    if (lastWasEach) around.said = `${line.replace(EACH_SAID, ' ')} ${before} ${ALL_OF_THEM.exec(after)?.[1] ?? ''}`;
     return ![amount, ...deliveries.map((cost) => amount - cost)].some((one) => one > 0 && about.some(({ said, groups }) => groups.length > 0 && isPriceOf(one, said, groups, inTheTalk, most)));
   });
 }

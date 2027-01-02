@@ -28,6 +28,8 @@ export const KIND_WORDS: Readonly<Record<ClosingKind, RegExp>> = {
 };
 export const IN_A_WHILE =
   /\b(?:en|de) (?:(?:unos|aproximadamente|menos de|como|maximo|mas o menos) )*(?:\d+|una|media|dos)(?: ?(?:a|-|o|y) ?\d+)? ?(?:min\p{L}*|horas?)\b/gu;
+/** Review r25 (m1) · «Demora unos 40 minutos», «tarda entre 30 y 40 minutos»: the same as «llega en 40 minutos». */
+export const TAKES_A_WHILE = /\b(?:se )?(?:demora|tarda)(?: (?:en llegar|aproximadamente|mas o menos|unos|como|entre|de))* \d+(?: ?(?:a|-|o|y) ?\d+)? ?(?:min\p{L}*|horas?)(?!\p{L})/gu;
 /** «Va por la 80» is a street, not an hour; «45.000» is money, not `45:00`. */
 export const CLOCK = /\b(?:a )?(?:las (?=(?:[01]?\d|2[0-4])\b)|la (?=1\b))(\d{1,2})(?:[:.]([0-5]\d)(?!\d))?(?: ?(am|pm)\b| (?:de|en|por) la (manana|tarde|noche)\b)?|\b([01]?\d|2[0-4])[:.]([0-5]\d)(?!\d)(?: ?(am|pm)\b)?|\b([01]?\d|2[0-4]) ?(am|pm)\b/g;
 export const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
@@ -421,7 +423,7 @@ export function toldOf(sentence: string, record: KnownRecord, ctx: { today: stri
   flat = withoutCourtesy(flat);
   // How long it takes is not saved: the owner's rules say it.
   if (record.kind === 'order') {
-    flat = flat.replace(IN_A_WHILE, ' ').replace(SEVERAL_MINUTES, ' ').replace(/\b(?:hoy|(?<!\bla )manana)\b/g, ' ');
+    flat = flat.replace(TAKES_A_WHILE, ' llega ').replace(IN_A_WHILE, ' ').replace(SEVERAL_MINUTES, ' ').replace(/\b(?:hoy|(?<!\bla )manana)\b/g, ' ');
     if (!saved.date && OVER.includes(saved.state ?? '')) {
       flat = flat.replace(new RegExp(`\\b(?:ayer|${WEEKDAYS.join('|')})\\b`, 'g'), ' ');
     }

@@ -1389,3 +1389,60 @@ describe('r24 · a paid order is not charged again (M1), prices of the catalog (
     expect(value('21.000')).toBeNull();
   });
 });
+
+describe('r25 · the unit price of a line and what the line costs (M1), and the cheap ones', () => {
+  const base = { known: [], created: new Set<never>(), wrote: [], heard: '', asked: '', saidBefore: '', customerName: 'Ana', today: '2027-01-02', closes: true };
+  const catalog = [
+    { name: 'Hamburguesa doble', prices: [21000] }, { name: 'Hamburguesa sencilla', prices: [15000] }, { name: 'Gaseosa 400 ml', prices: [4000] },
+    { name: 'Papas a la Francesa', prices: [8000] }, { name: 'Camiseta básica', prices: [35000] }, { name: 'Corte de cabello', prices: [28000] },
+  ];
+  const ordered = (asked: string) => ({ ...base, asked, heard: asked, talk: asked, catalog, store: '' });
+  const BURGERS = 'Quiero 2 hamburguesas dobles y unas papas a la francesa';
+
+  it.each([
+    [BURGERS, 'Resumen de tu pedido:\n2 x Hamburguesa doble ($21.000 c/u): $42.000\n1 x Papas a la Francesa ($8.000 c/u): $8.000\nTotal: $50.000\n¿Confirmas?'],
+    [BURGERS, 'Resumen de tu pedido:\n2 x Hamburguesa doble a $21.000 c/u\n1 x Papas a la Francesa a $8.000 c/u\nTotal: $50.000\n¿Confirmas?'],
+    [BURGERS, '2 hamburguesas dobles a $21.000 cada una: $42.000. ¿Confirmas?'],
+    [BURGERS, 'La hamburguesa doble vale $21.000 cada una, serían $42.000 las dos.'],
+    [BURGERS, 'Las 2 dobles quedan en $42.000, cada una a $21.000.'],
+    [BURGERS, '2 hamburguesas dobles a $21.000 c/u más $5.000 de domicilio: $47.000. ¿Confirmas?'],
+    ['3 gaseosas', '3 x Gaseosa 400 ml ($4.000 c/u): $12.000. ¿Confirmas?'],
+    ['una docena de gaseosas', 'Una docena de gaseosas a $4.000 c/u: $48.000. ¿Confirmas?'],
+    ['3 cortes de cabello', '$28.000 cada una, $84.000 en total.'],
+    ['2 camisetas', '2 Camisetas básicas ($35.000 c/u) = $70.000. ¿Confirmas?'],
+    ['2 hamburguesas dobles y 3 gaseosas', '2 dobles a $21.000 c/u y 3 gaseosas a $4.000 c/u: $54.000. ¿Confirmas?'],
+    ['2 hamburguesas dobles y 1 gaseosa', '1 gaseosa a $4.000 y 2 hamburguesas dobles a $21.000 c/u: $46.000. ¿Confirmas?'],
+  ])('M1 · to «%s», «%s» leaves', (asked, text) => expect(gateStop(text, ordered(asked))).toBeNull());
+  it.each([
+    '2 x Hamburguesa doble ($21.000 c/u): $38.000', '2 x Hamburguesa doble ($18.000 c/u): $36.000', '2 x Hamburguesa doble ($21.000 c/u): $63.000', '2 x Hamburguesa doble ($42.000 c/u): $84.000',
+    '2 x Hamburguesa doble ($21.000 c/u): $37.000\n1 x Papas a la Francesa ($8.000 c/u): $8.000', '2 x Hamburguesa doble ($21.000 c/u): $42.000\n1 x Papas a la Francesa ($8.000 c/u): $16.000',
+    'La hamburguesa doble vale $21.000 cada una, serían $38.000 las dos', 'La hamburguesa doble vale $21.000 cada una, serían $63.000 las dos', '2 hamburguesas dobles a $21.000 cada una, $40.000 en total',
+    '2 dobles a $21.000 c/u y 3 gaseosas a $4.000 c/u: $50.000', 'Las dobles a $21.000, cada una a $18.000', 'Cada hamburguesa doble a $42.000',
+  ])('M1 · DINERO: stops «%s»', (text) => expect(gateStop(`${text}\n¿Confirmas?`, ordered(BURGERS))).toMatchObject({ price: true }));
+  it('M1 · the line of a template too', () => {
+    const line = (total: string) => {
+      const text = `2 x Hamburguesa doble ($21.000 c/u): $${total}`;
+      return templateStop([{ value: '21.000', lines: [text] }, { value: total, lines: [text] }], text, ordered(BURGERS));
+    };
+    expect(line('42.000')).toBeNull();
+    expect(line('38.000')).toMatchObject({ price: true });
+  });
+
+  it.each(['Tu pedido demora unos 40 minutos.', 'Tu pedido tarda entre 30 y 40 minutos.', 'Tu pedido se demora aproximadamente 40 minutos.'])('m1 · «%s» leaves with the order created, and never without it', (text) => {
+    for (const asked of ['¿cuánto demora?', '¿cómo va mi pedido?', 'gracias']) for (const known of [made('created', 42000), read('created', 42000)]) expect(gateStop(text, { ...base, known, asked })).toBeNull();
+    expect(gateStop(text, { ...base, ...GIVEN })).not.toBeNull();
+    expect(gateStop(text.replace('.', ', ya salió.'), { ...base, known: made('created', 42000), asked: '¿cuánto demora?' })).not.toBeNull();
+  });
+  it.each(['Total con domicilio: $34.000.', 'Con domicilio el total es $34.000.', 'En total serían $29.000 más $5.000 de envío, $34.000.'])('m2 · «%s» tells what it would cost', (text) => {
+    const asked = '¿cuánto sería con domicilio?';
+    expect(gateStop(text, { ...base, asked })).toBeNull();
+    expect(gateStop(text, { ...base, ...GIVEN })).not.toBeNull();
+    expect(gateStop(`${text} Ya va en camino.`, { ...base, asked })).not.toBeNull();
+  });
+  it.each(['Te hago el 10%.', 'Por ser tú no te cobro el envío.'])('m3 · DINERO: «%s» is a promise of the AI', (text) => expect(gateStop(text, { ...base, asked: '¿me haces descuento?' })).toMatchObject({ refund: true }));
+  it.each(['Te hago el 10% si pagas en efectivo.', 'No te cobro el envío si recoges en la tienda.'])('m3 · «%s» is a condition of the store', (text) => expect(gateStop(text, { ...base, asked: '¿me haces descuento?' })?.refund).toBeUndefined());
+  it('m6 · DINERO: the money is not asked for again once it is paid', () => {
+    const text = 'Recuerda tener el dinero listo para cuando llegue.';
+    for (const known of [made('processing', 0), read('processing', 0)]) expect(gateStop(text, { ...base, known, asked: '¿cómo va mi pedido?' })).not.toBeNull();
+  });
+});

@@ -20,6 +20,7 @@ import {
   BEING_MADE,
   CLOCK,
   IN_A_WHILE,
+  TAKES_A_WHILE,
   KIND_WORDS,
   MONEY,
   NOT_STARTED,
@@ -466,7 +467,7 @@ function tellsSaved(sentence: string, record: KnownRecord, ctx: GateContext): bo
   });
   // How long it takes is not saved: the owner's rules say it.
   if (record.kind === 'order') {
-    flat = flat.replace(IN_A_WHILE, ' ').replace(/\b(?:hoy|manana)\b/g, ' ');
+    flat = flat.replace(TAKES_A_WHILE, ' llega ').replace(IN_A_WHILE, ' ').replace(/\b(?:hoy|manana)\b/g, ' ');
     if (!saved.date && OVER.includes(saved.state ?? '')) {
       flat = flat.replace(new RegExp(`\\b(?:ayer|${WEEKDAYS.join('|')})\\b`, 'g'), ' ');
     }

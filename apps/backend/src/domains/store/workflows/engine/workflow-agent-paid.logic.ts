@@ -169,6 +169,8 @@ const NOT_ARRIVED = '(?:(?:nos|me|se|te|ha|han|he|hemos) )*(?:llega|llego|llegad
 const OF_ANOTHER = '(?! (?:de|del|por|para) (?:(?:el|la|tu|un|una|otr[oa]) )?(?:domicilio|envio|otr[oa]|nuev[oa]))';
 /** Review r23 (m3) · DINERO: «aún falta el pago», «no nos llega tu pago», «le pagas al domiciliario». */
 const STILL_OWED: readonly RegExp[] = [
+  // Review r25 (m6): «recuerda tener el dinero listo para cuando llegue»
+  /\b(?:ten|tenga|tener) (?:(?:el|la|tu|su) )?(?:dinero|efectivo|plata) (?:ya )?(?:list[oa]|a (?:la )?mano)(?!\p{L})/gu,
   new RegExp(`\\b(?:falta|faltaria|(?:esta|queda|sigue) pendiente) (?:(?:aun|todavia|solo|solamente|que llegue) )*${THE} ${MONEY_IN}(?!\\p{L})${OF_ANOTHER}`, 'gu'),
   new RegExp(`\\b${THE} ${MONEY_IN} (?:(?:aun|todavia) )*(?:esta|queda|sigue|aparece) (?:(?:aun|todavia) )*pendiente(?!\\p{L})`, 'gu'),
   new RegExp(`\\bno ${NOT_ARRIVED} (?:(?:aun|todavia) )*(?:${THE}|ningun) ${MONEY_IN}(?!\\p{L})${OF_ANOTHER}`, 'gu'),

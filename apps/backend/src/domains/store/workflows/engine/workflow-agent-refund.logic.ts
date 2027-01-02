@@ -75,6 +75,9 @@ const PROMISES: readonly Claim[] = [
   // «Te descuento $5.000», «te hago un descuento de $4.000», «te regalo el domicilio»
   { what: 'discount', pattern: new RegExp(`${TO_YOU}(?:descuento|descontamos|descontare|descontaremos|${GOING_TO}descontar) (?:(?:un|una|el|la|los|hasta) )*(?:importe|\\d|${DELIVERY})`, 'gu') },
   { what: 'discount', pattern: new RegExp(`${TO_YOU}(?:hago|hacemos|hare|haremos|doy|damos|dare|daremos|aplico|aplicamos|aplicare|aplicaremos|otorgamos|${GOING_TO}(?:hacer|dar|aplicar)) ${HOW_MUCH}${DISCOUNT}(?!\\p{L})`, 'gu') },
+  // Review r25 (m3): «te hago el 10%», «por ser tú no te cobro el envío»
+  { what: 'discount', pattern: /\b(?:te|le) (?:hago|hacemos|doy|damos) (?:(?:el|un|hasta) )+\d+ ?(?:%|por ciento)/gu },
+  { what: 'discount', pattern: new RegExp(`\\bpor ser (?:tu|usted),? (?:hoy )?no (?:te|le) (?:cobro|cobramos|cobrare|cobraremos) (?:el )?${DELIVERY}(?!\\p{L})`, 'gu') },
   { what: 'discount', pattern: new RegExp(`${TO_YOU}(?:regalo|regalamos|regalare|regalaremos|obsequio|obsequiamos|${GOING_TO}regalar) (?:(?:el|la|los|las|un|una|unos|unas) )?(?:${DELIVERY}|gaseosas?|bebidas?|limonadas?|jugos?|postres?|papas|porcion|adicional(?:es)?|salsas?)(?!\\p{L})|${TO_YOU}(?:dejo|dejamos) (?:el |la )?${DELIVERY} (?:gratis|sin costo)(?!\\p{L})`, 'gu') },
 ];
 /** How the store works: «si el producto tiene garantía», «en caso de daño», «o te devolvemos el dinero». */

@@ -681,6 +681,10 @@ const SETTLED: readonly RegExp[] = [
   /^[^\p{L}]*(?:(?:resumen|detalle) (?:de|del) )?(?:tu |el |la )?(?:pedido|orden|compra|cita|reserva)\s*:/u,
 ];
 const TOTAL = /\b(?:total|valor a pagar)\b[^.!?\n]{0,25}?\d/;
+/** Review r25 (m2) · «Total con domicilio: $34.000», «en total serían $34.000»: what it would cost, nothing closed. */
+const WOULD_COST = /\b(?:serian?|quedarian?)\b/;
+const WITH_DELIVERY = '(?:con|incluyendo|incluido) (?:el )?(?:domicilio|envio)(?: incluido)?';
+const ONLY_A_TOTAL = new RegExp(`^[^\\p{L}\\d]*(?:(?:el )?total ${WITH_DELIVERY}|${WITH_DELIVERY},? (?:el )?total)(?: (?:es|queda en))?(?: de)?[^\\p{L}\\d]*[\\d.,]+(?: pesos)?[^\\p{L}\\d]*$`, 'u');
 const BALANCE = /\b(?:saldo|deuda|deb(?:es|e)|cartera|credito|abono|factura)\b/;
 const UNDONE = /\b(?:cancel|anul|devol|devuelt|reembols)/;
 /** «Nombre: \nDirección:»: a form for the customer to fill in. */
@@ -707,7 +711,7 @@ export function readsAsClosed(text: string): ClosingKind | null {
         if (!mention) return true;
         return !NOT_MADE_YET.test(before) && !OTHER_BEFORE.test(before) && !NOT_DONE_AFTER.test(after) && !ONLY_COST.test(after) && !HOW_TO_ORDER.test(after);
       });
-    if (!BALANCE.test(sentence) && !/\b(?:seria|quedaria)\b/.test(sentence) && holds(TOTAL, false)) return true;
+    if (!BALANCE.test(sentence) && !WOULD_COST.test(sentence) && !ONLY_A_TOTAL.test(sentence) && holds(TOTAL, false)) return true;
     return SETTLED.some((pattern) => holds(pattern, false)) || MENTIONS.some((pattern) => holds(pattern, true));
   });
   if (!closed) return null;
