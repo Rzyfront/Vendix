@@ -767,7 +767,7 @@ export class OrdersListComponent {
         label: 'Cliente',
         sortable: false,
         grow: true,
-        cellClass: () => 'w-14 !min-w-[min(100%,10rem)] truncate',
+        cellClass: () => 'w-[3.25rem] !min-w-[min(100%,10rem)] truncate',
       },
       channel: { label: 'Canal' },
       mesa: {

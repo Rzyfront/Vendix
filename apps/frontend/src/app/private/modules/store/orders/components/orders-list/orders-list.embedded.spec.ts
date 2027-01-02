@@ -535,11 +535,21 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
       expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth);
     });
 
-    it('las celdas son compactas a cualquier ancho', () => {
+    it('QUI-1554: las celdas son compactas y dejan aire entre columnas, más si sobra ancho', () => {
       const td = getComputedStyle(cells(1)[0].closest('td')!);
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
       expect(parseFloat(td.paddingTop)).toBeCloseTo(0.375 * rem, 1);
-      expect(parseFloat(td.paddingLeft)).toBeLessThanOrEqual(0.3125 * rem + 0.1);
+      // 398 y 559 px: 9 px entre columnas; con ancho de sobra, 16 px.
+      for (const [width, side] of [['398px', 0.28125], ['559px', 0.28125], ['837px', 0.5]] as const) {
+        el().style.width = width;
+        for (const cell of Array.from(
+          el().querySelectorAll('thead th, tbody tr:first-child td'),
+          (node) => getComputedStyle(node),
+        )) {
+          expect(parseFloat(cell.paddingLeft)).withContext(width).toBeCloseTo(side * rem, 0);
+          expect(cell.paddingRight).withContext(width).toBe(cell.paddingLeft);
+        }
+      }
     });
 
     it('ordenar vuelve arriba sin quitar las filas de la pantalla', () => {
