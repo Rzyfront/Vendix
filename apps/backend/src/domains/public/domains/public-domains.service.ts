@@ -4,6 +4,7 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { S3Service } from '@common/services/s3.service';
 import { isApiPartnerOrg } from '../../auth/helpers/api-partner-scope.helper';
 import { computeNextOpenMessage } from '../../store/settings/utils/next-open-time.util';
+import { VENDIX_BRAND_COLORS } from '@common/constants/vendix-brand-colors';
 
 /**
  * 🌐 Public Domains Service
@@ -116,21 +117,21 @@ export class PublicDomainsService {
             primary_color:
               inicioColores.primary_color ||
               storeBranding?.primary_color ||
-              '#3B82F6',
+              VENDIX_BRAND_COLORS.primary,
             secondary_color:
               inicioColores.secondary_color ||
               storeBranding?.secondary_color ||
-              '#10B981',
+              VENDIX_BRAND_COLORS.secondary,
             accent_color:
               inicioColores.accent_color ||
               storeBranding?.accent_color ||
-              '#F59E0B',
+              VENDIX_BRAND_COLORS.accent,
             // Colores de fondo/texto con defaults
-            background_color: '#F4F4F4',
-            surface_color: '#FFFFFF',
-            text_color: '#222222',
-            text_secondary_color: '#666666',
-            text_muted_color: '#999999',
+            background_color: VENDIX_BRAND_COLORS.background,
+            surface_color: VENDIX_BRAND_COLORS.surface,
+            text_color: VENDIX_BRAND_COLORS.text,
+            text_secondary_color: VENDIX_BRAND_COLORS.textSecondary,
+            text_muted_color: VENDIX_BRAND_COLORS.textMuted,
             // Logo y favicon desde inicio o store branding
             name: storeBranding?.name,
             logo_url:

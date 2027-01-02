@@ -12,6 +12,7 @@ src/app.controller.spec.ts
 src/common/access/panel-order.parity.spec.ts
 src/common/audit/audit.interceptor.spec.ts
 src/common/constants/document-types.spec.ts
+src/common/helpers/branding-generator.helper.spec.ts
 src/common/helpers/fiscal-identity.helper.pairs.spec.ts
 src/common/helpers/organization-fiscal-columns.helper.spec.ts
 src/common/helpers/sign-product-images.helper.spec.ts

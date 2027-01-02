@@ -63,6 +63,7 @@ import { SelectorOption } from '../../../../shared/components/selector/selector.
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { ProductState } from '../products/interfaces';
 import { panelHour } from '../../../../shared/utils/panel-reading.util';
+import { VENDIX_BRAND_COLORS } from '../../../../core/constants/vendix-brand-colors';
 
 type HomeSectionKey =
   | 'slider'
@@ -336,13 +337,13 @@ export class EcommerceComponent {
   });
 
   readonly primaryColor = computed(
-    () => this.formValueSignal()?.inicio?.colores?.primary_color ?? '#3B82F6',
+    () => this.formValueSignal()?.inicio?.colores?.primary_color ?? VENDIX_BRAND_COLORS.primary,
   );
   readonly secondaryColor = computed(
-    () => this.formValueSignal()?.inicio?.colores?.secondary_color ?? '#10B981',
+    () => this.formValueSignal()?.inicio?.colores?.secondary_color ?? VENDIX_BRAND_COLORS.secondary,
   );
   readonly accentColor = computed(
-    () => this.formValueSignal()?.inicio?.colores?.accent_color ?? '#F59E0B',
+    () => this.formValueSignal()?.inicio?.colores?.accent_color ?? VENDIX_BRAND_COLORS.accent,
   );
 
   // ─── Preferencias de zona bloqueadas a Colombia ───────────────────────────
@@ -620,9 +621,9 @@ export class EcommerceComponent {
         logo_url: [''],
         favicon_url: [''],
         colores: this.fb.group({
-          primary_color: ['#3B82F6'],
-          secondary_color: ['#10B981'],
-          accent_color: ['#F59E0B'],
+          primary_color: [VENDIX_BRAND_COLORS.primary],
+          secondary_color: [VENDIX_BRAND_COLORS.secondary],
+          accent_color: [VENDIX_BRAND_COLORS.accent],
         }),
       }),
 
@@ -2070,9 +2071,9 @@ export class EcommerceComponent {
     const coloresGroup = this.settingsForm.get('inicio.colores') as FormGroup;
     if (coloresGroup) {
       coloresGroup.patchValue({
-        primary_color: branding.primary_color || '#3B82F6',
-        secondary_color: branding.secondary_color || '#10B981',
-        accent_color: branding.accent_color || '#F59E0B',
+        primary_color: branding.primary_color || VENDIX_BRAND_COLORS.primary,
+        secondary_color: branding.secondary_color || VENDIX_BRAND_COLORS.secondary,
+        accent_color: branding.accent_color || VENDIX_BRAND_COLORS.accent,
       });
       this.settingsForm.markAsDirty();
       this.toastService.success(

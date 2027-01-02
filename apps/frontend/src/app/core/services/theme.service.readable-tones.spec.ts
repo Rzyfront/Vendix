@@ -1,3 +1,4 @@
+import { VENDIX_BRAND_COLORS } from '../constants/vendix-brand-colors';
 import { TestBed } from '@angular/core/testing';
 import { BrandingConfig } from '../models/tenant-config.interface';
 import { ColorUtils } from '../utils/color.utils';
@@ -53,8 +54,28 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
     if (authState !== null) localStorage.setItem('vendix_auth_state', authState);
   });
 
+  it('sin marca cargada, los tokens de styles.scss son la paleta por defecto y se leen', () => {
+    root.removeAttribute('style');
+    root.removeAttribute('data-theme');
+    root.removeAttribute('data-theme-preset');
+    const tokens: Array<[string, string]> = [
+      ['--color-primary', VENDIX_BRAND_COLORS.primary],
+      ['--color-secondary', VENDIX_BRAND_COLORS.secondary],
+      ['--color-accent', VENDIX_BRAND_COLORS.accent],
+      ['--color-background', VENDIX_BRAND_COLORS.background],
+      ['--color-border', VENDIX_BRAND_COLORS.border],
+      ['--color-text-primary', VENDIX_BRAND_COLORS.text],
+    ];
+    for (const [token, color] of tokens) {
+      expect(computed(token).toUpperCase()).withContext(token).toBe(color);
+    }
+    expect(
+      ColorUtils.contrastRatio(computed('--color-text-on-primary'), computed('--color-primary')),
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
   for (const mode of ['light', 'dark'] as const) {
-    for (const brand of ['#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
+    for (const brand of ['#29EC71', '#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
       it(`${mode}: los montos en ${brand} se leen en liso y sobre los tintes del cobro`, async () => {
         service.applyMode(mode, false);
         await service.applyBranding(branding(brand));
@@ -241,7 +262,7 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
       });
     }
 
-    for (const brand of ['#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
+    for (const brand of ['#29EC71', '#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
       it(`monocromo claro: el foco en ${brand} se ve en el menú, el encabezado y el contenido`, async () => {
         service.applyMode('light', false);
         await service.applyBranding(branding(brand));
@@ -424,7 +445,7 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
         }
       });
 
-      for (const brand of ['#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
+      for (const brand of ['#29EC71', '#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
         it(`${mode}: la inicial del cliente en ${brand} se lee sobre el lienzo teñido`, async () => {
           service.applyMode(mode, false);
           await service.applyBranding(branding(brand));

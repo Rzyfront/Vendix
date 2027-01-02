@@ -13,6 +13,7 @@ import {
   pwaManifestCacheKey,
 } from '@common/config/pwa-cache-keys';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
+import { VENDIX_BRAND_COLORS } from '@common/constants/vendix-brand-colors';
 import {
   VENDIX_APPLE_TOUCH_180_BASE64,
   VENDIX_ICON_192_BASE64,
@@ -20,11 +21,11 @@ import {
 } from './assets/vendix-brand-icons';
 
 /**
- * Vendix brand green. Used as `theme_color` / `background_color` and as the
+ * Vendix executive green. Used as `theme_color` / `background_color` and as the
  * opaque canvas behind a derived tenant icon when the tenant has no branding
  * color configured.
  */
-const DEFAULT_THEME_COLOR = '#2F6F4E';
+const DEFAULT_THEME_COLOR = VENDIX_BRAND_COLORS.secondary;
 
 /** Cache TTL, in ms, for both the manifest and the resolved icon binaries. */
 const PWA_CACHE_TTL_MS = 300_000;

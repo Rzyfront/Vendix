@@ -57,6 +57,7 @@ import { DnsInstructionsComponent } from '../dns-instructions/dns-instructions.c
 import { ImageUploadService } from '../../../../../../shared/services';
 import { dataUrlToFile } from '../../../../../../shared/utils';
 import { firstValueFrom } from 'rxjs';
+import { VENDIX_BRAND_COLORS } from '../../../../../../core/constants/vendix-brand-colors';
 
 type DomainAssetField = 'logo_url' | 'favicon';
 
@@ -732,9 +733,9 @@ export class DomainEditModalComponent implements OnInit, OnChanges {
       store_name: [''],
       logo_url: [''],
       favicon: [''],
-      primary_color: ['#007bff'],
-      secondary_color: ['#6c757d'],
-      accent_color: ['#28a745'],
+      primary_color: [VENDIX_BRAND_COLORS.primary],
+      secondary_color: [VENDIX_BRAND_COLORS.secondary],
+      accent_color: [VENDIX_BRAND_COLORS.accent],
     });
 
     this.seoForm = this.fb.group({
@@ -831,9 +832,9 @@ export class DomainEditModalComponent implements OnInit, OnChanges {
       store_name: config.branding?.store_name || '',
       logo_url: config.branding?.logo_url || '',
       favicon: config.branding?.favicon || '',
-      primary_color: config.branding?.primary_color || '#007bff',
-      secondary_color: config.branding?.secondary_color || '#6c757d',
-      accent_color: config.branding?.accent_color || '#28a745',
+      primary_color: config.branding?.primary_color || VENDIX_BRAND_COLORS.primary,
+      secondary_color: config.branding?.secondary_color || VENDIX_BRAND_COLORS.secondary,
+      accent_color: config.branding?.accent_color || VENDIX_BRAND_COLORS.accent,
     });
 
     this.logoPreview.set(this.resolvePreview(config.branding?.logo_url));

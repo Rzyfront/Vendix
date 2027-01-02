@@ -3,6 +3,34 @@ import { CURRENT_SCHEMA_VERSION } from '../migrations/settings-migrator.service'
 import { createDefaultFiscalStatusBlock } from '@common/interfaces/fiscal-status.interface';
 import { StoreIndustry } from '../../stores/dto/index';
 import { KDS_DELIVERABLE_DEFAULTS } from '../../kitchen-fire/kds-deliverable-types';
+import { VENDIX_BRAND_COLORS } from '@common/constants/vendix-brand-colors';
+
+/**
+ * Colores de fábrica anteriores a la paleta de Vex (ene-2027). Muchas tiendas los
+ * guardaron sin haberlos elegido: siguen sin contar como marca propia.
+ */
+const PREVIOUS_FACTORY_BRANDING: Readonly<Record<string, string>> = {
+  primary_color: '#7ED7A5',
+  secondary_color: '#2F6F4E',
+  accent_color: '#FFFFFF',
+  background_color: '#F4F4F4',
+  surface_color: '#FFFFFF',
+  text_color: '#222222',
+  text_secondary_color: '#666666',
+  text_muted_color: '#999999',
+};
+
+/** ¿Ese color de marca es uno de fábrica (actual o anterior) y no uno elegido? */
+export function isFactoryBrandingColor(key: string, value: string): boolean {
+  const current = getDefaultStoreSettings().branding as unknown as Record<
+    string,
+    unknown
+  >;
+  const color = value.trim().toLowerCase();
+  return [current[key], PREVIOUS_FACTORY_BRANDING[key]].some(
+    (factory) => typeof factory === 'string' && factory.toLowerCase() === color,
+  );
+}
 
 export function getDefaultStoreSettings(): StoreSettings {
   return {
@@ -16,14 +44,14 @@ export function getDefaultStoreSettings(): StoreSettings {
     // Branding completo (reemplaza domain.config.branding)
     branding: {
       name: 'Vendix',
-      primary_color: '#7ED7A5',
-      secondary_color: '#2F6F4E',
-      accent_color: '#FFFFFF',
-      background_color: '#F4F4F4',
-      surface_color: '#FFFFFF',
-      text_color: '#222222',
-      text_secondary_color: '#666666',
-      text_muted_color: '#999999',
+      primary_color: VENDIX_BRAND_COLORS.primary,
+      secondary_color: VENDIX_BRAND_COLORS.secondary,
+      accent_color: VENDIX_BRAND_COLORS.accent,
+      background_color: VENDIX_BRAND_COLORS.background,
+      surface_color: VENDIX_BRAND_COLORS.surface,
+      text_color: VENDIX_BRAND_COLORS.text,
+      text_secondary_color: VENDIX_BRAND_COLORS.textSecondary,
+      text_muted_color: VENDIX_BRAND_COLORS.textMuted,
       logo_url: undefined,
       favicon_url: undefined,
       custom_css: undefined,
@@ -732,9 +760,9 @@ export function getDefaultStoreSettings(): StoreSettings {
     // Legacy: Mantener por compatibilidad (redundante con branding)
     app: {
       name: 'Vendix',
-      primary_color: '#7ED7A5',
-      secondary_color: '#2F6F4E',
-      accent_color: '#FFFFFF',
+      primary_color: VENDIX_BRAND_COLORS.primary,
+      secondary_color: VENDIX_BRAND_COLORS.secondary,
+      accent_color: VENDIX_BRAND_COLORS.accent,
       theme: 'default',
     },
   };
