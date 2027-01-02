@@ -10,7 +10,7 @@ import * as request from 'supertest';
 import { closeTwoStoreHarness, describeTwoStores, withTwoStores, type HarnessStore, type TwoStoreHarness } from '../../../../../../test/imports/two-store.harness';
 import { buildHandZip } from '../../extract/tabular/tabular.fixtures-spec';
 import { AGENT_IMPORT_GUARD_KEY } from '../../vex/agent-import.guard';
-import { importArchiveSecret, importDocumentHmac, importNumberHmac } from '../import-archive-index';
+import { importArchiveSecret, importDocumentHmac, importNumberHmac, importNumberToken } from '../import-archive-index';
 import { DELETE, OWNER, PAYROLL, SALES, SALES_TABLE, archiveQueryWorld, type KeptSheet } from '../import-archive-query.world-spec';
 import { ImportArchiveErasureController } from './import-archive-erasure.controller';
 
@@ -545,6 +545,22 @@ describeTwoStores('Borrar del archivo histórico · Postgres (u6-14)', () => {
       expect(saying(w, h.a, LAURA, 'Laura')).toEqual([]);
       const marks = [importNumberHmac(importArchiveSecret()!, h.a.store_id, LAURA)!, importDocumentHmac(importArchiveSecret()!, h.a.store_id, LAURA)!];
       expect(await h.tx.import_archive_entries.count({ where: { store_id: h.a.store_id, document_hmac: { in: marks } } })).toBe(0);
+    });
+  });
+
+  it('su cédula bajo «Documento», junto a quien atendió y al NIT de la empresa: al borrarla no queda su huella, y el número de otra venta sigue (QUI-1471, r20)', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [
+        sales(['Factura', 'NIT', 'Cliente', 'Total', 'Vendedor', 'Documento'], ['FV-1', '900123456', 'Acme SAS', '100', 'Laura Gomez', `CC ${LAURA}`], ['FV-2', '900123456', 'Acme SAS', '200', 'Pedro Ruiz', '10452']),
+      ]);
+      const token = (number: string) => importNumberToken(importNumberHmac(importArchiveSecret()!, h.a.store_id, number)!);
+      const marked = (number: string) => h.tx.import_archive_entries.count({ where: { store_id: h.a.store_id, name_hmacs: { has: token(number) } } });
+      expect(await marked(`CC ${LAURA}`)).toBe(1);
+      expect((await erase(w).expect(200)).body.data).toMatchObject({ rows: 0, mentions: 1 });
+      expect(await marked(`CC ${LAURA}`)).toBe(0);
+      expect(await marked('10452')).toBe(1);
+      expect(await found(w, sets[0], { number: '10452' })).toEqual([3]);
+      expect(await found(w, sets[0], { name: 'acme' })).toEqual([2, 3]);
     });
   });
 

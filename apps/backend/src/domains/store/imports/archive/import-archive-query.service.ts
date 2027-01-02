@@ -907,11 +907,11 @@ export class ImportArchiveQueryService {
     if (!number || written.length === 0) return {};
     const store = { store_id: this.access.context().store_id };
     const edge = (order: Prisma.Sql) => Prisma.sql`(SELECT x."document_number", x."document_hmac", x."name_hmacs" FROM "import_archive_entries" x
-      WHERE ${tenantSql(store, 'x')} AND x."archive_id" = s.id ORDER BY x."row_number" ${order} LIMIT ${PREFIX_ROWS})`;
+      WHERE ${tenantSql(store, 'x')} AND x."archive_id" = s."id" ORDER BY x."row_number" ${order} LIMIT ${PREFIX_ROWS})`;
     const [{ count }] = await importScopedQueryRaw<{ count: number }[]>(
       this.prisma.withoutScope(),
-      importScopedSql`SELECT COUNT(*)::int AS count FROM unnest(${written.map((set) => set.id)}::int[]) AS s(id)
-        WHERE NOT EXISTS (
+      importScopedSql`SELECT COUNT(*)::int AS count FROM "import_archives" s
+        WHERE ${tenantSql(store, 's')} AND s."id" = ANY(${written.map((set) => set.id)}::int[]) AND NOT EXISTS (
           SELECT 1 FROM (${edge(Prisma.sql`ASC`)} UNION ALL ${edge(Prisma.sql`DESC`)}) f
           WHERE f."document_number" IS NOT NULL OR f."document_hmac" LIKE 'n%' OR EXISTS (SELECT 1 FROM unnest(f."name_hmacs") AS w(hmac) WHERE w.hmac LIKE 'n%')
         )`,
