@@ -1306,17 +1306,17 @@ footer {
   }
 }
 
-/* ROI CALCULATOR — pista verde oscura en los sliders. El fondo del input
+/* ROI CALCULATOR (solo en la portada de vendix.online) — pista verde ejecutivo en los sliders. El fondo del input
  * no basta: el track nativo (y el reset de @tailwindcss/forms) pinta encima,
  * así que se recolorea el pseudo-elemento en ambos motores. El thumb sigue
  * con `accent-emerald-600`, no se toca. */
 input[type='range'].roi-range::-webkit-slider-runnable-track {
-  background-color: #1f4f37;
+  background-color: #092d20;
   height: 8px;
   border-radius: 9999px;
 }
 input[type='range'].roi-range::-moz-range-track {
-  background-color: #1f4f37;
+  background-color: #092d20;
   height: 8px;
   border-radius: 9999px;
 }
@@ -1330,7 +1330,7 @@ input[type='range'].roi-range::-webkit-slider-thumb {
   height: 20px;
   border: none;
   border-radius: 9999px;
-  background: #059669;
+  background: #29ec71;
   margin-top: -6px;
   cursor: pointer;
 }
@@ -1339,7 +1339,7 @@ input[type='range'].roi-range::-moz-range-thumb {
   height: 20px;
   border: none;
   border-radius: 9999px;
-  background: #059669;
+  background: #29ec71;
   cursor: pointer;
 }
 

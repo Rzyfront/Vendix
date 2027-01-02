@@ -207,5 +207,21 @@ describe('PublicPwaService — tenant icon source', () => {
         'Vendix Demo',
       );
     });
+
+    it('paints vendix.online with the marketing palette, never a tenant', async () => {
+      publicDomains.resolveDomain.mockResolvedValue({
+        app: 'VENDIX_LANDING',
+        branding: { primary_color: '#7ED7A5' },
+      });
+      const marketing = await service.buildManifest('vendix.test');
+      expect(marketing['theme_color']).toBe('#29EC71');
+      expect(marketing['background_color']).toBe('#092D20');
+
+      buildService();
+      publicDomains.resolveDomain.mockResolvedValue(storeDomain());
+      const store = await service.buildManifest('shop.test');
+      expect(store['theme_color']).toBe('#2ecc71');
+      expect(store['background_color']).toBe('#2ecc71');
+    });
   });
 });

@@ -33,6 +33,8 @@ export class ManifestService {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
   private static readonly DEFAULT_THEME_COLOR = VENDIX_BRAND_COLORS.secondary;
+  /** Verde Vendix: color de la web comercial (igual que index.marketing-preview.html). */
+  private static readonly MARKETING_THEME_COLOR = '#29EC71';
 
   /**
    * Sincroniza con el tenant resuelto los meta que el manifest servido por el
@@ -49,7 +51,9 @@ export class ManifestService {
 
       const appName = this.resolveName(config, appType);
       const themeColor =
-        branding?.primary_color || ManifestService.DEFAULT_THEME_COLOR;
+        appType === AppType.VENDIX_LANDING
+          ? ManifestService.MARKETING_THEME_COLOR
+          : branding?.primary_color || ManifestService.DEFAULT_THEME_COLOR;
 
       this.updateThemeColorMeta(themeColor);
       // iOS ignora name/short_name del manifest: el nombre de la app instalada en

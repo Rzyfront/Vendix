@@ -426,7 +426,7 @@ export class SubscriptionProrationService {
     // as a reward or with a coupon.
     const creditableEnd =
       kind === 'upgrade' && !isFreeOrigin
-        ? ((await readPaidPeriod(this.prisma, sub))?.end ?? periodEnd)
+        ? ((await readPaidPeriod(this.prisma, sub, now))?.end ?? periodEnd)
         : periodEnd;
     const rawDaysRemaining = Math.max(
       0,

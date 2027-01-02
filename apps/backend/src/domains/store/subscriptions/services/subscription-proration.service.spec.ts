@@ -574,6 +574,63 @@ describe('SubscriptionProrationService', () => {
       },
     );
 
+    // 30 days paid and 30 given on the same day: the paid ones wait.
+    it.each([
+      ['plan_upgrade', 10, '100000.00', 30],
+      ['plan_upgrade', 31, '103333.33', 29],
+      ['plan_upgrade', 45, '150000.00', 15],
+      ['plan_days', 31, '103333.33', 29],
+    ])('%s, day %i of the gift: charges %s', async (kind, day, charge, own) => {
+      const DAY = 86_400_000;
+      const given = new Date('2026-12-30T15:00:00Z');
+      const end = new Date(given.getTime() + 60 * DAY);
+      jest.useFakeTimers({ now: new Date(given.getTime() + day * DAY) });
+      try {
+        prismaMock.store_subscription_rewards.findMany.mockResolvedValue([
+          {
+            kind,
+            days: 30,
+            created_at: given,
+            valid_until:
+              kind === 'plan_upgrade' ? new Date(given.getTime() + 30 * DAY) : end,
+            period_end: kind === 'plan_upgrade' ? end : null,
+          },
+        ]);
+        prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+          subFixture({
+            paid_plan_id: 5,
+            current_period_start: given,
+            current_period_end: end,
+          }),
+        );
+        prismaMock.subscription_plans.findUnique.mockImplementation(
+          async ({ where }: any) => ({
+            id: where.id,
+            code: `plan-${where.id}`,
+            name: `Plan ${where.id}`,
+            base_price: new Prisma.Decimal(where.id === 5 ? 100_000 : 200_000),
+            max_partner_margin_pct: null,
+            billing_cycle: 'monthly',
+          }),
+        );
+        billingMock.computePricing.mockImplementation((input: any) => ({
+          base_price: input.plan.base_price,
+          margin_pct: new Prisma.Decimal(0),
+          margin_amount: new Prisma.Decimal(0),
+          fixed_surcharge: new Prisma.Decimal(0),
+          effective_price: input.plan.base_price,
+          partner_org_id: null,
+        }));
+
+        const preview = await service.preview(1, 6);
+
+        expect(preview.proration_amount).toBe(charge);
+        expect(preview.days_remaining).toBe(own);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('1 paid day + a coupon of 60 days: the credit only counts the paid day', async () => {
       const DAY = 86_400_000;
       const now = new Date('2026-12-30T15:00:00Z');

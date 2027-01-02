@@ -4,6 +4,7 @@ import {
   OnDestroy,
   PLATFORM_ID,
   DestroyRef,
+  ElementRef,
   inject,
   signal,
   computed,
@@ -146,6 +147,7 @@ const DOCK_ITEMS: DockItem[] = [
 export class HeroLiveDashboardComponent implements OnInit, OnDestroy {
   private readonly platformId = inject(PLATFORM_ID);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly isBrowser = isPlatformBrowser(this.platformId);
 
   private tickTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -404,23 +406,25 @@ export class HeroLiveDashboardComponent implements OnInit, OnDestroy {
     if (points.length === 0 || slices.length === 0) return;
 
     // Misma resolución de color que DashboardComponent: tokens del tema con fallback.
+    // Se leen del propio componente: la portada redefine la paleta en su :host.
     const style = this.isBrowser
-      ? getComputedStyle(document.documentElement)
+      ? getComputedStyle(this.host.nativeElement)
       : (null as unknown as CSSStyleDeclaration);
     const cssVar = (name: string, fallback: string): string => {
       const v = style?.getPropertyValue(name)?.trim();
       return v || fallback;
     };
-    const primary = cssVar('--color-primary', '#10b981');
-    const accent = cssVar('--color-accent', '#06b6d4');
-    const muted = cssVar('--color-muted-foreground', '#64748b');
-    const grid = cssVar('--color-border', '#e5e8ef');
-    const textColor = cssVar('--color-text-primary', '#374151');
+    const primary = cssVar('--color-primary', '#29ec71');
+    const accent = cssVar('--color-accent', '#97ffc6');
+    const muted = cssVar('--color-muted-foreground', '#56657a');
+    const grid = cssVar('--color-border', '#dce3eb');
+    const textColor = cssVar('--color-text-primary', '#182334');
     const surfaceColor = cssVar('--color-surface', '#fff');
+    const secondary = cssVar('--color-secondary', '#092d20');
     const pieColors = [
-      cssVar('--color-accent', '#abf7d6'),
+      cssVar('--color-accent', '#97ffc6'),
       primary,
-      cssVar('--color-secondary', '#07271c'),
+      secondary,
     ];
 
     this.trendChartOptions.set({
@@ -478,12 +482,12 @@ export class HeroLiveDashboardComponent implements OnInit, OnDestroy {
               x2: 0,
               y2: 1,
               colorStops: [
-                { offset: 0, color: `${primary}4D` },
-                { offset: 1, color: `${primary}0D` },
+                { offset: 0, color: `${primary}B3` },
+                { offset: 1, color: `${primary}1A` },
               ],
             },
           },
-          lineStyle: { color: primary, width: 2 },
+          lineStyle: { color: secondary, width: 2 },
           itemStyle: { color: primary },
         },
         {

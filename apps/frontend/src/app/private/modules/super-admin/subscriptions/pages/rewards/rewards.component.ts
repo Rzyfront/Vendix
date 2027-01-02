@@ -52,6 +52,7 @@ export function toRewardRow(reward: Reward): RewardRow {
     date: formatPanelDateTime(reward.created_at, 'America/Bogota'),
     granted_by: reward.granted_by ?? '—',
     notices: [
+      `Panel: ${reward.seen_at ? 'visto' : 'sin ver'}`,
       `Correo: ${NOTICE_LABELS[reward.store_email_status]}`,
       `WhatsApp: ${NOTICE_LABELS[reward.whatsapp_status]}`,
       // Vendix's own copy only matters when it did not go out.

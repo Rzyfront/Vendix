@@ -18,7 +18,7 @@ import { CommercialConsentService } from './commercial-consent.service';
       class="fixed inset-x-0 bottom-0 z-40 px-4 pb-4 sm:px-6"
     >
       <div
-        class="mx-auto max-w-3xl rounded-2xl border border-emerald-900/60 bg-[#00170d] text-white shadow-2xl p-4 sm:p-5"
+        class="mx-auto max-w-3xl rounded-2xl border border-white/10 bg-[#092D20] text-white shadow-2xl p-4 sm:p-5"
       >
         <p id="consent-banner-title" class="text-sm font-bold mb-1">
           Tu privacidad en Vendix

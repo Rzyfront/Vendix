@@ -34,7 +34,7 @@ import { WorkflowAccessPanelComponent } from '../components/workflow-access-pane
 import { WorkflowConnectionsComponent } from '../inbound/workflow-connections.component';
 import { WorkflowEditorLookups } from './workflow-editor-lookups.service';
 import { WorkflowEditorStore } from './workflow-editor.store';
-import { EDITOR_PANEL_STYLES, isWideScreen, readPanelPref, writePanelPref } from './editor-panels';
+import { EDITOR_PANEL_STYLES, isWideScreen, propertiesPanelClassFor, readPanelPref, writePanelPref } from './editor-panels';
 import type { WorkflowDefinitionV1 } from '../../../../../shared/workflows/contract/workflow-contract';
 import { PlanPaywallService } from '../../../../../core/services/plan-paywall.service';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
@@ -273,7 +273,12 @@ export class WorkflowEditorPageComponent implements OnInit {
         : 'lg:w-72 lg:shrink-0',
   );
   readonly propertiesPanelClass = computed(() =>
-    this.vexOpen() ? 'hidden' : this.propertiesCollapsed() ? 'lg:hidden' : 'lg:w-96 lg:shrink-0',
+    propertiesPanelClassFor({
+      vexOpen: this.vexOpen(),
+      collapsed: this.propertiesCollapsed(),
+      triggerOpen: this.store.triggerSelection() !== null,
+      stageType: this.store.selectedStage()?.type,
+    }),
   );
 
   /** QUI-1094: «Diseñar con Vex» mode (chat + live canvas, manual forms collapsed). */

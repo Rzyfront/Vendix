@@ -134,6 +134,7 @@ export class SubscriptionManualPaymentService {
             triggeredByUserId: opts.recordedByUserId,
             periodEnd: opts.periodEnd,
             periodStart: opts.periodStart,
+            giftFirst: true,
             planId: opts.planId,
             payload: {
               manual_payment: true,

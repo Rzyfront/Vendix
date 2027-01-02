@@ -7,6 +7,11 @@ import {
 } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import {
+  keptGiftPayload,
+  PLAN_RANK_SELECT,
+  rewardTimeLeft,
+} from '../types/reward-plan';
 import { SubscriptionAccessService } from './subscription-access.service';
 import {
   FREE_PLAN_LAPSE_REASON,
@@ -218,6 +223,12 @@ export interface EnsureOperationalContext {
    * the new end of the period instead of being voided.
    */
   keepRenewalChoice?: boolean;
+  /**
+   * QUI-1531 — the store paid for this period: if it is still using a better
+   * plan Vendix gave it, the period ends that much later, so the gift is used
+   * first and the paid days wait.
+   */
+  giftFirst?: boolean;
   payload?: Record<string, unknown>;
   triggeredByUserId?: number;
   triggeredByJob?: string;
@@ -1217,12 +1228,16 @@ export class SubscriptionStateService {
         requestedPeriodEnd: ctx.periodEnd,
       });
 
+      const periodEnd = ctx.giftFirst
+        ? await this.addGiftTimeLeft(tx, subscriptionId, window.periodEnd, now)
+        : window.periodEnd;
+
       data.current_period_start =
         ctx.periodEnd && ctx.periodStart ? ctx.periodStart : now;
-      data.current_period_end = window.periodEnd;
-      data.next_billing_at = window.periodEnd;
+      data.current_period_end = periodEnd;
+      data.next_billing_at = periodEnd;
       if (args.keepRenewalChoice && args.scheduledCancelAt) {
-        data.scheduled_cancel_at = window.periodEnd;
+        data.scheduled_cancel_at = periodEnd;
       }
 
       // A rebuilt window voids the dunning clocks: `grace_soft_until`,
@@ -1243,7 +1258,7 @@ export class SubscriptionStateService {
           `cycle_days=${ctx.periodEnd ? 'explicit' : cycleDays} ` +
           `grace_days_consumed=${window.graceDaysConsumed} ` +
           `discount_days=${window.discountDays}${window.clamped ? ' (clamped)' : ''} ` +
-          `new_period_end=${window.periodEnd.toISOString()}`,
+          `new_period_end=${periodEnd.toISOString()}`,
       );
 
       if (window.clamped) {
@@ -1261,6 +1276,42 @@ export class SubscriptionStateService {
     });
 
     return rebuildWindow;
+  }
+
+  /**
+   * Where a period just paid ends once the gift in use is over. The time added
+   * is written down as given, so it never counts as balance in favour.
+   */
+  private async addGiftTimeLeft(
+    tx: Prisma.TransactionClient,
+    subscriptionId: number,
+    periodEnd: Date,
+    now: Date,
+  ): Promise<Date> {
+    // Read here: the plan the store pays for is already the one it just bought.
+    const sub = await tx.store_subscriptions.findFirst({
+      where: { id: subscriptionId },
+      select: {
+        state: true,
+        reward_plan_until: true,
+        reward_plan: { select: PLAN_RANK_SELECT },
+        paid_plan: { select: PLAN_RANK_SELECT },
+      },
+    });
+    const left = sub ? rewardTimeLeft(sub, now) : 0;
+    if (left <= 0) return periodEnd;
+
+    const until = new Date(periodEnd.getTime() + left);
+    await tx.subscription_events.create({
+      data: {
+        store_subscription_id: subscriptionId,
+        type: 'renewed',
+        payload: keptGiftPayload(left, until),
+        // The start of the period, so the time is found inside it.
+        created_at: now,
+      },
+    });
+    return until;
   }
 
   /**

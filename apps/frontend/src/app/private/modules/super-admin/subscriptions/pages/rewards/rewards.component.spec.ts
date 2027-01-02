@@ -21,6 +21,7 @@ describe('RewardsComponent (QUI-1531)', () => {
     admin_email_status: 'sent',
     store_email_status: 'sent',
     whatsapp_status: 'template_pending',
+    seen_at: null,
   };
   const page = (data: Reward[], total = data.length): RewardsPage => ({
     data,
@@ -64,7 +65,10 @@ describe('RewardsComponent (QUI-1531)', () => {
       expect(text).toContain(part);
     }
     expect(toRewardRow(reward).notices).toBe(
-      'Correo: enviado · WhatsApp: falta la aprobación de Meta',
+      'Panel: sin ver · Correo: enviado · WhatsApp: falta la aprobación de Meta',
+    );
+    expect(toRewardRow({ ...reward, seen_at: '2026-12-29T17:00:00Z' }).notices).toContain(
+      'Panel: visto',
     );
   });
 

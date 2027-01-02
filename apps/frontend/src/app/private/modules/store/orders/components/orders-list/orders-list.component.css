@@ -17,19 +17,28 @@
 /* Tabla compacta del listado incrustado: solo baja los tokens que lee
    `app-table`; el listado normal conserva los suyos. QUI-1553 — medidas para
    que las ocho columnas quepan en media pantalla de portátil (1366 px); el
-   estado de dos palabras puede ir en dos líneas solo cuando falta ancho. */
+   estado de dos palabras puede ir en dos líneas solo cuando falta ancho.
+   QUI-1554 — el relleno lateral crece con el ancho de la tabla (no de la
+   ventana): de 4,5 px por lado (9 px entre columnas) en media pantalla de
+   1366 px hasta 8 px (16 px entre columnas). Más arriba del mínimo, a 1366 px
+   la tabla se desborda. Las etiquetas de Canal y Estado hacen lo mismo (de 3 a
+   6 px por lado): ese ancho lo recibe Cliente y «Consumidor Final» cabe;
+   el radio fijo evita que la curva toque el texto cuando va en dos líneas. */
 .orders-embedded-table {
+  container-type: inline-size;
   --fs-sm: var(--fs-xs);
-  --table-cell-padding: 0.375rem 0.1875rem;
+  --table-cell-padding: 0.375rem clamp(0.28125rem, 1.7cqi - 0.3125rem, 0.5rem);
   --table-cell-min-width: 2rem;
   --table-actions-direction: row;
   --table-badge-white-space: normal;
+  --table-badge-min-width: 0;
+  --table-badge-padding: 2px clamp(0.1875rem, 1.7cqi - 0.40625rem, 0.375rem);
+  --radius-pill: 0.625rem;
 }
 
-/* 1600 px: a 1536 px este relleno aún desborda con estados largos. */
+/* 1600 px: a 1536 px los estados largos en una línea aún desbordan. */
 @media (min-width: 100rem) {
   .orders-embedded-table {
-    --table-cell-padding: 0.375rem 0.3125rem;
     --table-badge-white-space: nowrap;
   }
 }

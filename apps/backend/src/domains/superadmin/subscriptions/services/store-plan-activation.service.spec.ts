@@ -206,6 +206,7 @@ describe('StorePlanActivationService', () => {
       expect.objectContaining({
         reason: 'superadmin_plan_activation',
         triggeredByUserId: 99,
+        giftFirst: true,
         planId: 7,
       }),
     );

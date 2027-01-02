@@ -268,7 +268,7 @@
   word-break: normal;
   overflow-wrap: normal;
   transition: all var(--transition-fast) ease;
-  min-width: 60px; // Reduced min-width
+  min-width: var(--table-badge-min-width, 60px); // Reduced min-width
   max-width: 100%; // Ensure it doesn't overflow
 
   box-shadow: var(--shadow-sm);
@@ -400,9 +400,10 @@
 
 // Size variants for badges
 .status-badge-sm {
-  padding: 2px 6px;
+  // `--table-badge-padding` (opcional): relleno de la etiqueta chica.
+  padding: var(--table-badge-padding, 2px 6px);
   font-size: 10px;
-  min-width: 60px;
+  min-width: var(--table-badge-min-width, 60px);
 }
 
 .status-badge-md {
@@ -962,9 +963,9 @@
       }
 
       .status-badge {
-        padding: 2px 6px;
+        padding: var(--table-badge-padding, 2px 6px);
         font-size: 10px;
-        min-width: 60px;
+        min-width: var(--table-badge-min-width, 60px);
       }
     }
   }
@@ -1002,7 +1003,7 @@
       }
 
       .status-badge {
-        min-width: 50px;
+        min-width: var(--table-badge-min-width, 50px);
         font-size: 9px;
       }
     }
