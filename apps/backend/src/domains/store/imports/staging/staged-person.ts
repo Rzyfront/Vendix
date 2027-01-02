@@ -17,9 +17,9 @@ export function withPersonRead(data: Record<string, unknown>, columns: readonly 
   return blank && columns.some((column) => column.field === 'last_name') ? { ...read, last_name: '' } : read;
 }
 
-/** «CE 345678», «T.I. 1012345678», «Pasaporte AB12345»: the kind of document, and its number. */
-const TYPED_NUMBER = /^(\p{L}[\p{L}. ]*?)[\s.:#-]*(\d.*)$/u;
-const PASSPORT = /^(pp|pa|pas|pasaporte|passport)[\s.:#-]+([a-z]{1,3}[\s-]?\d.*)$/i;
+/** «CE 345678», «T.I. 1012345678», «Pasaporte AB12345»: the kind of document, and its number. Letters after it are of a code («ce7a1f») or of a passport. */
+const TYPED_NUMBER = /^(\p{L}[\p{L}. ]*?)[\s.:#-]*(\d[\d.,\s-]*)$/u;
+const PASSPORT = /^(pp|pa|pas|pasaporte|passport)[\s.:#-]+((?:[a-z]{1,3}[\s-]?)?\d.*)$/i;
 /** «PA123456» may be the whole number of a passport. */
 const STUCK_PASSPORT = /^pa\d/i;
 

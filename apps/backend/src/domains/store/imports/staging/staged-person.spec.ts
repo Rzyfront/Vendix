@@ -133,6 +133,7 @@ describe('el tipo de documento escrito junto al número (QUI-1471)', () => {
     ['345678', 'CE345678', 'CE', '345678'],
     ['AB12345', 'PP AB12345', 'PA', 'AB12345'],
     ['AB12345', 'Pasaporte AB12345', 'PA', 'AB12345'],
+    ['12AB345', 'Pasaporte 12AB345', 'PA', '12AB345'],
     ['1012345678', 'TI 1012345678', 'TI', '1012345678'],
     ['PPT 1234567', 'PPT 1234567', 'PPT', '1234567'],
     ['Cédula de extranjería 345678', 'Cédula de extranjería 345678', 'CE', '345678'],
@@ -140,7 +141,7 @@ describe('el tipo de documento escrito junto al número (QUI-1471)', () => {
     expect(read(number, written)).toEqual([type, expected]);
   });
 
-  it.each([['52123456', '52123456'], ['52123456', 'CC 52123456'], ['900123456', 'NIT 900123456'], ['PA123456', 'PA123456'], ['FV-120', 'FV-120'], ['AB123456', 'AB123456']])(
+  it.each([['52123456', '52123456'], ['52123456', 'CC 52123456'], ['900123456', 'NIT 900123456'], ['PA123456', 'PA123456'], ['FV-120', 'FV-120'], ['AB123456', 'AB123456'], ['ce7a1f2', 'ce7a1f2'], ['CE7A1F2', 'CE7A1F2']])(
     '«%s», escrito «%s», queda como lo lee cada módulo',
     (number, written) => expect(read(number, written)).toEqual([undefined, number]),
   );
