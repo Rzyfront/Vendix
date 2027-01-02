@@ -18,7 +18,7 @@ import {
 } from '../bulk-import.types';
 import { failedApplyResults } from '../services/bulk-import-apply-failure';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
-import { ODD_NAME_CODE, oddNameWarning } from '../services/surnames-first';
+import { ODD_NAME_CODE, oddNameWarning, splitNamesFirst } from '../services/surnames-first';
 
 const VALID_DOC_TYPES = new Set<string>(DOCUMENT_TYPE_CODES);
 
@@ -375,11 +375,7 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
     // A last name alone is the only name the file brings: it is never dropped.
     const source = (full?.trim() || legal?.trim() || last || '').trim();
     if (!source) return { firstName: '', lastName: '' };
-    const parts = source.split(/\s+/);
-    if (parts.length === 1) return { firstName: parts[0], lastName: '-' };
-    return {
-      firstName: parts.slice(0, Math.ceil(parts.length / 2)).join(' '),
-      lastName: parts.slice(Math.ceil(parts.length / 2)).join(' '),
-    };
+    const { first_name, last_name } = splitNamesFirst(source);
+    return { firstName: first_name, lastName: last_name ?? '-' };
   }
 }

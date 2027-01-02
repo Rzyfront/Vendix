@@ -2,7 +2,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { CustomersBulkImportHandler } from '../../bulk-import/handlers/customers-bulk-import.handler';
 import { EmployeesBulkImportHandler } from '../../bulk-import/handlers/employees-bulk-import.handler';
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
-import { ODD_NAME_CODE, oddNameWarning, splitSurnamesFirst } from '../../bulk-import/services/surnames-first';
+import { ODD_NAME_CODE, isOddName, oddNameWarning, splitNameNotice, splitNamesFirst, splitSurnamesFirst } from '../../bulk-import/services/surnames-first';
 import { DianPayrollProvider } from '../../payroll/providers/dian-payroll/dian-payroll.provider';
 import { EmployeesImportTarget } from '../adapters/employees.import-target';
 import { withPersonRead } from './staged-person';
@@ -106,5 +106,17 @@ describe('de la columna a la nómina', () => {
 describe('tipo de documento escrito en palabras', () => {
   it.each([['Cédula de ciudadanía', 'CC'], ['C.C.', 'CC'], ['Cédula', 'CC'], ['Pasaporte', 'PA'], ['nit', 'NIT'], ['Carné', 'Carné']])('«%s» → %s', (written, code) => {
     expect(withPersonRead({ document_type: written }, [])).toEqual({ document_type: code });
+  });
+});
+
+describe('QUI-1471 · nombre completo sin orden en el título', () => {
+  it('se parte sin cortar «de la Cruz» y la fila dice cómo queda', () => {
+    expect(splitNamesFirst('Juan de la Cruz Pérez')).toEqual({ first_name: 'Juan de la Cruz', last_name: 'Pérez' });
+    expect(splitNamesFirst('Ana')).toEqual({ first_name: 'Ana', last_name: null });
+    expect([isOddName('Ana Ruiz'), isOddName('Ana Pérez Gómez'), isOddName('María del Carmen Ruiz Soto')]).toEqual([false, true, false]);
+    expect(splitNameNotice('Ana Pérez Gómez')).toBe('Se guardará con nombres «Ana Pérez» y apellidos «Gómez». Si no es así, escríbelo con una coma: «Apellidos, Nombres».');
+    expect(splitNameNotice('Pérez Gómez, Ana')).toBeNull();
+    const split = (CustomersBulkImportHandler.prototype as unknown as { splitName(first?: string, last?: string, full?: string): unknown }).splitName(undefined, undefined, 'Juan de la Cruz Pérez');
+    expect(split).toEqual({ firstName: 'Juan de la Cruz', lastName: 'Pérez' });
   });
 });

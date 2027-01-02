@@ -49,6 +49,21 @@ export function splitSurnamesFirst(name: unknown): { first_name: string; last_na
   return { first_name: words.slice(half).join(' '), last_name: words.slice(0, half).join(' ') };
 }
 
+/**
+ * «Juan de la Cruz Pérez» under a title that does not say the order: the names
+ * go first, half and half, and «de la Cruz» is never cut. A comma says it the
+ * other way round. Nobody knows if it is right, so whoever splits it here has
+ * to say how it stays. One word alone has no last name.
+ */
+export function splitNamesFirst(name: unknown): { first_name: string; last_name: string | null } {
+  const full = text(name);
+  const said = full.includes(',') ? splitSurnamesFirst(full) : null;
+  if (said) return said;
+  const words = nameWords(full.replace(/,/g, ' '));
+  const half = Math.ceil(words.length / 2);
+  return { first_name: words.slice(0, half).join(' '), last_name: words.slice(half).join(' ') || null };
+}
+
 /** The same column may bring companies, whose name is never split. */
 function isCompanyRow(data: Record<string, unknown>): boolean {
   if (text(data.legal_name) || documentTypeFromText(text(data.document_type)) === 'NIT') return true;
@@ -64,6 +79,22 @@ export function withSplitName<T extends Record<string, unknown>>(data: T): T {
   const names = splitSurnamesFirst(data.full_name);
   return names ? { ...data, ...names } : data;
 }
+
+/**
+ * What the row says of a whole name split by {@link splitNamesFirst}: nobody
+ * sees its two parts in Revisar but here. `null`: a comma already said it.
+ */
+export function splitNameNotice(name: unknown): string | null {
+  const { first_name, last_name } = splitNamesFirst(name);
+  if (!last_name || text(name).includes(',')) return null;
+  return `Se guardará con nombres «${first_name}» y apellidos «${last_name}». Si no es así, escríbelo con una coma: «Apellidos, Nombres».`;
+}
+
+/** A whole name with an odd number of words, as «Ana Pérez Gómez»: half and half is only a guess. */
+export const isOddName = (name: unknown): boolean => {
+  const words = nameWords(text(name)).length;
+  return words > 2 && words % 2 === 1;
+};
 
 /**
  * «PEREZ GOMEZ JUAN»: with an odd number of words nobody knows where the last

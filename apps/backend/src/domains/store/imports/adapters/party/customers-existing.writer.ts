@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { countryCodeOf } from '@common/utils/country-code.util';
+import { splitNamesFirst } from '../../../bulk-import/services/surnames-first';
 import { CONSENT_KINDS, changesFromPermissions, parseConsentCell, recordConsentChanges, type ConsentChanges, type ConsentKind, type ConsentValue } from '../../../customers/consent/customer-consent';
 import type { CustomersService } from '../../../customers/customers.service';
 import { findDianMunicipality } from '../../../invoicing/providers/dian-direct/constants/dian-geography';
@@ -103,10 +104,8 @@ const text = (value: unknown): string | null => (isEmptyValue(value) ? null : St
 
 /** «Ana María Ruiz Soto» in one cell, split like the writer of new customers does. */
 function splitName(value: unknown): { first_name: string; last_name: string } {
-  const parts = String(value).trim().split(/\s+/);
-  if (parts.length === 1) return { first_name: parts[0], last_name: '-' };
-  const half = Math.ceil(parts.length / 2);
-  return { first_name: parts.slice(0, half).join(' '), last_name: parts.slice(half).join(' ') };
+  const { first_name, last_name } = splitNamesFirst(value);
+  return { first_name, last_name: last_name ?? '-' };
 }
 
 /** The permissions an undone row changed go back, when nobody changed them again. */

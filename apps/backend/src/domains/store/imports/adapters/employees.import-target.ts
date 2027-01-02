@@ -50,7 +50,7 @@ import {
   parsePhoneCell,
 } from '../normalize/value-parsers';
 import { WHOLE_NAME_TITLES } from '../../bulk-import/services/bulk-column-mapper.service';
-import { ODD_NAME_CODE, oddNameWarning } from '../../bulk-import/services/surnames-first';
+import { ODD_NAME_CODE, oddNameWarning, splitNameNotice, splitNamesFirst } from '../../bulk-import/services/surnames-first';
 import { documentTypeFromText } from '../../customers/ai-import/customer-ingest.profile';
 import {
   PosteriorActivityProbe,
@@ -315,12 +315,11 @@ function isoDate(value: unknown): string | null | 'invalid' {
   return parseDateCell(withTime ? withTime[1] : raw, 'dmy') ?? 'invalid';
 }
 
-/** «Ana María Pérez Gómez»: names first, half and half; one word alone has no last name. */
-function splitWholeName(name: string): [string, string | null] {
-  const parts = name.trim().split(/\s+/);
-  const cut = Math.ceil(parts.length / 2);
-  return parts.length === 1 ? [parts[0], null] : [parts.slice(0, cut).join(' '), parts.slice(cut).join(' ')];
-}
+/** The name the record already has, whichever part goes first. */
+const isNameOf = (name: string, { first_name, last_name }: Pick<ExistingEmployee, 'first_name' | 'last_name'>): boolean => {
+  const key = looseKey(name.replace(/,/g, ' '));
+  return key === looseKey(`${first_name} ${last_name}`) || key === looseKey(`${last_name} ${first_name}`);
+};
 
 /** «Ana Ruiz» of somebody whose last name is «Ruiz Gómez» is «Ana»: the last name is kept apart and would come twice. */
 function withoutLastName(name: string, lastName: string): string {
@@ -559,6 +558,8 @@ interface ExistingEmployee {
   inactive_in_store?: boolean;
   /** Created by an import of this store whose undo took it out of it: loading it again brings it back. */
   undone: boolean;
+  /** It was another store that undid it. */
+  undone_elsewhere?: boolean;
   first_name: string;
   last_name: string;
   hire_date: Date;
@@ -657,18 +658,20 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     let first = text(data.first_name);
     let last = text(data.last_name);
     const full = text(data.full_name);
-    if (!first && full) {
-      [first, last] = splitWholeName(full);
-    }
-    // «Nombre: Ana Ruiz», with no column of last names, is the whole name.
-    if (first && !last && !full && data.last_name === undefined && /\s/.test(first)) {
-      if (!existing) {
-        [first, last] = splitWholeName(first);
-        issues.push(issue('first_name', ODD_NAME_CODE, `Se guardará con nombres «${first}» y apellidos «${last}»; corrígelos si no es así`, 'warning'));
-      } else if (looseKey(first) === looseKey(`${existing.first_name} ${existing.last_name}`)) {
-        first = null;
-      } else {
-        first = withoutLastName(first, existing.last_name);
+    // «Nombre: Ana Ruiz», with no column of last names, is the whole name too.
+    const whole = first ? (!last && !full && data.last_name === undefined && /\s/.test(first) ? first : null) : full;
+    if (whole) {
+      const split = (): void => {
+        ({ first_name: first, last_name: last } = splitNamesFirst(whole));
+        // The payroll document takes them from here.
+        const notice = splitNameNotice(whole);
+        if (notice) issues.push(issue(full ? 'full_name' : 'first_name', ODD_NAME_CODE, notice, 'warning'));
+      };
+      if (!existing) split();
+      else if (isNameOf(whole, existing)) first = null;
+      else {
+        first = withoutLastName(whole, existing.last_name);
+        if (full && first === whole) split();
       }
     }
     const oddName = oddNameWarning(data);
@@ -855,7 +858,9 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         issues.push(issue('document_number', 'exists_in_store', 'Ya existe un empleado con este documento; para cambiar sus datos usa «Actualizar»'));
       }
       if (undone) {
-        issues.push(issue('document_number', 'will_reactivate', 'Se reactivará: este empleado salió de la tienda al deshacer una importación. Se guardan los datos de la fila; lo que la fila no trae queda como estaba', 'warning'));
+        issues.push(issue('document_number', 'will_reactivate', current.undone_elsewhere
+          ? 'Quedará en tu tienda: otra tienda de tu organización lo importó y lo deshizo, y hoy no está en ninguna. Se guardan los datos de la fila; lo que la fila no trae queda como estaba'
+          : 'Se reactivará: este empleado salió de la tienda al deshacer una importación. Se guardan los datos de la fila; lo que la fila no trae queda como estaba', 'warning'));
       } else if (current?.in_store && current.inactive_in_store) {
         issues.push(issue('document_number', 'inactive_in_store', 'Este empleado está inactivo o retirado en la tienda: la carga actualiza sus datos, pero no lo vuelve a activar', 'warning'));
       }
@@ -984,8 +989,9 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
   /**
    * Employees of the organization with one of `numbers`, by document key,
    * also when theirs was kept with points, and whether each one is linked to
-   * the store. One an undo took out of it (`undone`), and no store has today,
-   * counts as of the store: it comes back. Of two alike, the one written like the file, as the writer does. `db` defaults to the
+   * the store. One an undo took out of it, or of another store of the
+   * organization (`undone`), and no store has today, counts as of the store: it
+   * comes in. Of two alike, the one written like the file, as the writer does. `db` defaults to the
    * unscoped client: the tenant goes explicit in the query.
    */
   private async existingEmployees(
@@ -996,6 +1002,13 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const asked = new Set(numbers.map((n) => n.trim()).filter(Boolean));
     const unique = [...new Set([...asked].map(employeeDocumentNumber))].filter(Boolean);
     if (unique.length === 0) return new Map();
+    const own = tenantSql({ store_id: tenant.store_id }, 'gone');
+    const linked = Prisma.sql`EXISTS (SELECT 1 FROM "employee_stores" es WHERE es."employee_id" = e."id" AND es."store_id" = ${tenant.store_id})`;
+    /** No store has them today. */
+    const loose = Prisma.sql`(e."status"::text <> 'terminated' AND NOT EXISTS (SELECT 1 FROM "employee_stores" es WHERE es."employee_id" = e."id" AND es."status"::text = 'active'))`;
+    const undoneIn = (owner: Prisma.Sql) => Prisma.sql`EXISTS (SELECT 1 FROM "import_run_items" gone
+            WHERE gone."entity" = 'employees' AND gone."entity_id" = e."id" AND ${owner}
+              AND gone."action" IN ('created', 'provisioned') AND gone."revert_status" = 'reverted')`;
     const found = await rows<ExistingEmployee>(
       db,
       importScopedSql`
@@ -1007,13 +1020,9 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
           EXISTS (SELECT 1 FROM "employee_stores" es
             WHERE es."employee_id" = e."id" AND es."store_id" = ${tenant.store_id}
               AND (e."status"::text <> 'active' OR es."status"::text <> 'active')) AS inactive_in_store,
-          (((e."status"::text = 'inactive' AND EXISTS (SELECT 1 FROM "employee_stores" es
-              WHERE es."employee_id" = e."id" AND es."store_id" = ${tenant.store_id}))
-            OR (e."status"::text <> 'terminated' AND NOT EXISTS (SELECT 1 FROM "employee_stores" es
-              WHERE es."employee_id" = e."id" AND es."status"::text = 'active')))
-            AND EXISTS (SELECT 1 FROM "import_run_items" gone
-            WHERE gone."entity" = 'employees' AND gone."entity_id" = e."id" AND ${tenantSql({ store_id: tenant.store_id }, 'gone')}
-              AND gone."action" IN ('created', 'provisioned') AND gone."revert_status" = 'reverted')) AS undone
+          ${undoneIn(own)} AND ((e."status"::text = 'inactive' AND ${linked}) OR ${loose}) AS undone,
+          -- Another store of the organization loaded them and undid it: nobody has them, so they may come in here.
+          (${undoneIn(Prisma.sql`gone."organization_id" = ${tenant.organization_id}`)} AND NOT ${undoneIn(own)} AND NOT ${linked} AND ${loose}) AS undone_elsewhere
         FROM "employees" e
         WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')}
           AND regexp_replace(lower(e."document_number"), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ANY(${unique}::text[])
@@ -1022,7 +1031,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const out = new Map<string, ExistingEmployee>();
     for (const e of found) {
       const key = documentKey(e.document_type || 'CC', e.document_number);
-      if (!out.has(key) || asked.has(e.document_number)) out.set(key, { ...e, id: Number(e.id), in_store: e.in_store || e.undone });
+      if (!out.has(key) || asked.has(e.document_number)) out.set(key, { ...e, id: Number(e.id), in_store: e.in_store || e.undone || !!e.undone_elsewhere, undone: e.undone || !!e.undone_elsewhere });
     }
     return out;
   }

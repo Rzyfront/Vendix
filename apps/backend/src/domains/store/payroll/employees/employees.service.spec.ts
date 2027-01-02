@@ -136,6 +136,21 @@ describe('EmployeesService createOrAssociate fiscal scope gate', () => {
     });
   });
 
+  it('QUI-1471 · con facturación por tienda, quien salió de otra al deshacer una importación se puede asignar aquí', async () => {
+    const { prisma, unscoped } = buildPrismaMocks({
+      existing: { id: 500, first_name: 'Ada', last_name: 'Lovelace', document_number: '1010101' },
+      existingRelation: null,
+      fiscalScope: 'STORE',
+    });
+    unscoped.import_run_items.findFirst.mockImplementation(async ({ where }: any) => (where.organization_id === 1 && where.store_id === undefined ? { id: 1 } : null));
+    unscoped.employee_stores.count.mockResolvedValue(0);
+    prisma.employees.update = jest.fn().mockResolvedValue({ id: 500 });
+    await withContext(async () => {
+      await expect(new EmployeesService(prisma).createOrAssociate(baseDto as any)).resolves.toMatchObject({ action: 'updated' });
+    });
+    expect(unscoped.employee_stores.create).toHaveBeenCalledWith({ data: { employee_id: 500, store_id: 2, is_primary: true } });
+  });
+
   it('requires explicit flag under fiscal_scope=ORGANIZATION', async () => {
     const existing = {
       id: 500,

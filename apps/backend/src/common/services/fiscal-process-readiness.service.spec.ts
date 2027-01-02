@@ -16,7 +16,7 @@ describe('FiscalProcessReadinessService (F1 T1.0, tabla DT-38)', () => {
     const client = {
       chart_of_accounts: { count: count('chart_of_accounts') },
       fiscal_periods: { count: count('fiscal_periods') },
-      employees: { count: count('employees') },
+      employees: { count: count('employees'), findMany: jest.fn().mockResolvedValue([]) },
       withholding_concepts: { count: count('withholding_concepts') },
       uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
       official_uvt_values: {

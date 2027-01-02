@@ -77,7 +77,7 @@ import {
   partyPersonType,
   type PartyDocumentFields,
 } from './import-party-document';
-import { ODD_NAME_CODE, oddNameWarning } from '../../../bulk-import/services/surnames-first';
+import { ODD_NAME_CODE, isOddName, oddNameWarning, splitNameNotice } from '../../../bulk-import/services/surnames-first';
 import { ADDRESS_TABLE, CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, unknownCountryIssue, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
 import {
   PARTY_WILL_REACTIVATE_CODE,
@@ -1476,7 +1476,9 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
         severity: 'warning',
       });
     }
-    const oddName = oddNameWarning(data);
+    // The two parts of a whole name are only seen here; a company keeps it whole.
+    const split = customerPersonType(data) !== 'JURIDICA' && isEmptyValue(data.first_name) && isOddName(data.full_name) ? splitNameNotice(data.full_name) : null;
+    const oddName = oddNameWarning(data) ?? split;
     if (oddName) issues.push({ field: 'full_name', code: ODD_NAME_CODE, message: oddName, severity: 'warning' });
     // A company with a single name column takes it as its legal name (`withCustomerPerson`).
     if (customerPersonType(data) === 'JURIDICA' && isEmptyValue(data.legal_name) && onlyName(data) === null) {

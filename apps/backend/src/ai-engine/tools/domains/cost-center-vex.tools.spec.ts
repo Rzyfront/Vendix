@@ -154,6 +154,8 @@ function build(over: { items?: any[]; centers?: any[] } = {}) {
     },
   };
   db.$transaction = jest.fn(async (work: any) => work(db));
+  // Nobody here was undone by an import.
+  db.withoutScope = () => ({ employees: { findMany: async () => [] }, import_run_items: { findMany: async () => [] } });
   const fiscalScope = {
     getFiscalScope: jest.fn().mockResolvedValue('STORE'),
     findFiscalAccountingEntityId: jest.fn().mockResolvedValue(55),

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { AuditService } from '../../../../common/audit/audit.service';
+import { importUndoneEmployeeIds } from '../../../../common/utils/import-undone-employees.util';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
   COST_CENTER_KIND_LABELS,
@@ -211,9 +212,11 @@ export class CostCentersService {
 
   private async activeEmployeeCounts(ids: number[]): Promise<Map<number, number>> {
     if (ids.length === 0) return new Map();
+    // Quien salió de su tienda al deshacer una importación no cuenta aquí ni en la nómina.
+    const undone = await importUndoneEmployeeIds(this.prisma.withoutScope(), this.context().organization_id);
     const rows = await this.prisma.employees.groupBy({
       by: ['cost_center_id'],
-      where: { cost_center_id: { in: ids }, status: 'active' },
+      where: { cost_center_id: { in: ids }, status: 'active', ...(undone.length ? { id: { notIn: undone } } : {}) },
       _count: { _all: true },
     } as any);
     return new Map(

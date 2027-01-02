@@ -8,7 +8,7 @@ import { FiscalObligationDetectorJob } from './fiscal-obligation-detector.job';
 describe('FiscalObligationDetectorJob · revenue_over_uvt (QUI-1286)', () => {
   const NOW = new Date('2026-03-01T17:00:00.000Z');
 
-  function build(opts: { currentRevenue: number; previousRevenue: number; uvt?: number | null }) {
+  function build(opts: { currentRevenue: number; previousRevenue: number; uvt?: number | null; undone?: boolean; working?: number }) {
     const aggregate = jest.fn((args: any) => {
       const from: Date = args.where.created_at.gte;
       const revenue =
@@ -63,7 +63,12 @@ describe('FiscalObligationDetectorJob · revenue_over_uvt (QUI-1286)', () => {
           throw new Error('ya no se usan las facturas como ingreso');
         }),
       },
-      employees: { count: jest.fn().mockResolvedValue(0) },
+      // Ana trabaja; Luis salió de su tienda al deshacer una importación.
+      employees: {
+        findMany: jest.fn().mockResolvedValue(opts.undone ? [{ id: 9 }] : []),
+        count: jest.fn(({ where }: any) => Promise.resolve((opts.working ?? 0) + (opts.undone && !where.id?.notIn.includes(9) ? 1 : 0))),
+      },
+      import_run_items: { findMany: jest.fn().mockResolvedValue([{ entity_id: 9 }]) },
     };
     const job = new FiscalObligationDetectorJob(prisma, {} as any, {} as any);
     return { job, prisma, aggregate };
@@ -95,6 +100,11 @@ describe('FiscalObligationDetectorJob · revenue_over_uvt (QUI-1286)', () => {
     // Con una UVT registrada alta (100.000 → tope 350 M) los 245 M no alcanzan.
     const { job } = build({ currentRevenue: 40_000_000, previousRevenue: 0, uvt: 100_000 });
     expect((await signals(job)).revenue_over_uvt).toBe(false);
+  });
+
+  it('QUI-1471 · el empleado de una importación deshecha no le avisa al dueño que tiene nómina', async () => {
+    const active = async (working: number) => (await signals(build({ currentRevenue: 1, previousRevenue: 0, undone: true, working }).job)).active_employees;
+    expect([await active(0), await active(1)]).toEqual([false, true]);
   });
 
   it('alcance organización: suma las tiendas de la organización', async () => {

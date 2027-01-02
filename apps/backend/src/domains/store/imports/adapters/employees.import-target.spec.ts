@@ -189,7 +189,8 @@ describe('EmployeesImportTarget · validateRows', () => {
         { table_id: '1' },
       ),
     );
-    expect(out.map((v) => v.status)).toEqual(['warning', 'warning', 'valid']);
+    expect(out.map((v) => v.status)).toEqual(['warning', 'warning', 'warning']);
+    expect(out[2].issues).toEqual([expect.objectContaining({ field: 'full_name', code: 'name_split_doubtful' })]);
     for (const v of out.slice(0, 2)) {
       expect(v.issues).toEqual([
         expect.objectContaining({ field: 'last_name', code: 'defaulted', severity: 'warning' }),
@@ -220,7 +221,7 @@ describe('EmployeesImportTarget · validateRows', () => {
     ];
     const out = await withContext(() => target.validateRows(rows, { table_id: '1' }));
     expect(out.map(({ issues }) => issues.map(({ code }) => code))).toEqual([['name_split_doubtful'], ['name_split_doubtful'], ['defaulted'], []]);
-    expect(out[1].issues[0].message).toBe('Se guardará con nombres «Ana María» y apellidos «Pérez Gómez»; corrígelos si no es así');
+    expect(out[1].issues[0].message).toBe('Se guardará con nombres «Ana María» y apellidos «Pérez Gómez». Si no es así, escríbelo con una coma: «Apellidos, Nombres».');
     const parse = (row: ImportStagingRow, current: unknown) =>
       (target as unknown as { parse(data: unknown, existing: unknown, today: string): { dto: Record<string, unknown> } }).parse(row.data, current, '2026-06-01').dto;
     expect(parse(rows[0], null)).toMatchObject({ first_name: 'Ana', last_name: 'Ruiz' });
@@ -230,6 +231,38 @@ describe('EmployeesImportTarget · validateRows', () => {
     expect(parse(rows[0], kept)).toMatchObject({ first_name: 'Ana', last_name: 'Ruiz' });
     expect(parse(rows[0], { ...kept, last_name: 'Ruiz Gómez' })).toMatchObject({ first_name: 'Ana', last_name: 'Ruiz Gómez' });
     expect(parse(rows[0], { ...kept, last_name: 'Pérez' })).toMatchObject({ first_name: 'Ana Ruiz', last_name: 'Pérez' });
+  });
+
+  it.each(['full_name', 'first_name'])('QUI-1471 · the whole name in «%s» says how it stays and never cuts «de la Cruz»', async (field) => {
+    const row = (name: string, document_number: string) => {
+      const { first_name: _first, last_name: _last, ...rest } = employeeRow({ document_number });
+      return { ...rest, [field]: name };
+    };
+    const target = build();
+    const saved = async (name: string) => {
+      const data = row(name, '1020');
+      const [{ issues, status }] = await withContext(() => target.validateRows([staging(1, data)], { table_id: '1' }));
+      const { dto } = (target as unknown as { parse(data: unknown, existing: unknown, today: string): { dto: Record<string, unknown> } }).parse(data, null, '2026-06-01');
+      return [dto.first_name, dto.last_name, status, ...issues.map(({ message }) => message)];
+    };
+    const says = (first: string, last: string) => [first, last, 'warning', `Se guardará con nombres «${first}» y apellidos «${last}». Si no es así, escríbelo con una coma: «Apellidos, Nombres».`];
+    expect(await saved('Ana Pérez Gómez')).toEqual(says('Ana Pérez', 'Gómez'));
+    expect(await saved('PEREZ GOMEZ ANA MARIA')).toEqual(says('PEREZ GOMEZ', 'ANA MARIA'));
+    expect(await saved('Juan de la Cruz Pérez')).toEqual(says('Juan de la Cruz', 'Pérez'));
+    expect(await saved('Pérez Gómez, Ana María')).toEqual(['Ana María', 'Pérez Gómez', 'valid']);
+  });
+
+  it('QUI-1471 · the whole name of somebody the store has does not turn their names around', async () => {
+    const existing = {
+      id: 9, document_type: 'CC', document_number: '1020', first_name: 'Ana', last_name: 'Pérez Gómez', hire_date: new Date('2026-01-01'), contract_type: 'indefinite',
+      base_salary: 2000000, payment_frequency: 'monthly', arl_risk_level: 1, in_store: true, inactive_in_store: false, undone: false,
+    };
+    const { first_name: _first, last_name: _last, ...rest } = employeeRow({ document_number: '1020' });
+    const target = build([existing]);
+    for (const full_name of ['ANA PEREZ GOMEZ', 'Pérez Gómez Ana']) {
+      const { dto } = (target as unknown as { parse(data: unknown, existing: unknown, today: string): { dto: Record<string, unknown> } }).parse({ ...rest, full_name }, existing, '2026-06-01');
+      expect(dto).toMatchObject({ first_name: 'Ana', last_name: 'Pérez Gómez' });
+    }
   });
 
   it('QUI-1471 · who already left in the file warns that they stay active and enter the payroll', async () => {
@@ -1057,6 +1090,45 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
       // Si entre tanto la vincula otra tienda, ya es de ella.
       await h.insert('employee_stores', { employee_id: id, store_id: h.c.store_id });
       expect((await review())[0].issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'other_store' })]));
+    });
+  });
+
+  /**
+   * Como dueño de dos tiendas, quiero que el empleado que importé por error en
+   * una, y deshice, se pueda cargar en la otra, para no quedar trabado.
+   */
+  it('QUI-1471 · A importa a Ana y deshace: B la carga, queda en B, y deshacer B no la devuelve a A', async () => {
+    await withTwoStores(async (h) => {
+      const number = `77${Date.now()}`.slice(0, 10);
+      const id = await employee(h, h.a, null);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employees SET document_number = ${number} WHERE id = ${id}`);
+      const first = await item(h, await h.createRun(h.a), { entity_id: id, action: 'provisioned' });
+      const writes = { uploadEmployees: jest.fn(async () => ({ results: [{ status: 'success', action: 'updated', employee: { id } }] })) };
+      const again = new EmployeesImportTarget({ withoutScope: () => h.tx } as never, writes as never, async () => 1);
+      const inB = <T>(fn: () => Promise<T>) => withContext(fn, { ...CONTEXT, store_id: h.c.store_id, organization_id: h.c.organization_id });
+      const review = async () => (await inB(() => again.validateRows([staging(1, employeeRow({ document_number: number }))], { table_id: 'x', movement: 'create' })))[0];
+      expect((await review()).issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'other_store' })]));
+
+      await h.tx.$executeRaw(Prisma.sql`UPDATE import_run_items SET revert_status = 'reverted' WHERE id = ${first.id}`);
+      await h.tx.$executeRaw(Prisma.sql`DELETE FROM employee_stores WHERE employee_id = ${id}`);
+      expect(await review()).toMatchObject({ action: 'update', existing_id: id, status: 'warning', issues: [expect.objectContaining({ message: expect.stringContaining('Quedará en tu tienda') })] });
+
+      const run = await h.createRun(h.c);
+      const snapshot = { run_id: run.id, public_id: run.public_id, store_id: h.c.store_id, organization_id: h.c.organization_id, user_id: h.c.user_id, roles: [], permissions: [], request_id: 'x' };
+      const applyCtx = { tx: h.tx, snapshot, run_public_id: run.public_id } as ApplyCtx;
+      const [result] = await inB(() => again.applyPage([staging(1, employeeRow({ document_number: number }), { action: 'update', existing_id: id })], applyCtx));
+      const stores = () => h.tx.employee_stores.findMany({ where: { employee_id: id }, select: { store_id: true, status: true } });
+      expect(await stores()).toEqual([{ store_id: h.c.store_id, status: 'active' }]);
+      expect(await payrollOf(h, h.c.store_id)).toContain(id);
+
+      const [written] = (result as unknown as { items: { before: object; after: object; after_hash: string }[] }).items;
+      const back = await item(h, run, { entity_id: id, action: 'updated', before: written.before, after: written.after, after_hash: written.after_hash });
+      expect((await again.revert([back], [], { ...ctx(h), snapshot } as never))[0].status).toBe('reverted');
+      expect(await stores()).toEqual([]);
+      // Uno que B retiró a mano no vuelve por lo que A deshizo.
+      await h.insert('employee_stores', { employee_id: id, store_id: h.c.store_id, status: 'inactive' });
+      await h.tx.$executeRaw(Prisma.sql`UPDATE import_run_items SET revert_status = 'pending' WHERE id = ${back.id}`);
+      expect((await review()).issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'exists_in_store' })]));
     });
   });
 
