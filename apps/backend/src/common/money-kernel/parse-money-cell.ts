@@ -49,7 +49,8 @@ export function parseMoneyCell(raw: unknown): number | null {
     text = text.slice(1).trim();
   } else if (text.startsWith('+')) {
     text = text.slice(1).trim();
-  } else if (text.endsWith('-') && /\d/.test(text)) {
+  } else if (/\d[^.,]*-$/.test(text)) {
+    // «5.000-» es negativo; en «$50.000.-» y «50.000,-» el guion dice «sin centavos».
     negative = true;
     text = text.slice(0, -1).trim();
   }

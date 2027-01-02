@@ -429,6 +429,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
    */
   async fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
     const rows = await fileRowsWith(this.prisma.withoutScope() as unknown as ExistingRawClient, scope, 'tax_id', { chosen: true });
+    const order = new Map(rows.map((row, at) => [row.id, at]));
     const pairs = sameDocumentRows(rows, supplierDocument, (row, other) => {
       if (row.existing_id !== null && other.existing_id !== null) return row.existing_id !== other.existing_id;
       if (row.table_id !== other.table_id) return true;
@@ -449,7 +450,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
                 ? `La ${fileRowOf(other, row)} deja el mismo NIT en otro proveedor que ya tienes: los dos quedan con ese NIT. Corrige el que no sea.`
                 : differentCode
                   ? `La ${fileRowOf(other, row)} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`
-                  : `La ${fileRowOf(other, row)} ya trae este mismo proveedor (NIT y código) y se carga primero: excluye una de las dos si es el mismo.`,
+                  : `La ${fileRowOf(other, row)} trae este mismo proveedor y se carga ${order.get(other.id)! < order.get(row.id)! ? 'primero' : 'después'}. Si es el mismo, excluye solo una de las dos.`,
             severity: 'warning' as const,
           },
         ];

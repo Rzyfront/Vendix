@@ -24,7 +24,7 @@ import { importDefaultMovement } from '../../match/import-existing-choice';
 import { isLongTitle } from '../../normalize/layout-detection';
 import type { NormalizedColumn, NormalizedRow, NormalizedTable } from '../../normalize/normalize.types';
 import { isUnitNotField } from '../../normalize/unit-columns';
-import { takesColumn } from '../../staging/staging-layout';
+import { isNotOfCustomer, takesColumn } from '../../staging/staging-layout';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
   currentPlanOrBooking,
@@ -245,6 +245,7 @@ function score(
     if (field === 'product_type' && !synonyms.product_type.some((s) => headerKey(s) === headerKey(header))) return false;
     const cells = columnCells(byHeader.get(header), rows);
     if (isUnitNotField(header, field, cells)) units.add(header);
+    if (spec.key === 'customers' && isNotOfCustomer(header, field, cells)) return false;
     if (isMoneyNotStock(header, field) || !takesColumn(header, field, titles, cells)) return false;
     // «Precio mayorista» is the sale price only when no other column is, and then it is asked.
     // «Precio por caja» does not give way: next to «Precio por unidad», the person says which one the store sells at.
@@ -336,7 +337,7 @@ function profileFormatOps(
       (column.date_ambiguous || column.date_order !== formats.date_order)
     )
       ops.push({ op: 'date_order', column: column.header, column_index: column.index, order: formats.date_order });
-    if (formats.decimal_separator && column.decimal_ambiguous)
+    if (formats.decimal_separator && column.decimal_ambiguous && !column.decimal_contradicts)
       ops.push({ op: 'decimal_separator', column: column.header, column_index: column.index, separator: formats.decimal_separator });
   }
   return ops;

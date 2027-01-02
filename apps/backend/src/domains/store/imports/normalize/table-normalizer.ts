@@ -59,6 +59,7 @@ import type {
 import { computeNitDv } from '@common/utils/nit.util';
 import {
   type SeparatorUse,
+  contradictsSeparator,
   decimalReading,
   headerSemantic,
   inferColumnSemantics,
@@ -734,9 +735,14 @@ export class TableNormalizerSession {
   /** What a figure after the sample changes in how its column reads the next ones. */
   private rereadDecimals(segment: Segment, column: NormalizedColumn, text: string): void {
     const declared = this.meta.column_semantics?.[column.header_key]?.decimal_separator;
-    if (declared || column.decimal_ambiguous || !readsFigure(text, column)) return;
+    if (column.decimal_ambiguous || !readsFigure(text, column)) return;
     const seen = this.usesOf(segment, column.source_index);
     for (const use of separatorUsesOf(text)) seen.add(use);
+    if (declared && !column.decimal_contradicts) {
+      if (!contradictsSeparator(seen, declared) || (declared === ',' && column.decimal_separator === '.')) return;
+      column.decimal_contradicts = true;
+      delete column.decimal_separator;
+    }
     const reading = decimalReading(seen);
     const three = seen.has('.three') || seen.has(',three');
     // An empty column keeps the text of its cells: no separator would read it.

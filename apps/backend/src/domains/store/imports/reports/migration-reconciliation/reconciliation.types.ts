@@ -75,6 +75,8 @@ export interface StoredLine {
   unvalued?: number;
   /** What Vendix has over the file for keeping the cost per gram with two decimals. */
   rounding?: string;
+  /** Rows worth a part of a cent: Vendix rounds each one and the previous system may have rounded only its total. */
+  inexact?: number;
 }
 
 export interface StoredReconciliationTable {

@@ -412,6 +412,27 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
     expect(line.notes).toEqual(['$61,87 de más en Vendix son del costo por unidad de inventario, que se guarda con dos decimales.']);
   });
 
+  describe('costos con más de dos decimales: Vendix redondea cada fila (r11)', () => {
+    // 3 filas de 1 × 10,125: el archivo suma 30,375 y Vendix guardó 10,13 tres veces.
+    const own = (vendix = '30.39') => [run(1, [table('inventory_adjustments', { inventory_value: { file: '30.375', unread: 0, vendix, inexact: 3 } }, { printed: {} })])];
+
+    it('con el total del sistema anterior cuadra y dice de dónde salen los centavos', () => {
+      const [line] = report({ runs: own(), declared: { inventory_value: written('30.38') } });
+      expect(line).toMatchObject({ status: 'match', origin_text: '$30,38', vendix_text: '$30,39', difference_text: '$0,01' });
+      expect(line.notes).toEqual(['$0,01 de diferencia son del redondeo: Vendix guarda el valor de cada fila con dos decimales.']);
+    });
+
+    it('sin total no manda a revisar nada', () => {
+      expect(report({ runs: own() })[0]).toMatchObject({ status: 'no_data', difference: null });
+    });
+
+    it('lo que pasa de medio centavo por fila, o una fila que falta, sigue en «Revisar»', () => {
+      expect(report({ runs: own('30.41'), declared: { inventory_value: written('30.38') } })[0]).toMatchObject({ status: 'review', difference_text: '$0,03' });
+      const missing = [{ line: 'inventory_value', outcome: 'error', code: null, rows: 1, amount: '0.01' }];
+      expect(report({ runs: own(), missing, declared: { inventory_value: written('30.38') } })[0].status).toBe('review');
+    });
+  });
+
   it('lo que sobra en los saldos iniciales puede ser la línea de cuadre de Vendix', () => {
     const [line] = report({ runs: [run(1, [table('opening_balances', { opening_debit: { file: '100', unread: 0, vendix: '120' } })])], declared: { opening_debit: written('100') } });
     expect(line.notes.join(' ')).toContain('la línea de cuadre que Vendix agrega a los saldos iniciales');

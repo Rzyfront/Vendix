@@ -1348,6 +1348,20 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     return loaded;
   };
 
+  it('un producto que ya es adición de otro no se archiva al deshacer la importación que lo creó', async () => {
+    const a = await createStore('A');
+    const skus = [`AD-${uid()}`, `LB-${uid()}`];
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price'], [[skus[0], `Queso ${uid()}`, 2_000], [skus[1], `Libre ${uid()}`, 3_000]]);
+    expect((await load(a, p)).counters).toMatchObject({ created: 2, errors: 0 });
+    const made = await db().products.findMany({ where: { store_id: a.store_id, sku: { in: skus } } });
+    const idOf = (sku: string) => made.find((r: any) => r.sku === sku).id;
+    const group = await db().product_option_groups.create({ data: { store_id: a.store_id, name: 'Adiciones' } });
+    await db().product_options.create({ data: { store_id: a.store_id, group_id: group.id, name: 'Queso', component_type: 'product', component_product_id: idOf(skus[0]) } });
+    expect(await undo(a, p)).toBe('partially_reverted');
+    const states = await db().products.findMany({ where: { id: { in: made.map((r: any) => r.id) } }, select: { sku: true, state: true } });
+    expect(Object.fromEntries(states.map((r: any) => [r.sku, r.state === 'archived']))).toEqual({ [skus[0]]: false, [skus[1]]: true });
+  });
+
   it('u6-29 · una venta que ya anotó su línea y luego reserva, a la vez que el conteo del mismo producto: las dos terminan', async () => {
     const a = await createStore('A');
     const old = await product(a);

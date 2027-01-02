@@ -132,6 +132,8 @@ export interface NormalizedColumn {
    * «12,000»), whatever the source and the row they come in.
    */
   decimal_ambiguous?: boolean;
+  /** Its figures say the opposite of the separator the source-system profile declares: the one of the profile never settles the doubt. */
+  decimal_contradicts?: true;
   /**
    * `percent` columns mixing written percents («19%» → 19) with fractions
    * («0,19» → 0.19): values are kept as read, the scale is for the user.

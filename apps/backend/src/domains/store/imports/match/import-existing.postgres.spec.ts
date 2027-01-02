@@ -1132,6 +1132,14 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(await warned()).toEqual([expect.stringContaining('fila 2 de «Hoja 2», que se carga primero'), undefined]);
   });
 
+  it('el mismo proveedor en dos hojas: una dice que la otra va primero y la otra que va después', async () => {
+    const a = await createStore('A');
+    const [id, code] = [nit(), `PR-${uid()}`];
+    const [one, two] = await previewSheets(a, 'suppliers', ['name', 'code', 'tax_id'], [[['Granos', code, id]], [['Granos', code, id]]]);
+    const warned = [await rowsOf(a, one), await rowsOf(a, two)].map(([row]) => row.issues.find((i) => i.code === 'tax_id_repeated_in_file')?.message);
+    expect(warned).toEqual([expect.stringContaining('se carga después. Si es el mismo, excluye solo una'), expect.stringContaining('se carga primero. Si es el mismo, excluye solo una')]);
+  });
+
   it('el aviso de repetido entre dos hojas aparece y se va igual al editar en cualquiera de las dos', async () => {
     const a = await createStore('A');
     const [sku, other] = [`E-${uid()}`, `E-${uid()}`];

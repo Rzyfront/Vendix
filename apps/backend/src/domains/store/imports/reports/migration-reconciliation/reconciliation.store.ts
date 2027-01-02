@@ -54,15 +54,16 @@ const roundedCost = Prisma.sql`(CASE WHEN ${said('value')} IS NULL THEN NULL
 
 /** The row brings no cost: it is not a figure that could not be read. */
 const NO_COST = 'no_cost';
+/** What the stock of a row is worth, without rounding: only the total is ({@link StoredLine.inexact}). */
 const worth = (units: Prisma.Sql, cost: string): Prisma.Sql => Prisma.sql`CASE
     WHEN ${units} IS NULL THEN NULL
     WHEN ${units} = 0 THEN to_jsonb(0)
     WHEN ${said('value')} IS NOT NULL THEN to_jsonb(${said('value')})
     WHEN ${text(cost)} = '' THEN to_jsonb(${NO_COST}::text)
     -- The cost its product brings in another sheet of the file, already per unit of inventory.
-    WHEN s."data" #> '{__stocked,from}' IS NOT NULL AND btrim(COALESCE(s."data" #>> '{__stocked,from,unit_cost}', '')) = '' THEN to_jsonb(round(${figure('quantity')} * ${figure(cost)}, 2))
+    WHEN s."data" #> '{__stocked,from}' IS NOT NULL AND btrim(COALESCE(s."data" #>> '{__stocked,from,unit_cost}', '')) = '' THEN to_jsonb(${figure('quantity')} * ${figure(cost)})
     WHEN ${said('quantity')} IS NOT NULL THEN NULL
-    ELSE to_jsonb(round(${units} * ${figure(cost)}, 2)) END`;
+    ELSE to_jsonb(${units} * ${figure(cost)}) END`;
 const unitsOf = (raw: Prisma.Sql): Prisma.Sql => Prisma.sql`COALESCE(${said('quantity')}, ${raw})`;
 
 /** `line -> figure` of a row, in the terms of the report; `null` = it could not be read. */
@@ -141,6 +142,8 @@ interface FileLineRow {
   unvalued: number;
   kept: string;
   rounding: string;
+  /** Rows worth a part of a cent: {@link StoredLine.inexact}. */
+  inexact: number;
   /** Rows whose stock another sheet of the import already brought, what they add up to and how many do not say it. */
   twice: number;
   twice_amount: string;
@@ -290,6 +293,8 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
         (COUNT(*) FILTER (WHERE l.twice AND l.amount IS NULL))::int AS twice_silent,
         (COUNT(*) FILTER (WHERE l.silent AND NOT l.twice AND l.loaded AND l.same_stock))::int AS unvalued,
         COALESCE(SUM(l.rounded) FILTER (WHERE l.line = 'inventory_value' AND l.loaded AND NOT l.same_stock), 0)::text AS rounding,
+        -- The stock in another unit keeps its worth already rounded: with cents, it may have had more decimals.
+        (COUNT(*) FILTER (WHERE l.line = 'inventory_value' AND NOT l.twice AND (l.amount <> round(l.amount, 2) OR (l.rounded IS NOT NULL AND l.amount <> trunc(l.amount)))))::int AS inexact,
         COALESCE(SUM(l.amount) FILTER (WHERE l.loaded AND NOT l.twice AND (l.same_stock OR l.line IN ('products', 'customers'))), 0)::text AS kept
       FROM lined l GROUP BY l.table_id, l.line`,
   );
@@ -432,7 +437,7 @@ async function writeReconciliation(tx: Db, run: Run, step: Step): Promise<void> 
       for (const key of ALWAYS[table.target_key] ?? []) line(key);
       for (const row of files) {
         if (row.table_id !== table.table_id) continue;
-        const { silent, unvalued, unread, rounding } = row;
+        const { silent, unvalued, unread, rounding, inexact } = row;
         // All of it is in another sheet of the import: this one brings no stock.
         if (row.twice > 0 && row.read + unread + silent === 0) {
           delete lines[row.line];
@@ -440,7 +445,7 @@ async function writeReconciliation(tx: Db, run: Run, step: Step): Promise<void> 
         }
         // A sum with rows that say nothing is not the one of the file, and neither is the one of no row.
         const file = silent > 0 || (unread > 0 && row.read === 0) ? null : row.file;
-        Object.assign(line(row.line), { file, unread, vendix: row.kept, ...(silent > 0 ? { silent } : {}), ...(unvalued > 0 ? { unvalued } : {}), ...(Number(rounding) !== 0 ? { rounding } : {}) });
+        Object.assign(line(row.line), { file, unread, vendix: row.kept, ...(silent > 0 ? { silent } : {}), ...(unvalued > 0 ? { unvalued } : {}), ...(Number(rounding) !== 0 ? { rounding } : {}), ...(inexact > 0 ? { inexact } : {}) });
       }
       if (table.target_key === 'opening_balances' && hasBalances(column_map)) {
         for (const own of Object.values(lines)) Object.assign(own, { file: null, unread: 0 });

@@ -223,6 +223,8 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'nombre completo',
           'cliente',
           'razon social o nombre',
+          'nombre o razon social',
+          'nombres o razon social',
           'full name',
           'customer',
           'customer name',

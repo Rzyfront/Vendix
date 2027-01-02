@@ -183,6 +183,27 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
     expect(cascadeCanConfirm(result.tables)).toBe(true);
   });
 
+  it('CSV de Loggro con miles con coma: «$25,000» es 25.000, y lo que solo trae grupos de tres cifras se pregunta', async () => {
+    const h = harness({ paused: true });
+    const loggro = declaredInput('s1', {
+      ...SIIGO_NUBE_PRODUCTS,
+      sheet_name: undefined,
+      rows: [
+        ['Código producto', 'Nombre producto', 'Categoría', 'Precio venta', 'Costo', 'Tipo impuesto'],
+        ['P1', 'Nevera', 'Hogar', '$1,250,000', '$900,000', 'IVA'],
+        ['P2', 'Olla', 'Hogar', '$25,000', '$12,500', 'IVA'],
+        ['P3', 'Vaso', 'Hogar', '$8,500', '$4,000', 'IVA'],
+      ],
+    } as SourceExportFixture, h.profiles);
+    const t = table(await h.service.classify({ ...RUN, tables: [loggro] }), 's1');
+    expect(t.source_system).toBe('loggro');
+    const at = (field: string) => t.column_map.find((c) => c.field === field)!.column_index!;
+    expect(loggro.table!.rows.map((r) => r.cells[at('base_price')].value)).toEqual([1250000, 25000, 8500]);
+    // The separator of the profile does not answer for the cost.
+    expect(t.format_ops ?? []).toEqual([]);
+    expect(t.doubtful_columns).toEqual(['Costo']);
+  });
+
   it('camino declarado de punta a punta (perfil → column_semantics → normalizador → cascada): montos con coma decimal, NIT y fechas como dice el perfil, 0 IA', async () => {
     const h = harness();
     // Siigo writes «,» as decimal: «320,125» is 320.125, never 320125.

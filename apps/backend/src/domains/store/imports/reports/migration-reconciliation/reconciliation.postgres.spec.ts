@@ -716,6 +716,29 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     for (const side of ['opening_debit', 'opening_credit']) expect(says(line(balances, side))).toEqual(['$1.000,50', '$1.000,50', '$0', 'Cuadra']);
   });
 
+  it('un inventario con costos de tres y cuatro decimales cuadra: cada fila se redondea al guardar y el total no', async () => {
+    const store = await createStore();
+    await db().inventory_locations.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Bodega', code: `R-${tag}`, type: 'store', is_active: true, is_default: true } });
+    const rows = [['3', '10.125'], ['7', '33.3335'], ['1', '0.005']].map(([quantity, unit_cost], i) => ({ sku: `R${i}-${tag}`, quantity, unit_cost }));
+    const job = await createRun(store, [{ target: 'inventory_adjustments', movement: 'initial_stock', rows }]);
+    const { id: table_id } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+    for (const { sku } of rows) {
+      const { id } = await db().products.create({ data: { store_id: store.store_id, name: sku, slug: sku.toLowerCase(), sku, base_price: 10, state: 'active', track_inventory: true } });
+      await db().import_run_items.create({ data: { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id, table_id, entity: 'products', entity_id: id, action: 'created' } });
+    }
+    await as(store, () => runner.execute(job, JOB));
+    const before = line(await view(store, job), 'inventory_value');
+    expect(before).toMatchObject({ status: 'no_data', missing_rows: 0 });
+    // 30,375 + 233,3345 + 0,005 = 263,7145
+    const after = line(await as(store, () => report.saveTotal(job.public_id, 'inventory_value', '263.71')), 'inventory_value');
+    expect(after).toMatchObject({ status: 'match', origin_text: '$263,71' });
+
+    // Con todo cuadrado, deshacer una parte vuelve a pedir revisión (r11).
+    expect((await as(store, () => report.saveTotal(job.public_id, 'inventory_units', '11'))).status).toBe('match');
+    await db().import_runs.updateMany({ where: { id: job.run_id }, data: { status: 'partially_reverted' } });
+    expect((await view(store, job)).status).toBe('review');
+  });
+
   it('la parte de un libro que Vendix dividió por periodos se compara con el total del libro entero', async () => {
     const store = await createStore();
     const rows = [{ voucher: 'CE-1', entry_date: '2025-12-15', account_code: '110505', debit: '1000', credit: '' }, { voucher: 'CE-1', entry_date: '2025-12-15', account_code: '310505', debit: '', credit: '1000' }];

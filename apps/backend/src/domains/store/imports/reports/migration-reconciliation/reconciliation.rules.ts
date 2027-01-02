@@ -35,6 +35,9 @@ export const STATUS_TEXTS: Readonly<Record<ReconciliationStatus, string>> = {
   no_data: 'Sin dato para comparar',
 };
 
+/** What rounding can change in a row, or in a total: half a cent. */
+const HALF_CENT = dec('0.005');
+
 /** `−$50.000`, `$1.234,50`, `12,5`: the same text in the screen, the PDF and the workbook. */
 export function figureText(value: string | Decimal, money: boolean, currency: string): string {
   const amount = money ? new Prisma.Decimal(value).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP) : new Prisma.Decimal(value);
@@ -234,7 +237,7 @@ export function reconcile({ runs, missing, retried, declared, repeated = NO_REPE
       const text = (value: string | Decimal) => figureText(value, money, currency);
       const linesOf = (tables: readonly StoredReconciliationTable[]) =>
         tables.flatMap((table) => Object.entries(table.lines).filter(([line]) => own(line)).map(([, line]) => line));
-      const adds = (lines: readonly StoredLine[], field: 'unread' | 'silent' | 'unvalued') => lines.reduce((n, line) => n + (line[field] ?? 0), 0);
+      const adds = (lines: readonly StoredLine[], field: 'unread' | 'silent' | 'unvalued' | 'inexact') => lines.reduce((n, line) => n + (line[field] ?? 0), 0);
 
       const mine = missing.filter((group) => own(group.line) && group.rows > 0);
       // A product loaded again is one of the file, even if only the row of one of its variants was.
@@ -246,15 +249,21 @@ export function reconcile({ runs, missing, retried, declared, repeated = NO_REPE
       const fileLines = linesOf([...once, ...(counts ? alone : again)].filter((table) => !gone.has(fileOf(table))));
       const repeats = twice.flatMap((chain) => chain.said.slice(0, -1).filter(({ file }) => !gone.has(file)));
       const known = fileLines.length > 0 && fileLines.every((line) => line.file !== null);
+      // Rows come exact: only what they add up to is rounded.
+      const cents = (value: Decimal) => (money ? value.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP) : value);
       const rows = known
-        ? sum(fileLines.map((line) => line.file as string)).sub(sum(before.map((group) => group.amount))).sub(sum(repeats.map(({ amount }) => amount ?? '0')))
+        ? cents(sum(fileLines.map((line) => line.file as string)).sub(sum(before.map((group) => group.amount))).sub(sum(repeats.map(({ amount }) => amount ?? '0'))))
         : null;
       const unread = Math.max(0, adds(fileLines, 'unread') - before.reduce((n, group) => n + group.unread, 0) - repeats.filter(({ amount }) => amount === null).length);
       const silent = adds(fileLines, 'silent');
       const missed = sum(mine.map((group) => group.amount));
       // Rows on both sides: what is in Vendix is what the files brought and did not miss.
-      const vendix = counts && rows ? rows.sub(missed) : sum(linesOf(all).map((line) => line.vendix)).sub(repeated.replaced[key] ?? '0');
+      const vendix = counts && rows ? rows.sub(missed) : cents(sum(linesOf(all).map((line) => line.vendix)).sub(repeated.replaced[key] ?? '0'));
       const rounding = sum(linesOf(all).map((line) => line.rounding ?? '0'));
+      /** Each row Vendix rounded may be half a cent away, and the total of the other system another half. */
+      const inexact = adds(linesOf(all), 'inexact');
+      const slack = inexact > 0 ? HALF_CENT.mul(inexact + 1) : dec('0');
+      const close = (one: Decimal, other: Decimal): boolean => one.sub(other).abs().lte(slack);
 
       const { total, from, written, partial } = saidOf(key);
       const missing_rows = mine.reduce((n, group) => n + group.rows, 0);
@@ -266,8 +275,8 @@ export function reconcile({ runs, missing, retried, declared, repeated = NO_REPE
 
       let status: ReconciliationStatus;
       let origin: Decimal | null = total;
-      if (origin) status = vendix.equals(origin) && !short && !over ? 'match' : 'review';
-      else if (rows && (short || !vendix.sub(rounding).equals(rows))) {
+      if (origin) status = close(vendix, origin) && !short && !over ? 'match' : 'review';
+      else if (rows && (short || !close(vendix.sub(rounding), rows))) {
         origin = rows;
         status = 'review';
       } else status = short ? 'review' : 'no_data';
@@ -301,7 +310,11 @@ export function reconcile({ runs, missing, retried, declared, repeated = NO_REPE
       if (difference && !rounding.isZero()) {
         notes.push(`${text(rounding.abs())} ${rounding.isNegative() ? 'de menos' : 'de más'} en Vendix son del costo por unidad de inventario, que se guarda con dos decimales.`);
       }
-      const unexplained = status === 'review' && difference ? difference.add(missed).sub(rounding) : dec('0');
+      if (status === 'match' && difference && !difference.isZero()) {
+        notes.push(`${text(difference.abs())} de diferencia son del redondeo: Vendix guarda el valor de cada fila con dos decimales.`);
+      }
+      const left = status === 'review' && difference ? difference.add(missed).sub(rounding) : dec('0');
+      const unexplained = left.abs().lte(slack) ? dec('0') : left;
       if (difference?.isZero() && !unexplained.isZero()) {
         notes.push('El total coincide aunque falten filas: revisa si una fila que agregaste o corregiste en Revisar compensa lo que falta.');
       } else if (unexplained.isPositive() && !unexplained.isZero()) {

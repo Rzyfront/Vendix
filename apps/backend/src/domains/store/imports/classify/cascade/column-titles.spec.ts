@@ -42,7 +42,18 @@ const SHEETS: [sheet: string, target: ImportTargetKey, columns: Column[]][] = [
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Cantidad', '10', 'stock_quantity'], ['Precio unitario', '5000', 'base_price'], ['Valor total', '50000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Cantidad', '10', 'stock_quantity'], ['Precio', '5000', 'base_price'], ['Costo total', '30000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Valor inventario', '50000', null]]],
+  // Un valor del producto que no es su precio (r11)
+  ...(['Valor IVA', 'Valor ICO', 'Valor utilidad', 'Valor descuento', 'Precio x 12'] as const).map(
+    (title): [string, ImportTargetKey, Column[]] => ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Costo sin IVA', '1000', 'cost_price'], [title, '190', null]]],
+  ),
+  ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Código categoría', '07', null]]],
   // Personas
+  ...(['Código cliente', 'Id cliente', 'Tipo de cliente', 'Cliente desde'] as const).map(
+    (title): [string, ImportTargetKey, Column[]] => ['Clientes', 'customers', [[title, 'C001', null], ['Nombre o razón social', 'Ana Ruiz', 'full_name'], ['NIT', '52123456', 'document_number'], ['Teléfono', '3005550090', 'phone']]],
+  ),
+  ['Clientes', 'customers', [['Código cliente', 'C001', null], ['Razón social', 'Ana Ruiz', 'legal_name'], ['NIT', '52123456', 'document_number'], ['Teléfono', '3005550090', 'phone']]],
+  ['Clientes', 'customers', [['Cliente', 'Ana Ruiz', 'full_name'], ['Cédula', '1090000900', 'document_number'], ['Teléfono', '3005550090', 'phone'], ['Estado', 'Activo', null], ['Correo vendedor', 'luis@prueba.co', null]]],
+  ['Clientes', 'customers', [['Cliente', 'Ana Ruiz', 'full_name'], ['Cédula', '1090000900', 'document_number'], ['Teléfono', '3005550090', 'phone'], ['Estado', 'Antioquia', 'state']]],
   ...(['Nombres y apellidos', 'Nombre y apellido', 'Apellidos y nombres', 'Apellido y nombre', 'Nombre(s) y apellido(s)'] as const).flatMap((title): [string, ImportTargetKey, Column[]][] => [
     ['Clientes', 'customers', [[title, 'Ana Prueba', 'full_name'], ['Cédula', '1090000900', 'document_number'], ['Celular', '3005550090', 'phone']]],
     ['Empleados', 'employees', [[title, 'Ana Prueba', 'full_name'], ['Cédula', '1090000900', 'document_number'], ['Cargo', 'Cajera', 'position'], ['Salario', '2000000', 'base_salary']]],

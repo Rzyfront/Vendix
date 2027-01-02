@@ -207,6 +207,20 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     );
   });
 
+  it('una persona con razón social y otro nombre avisa cuál se pierde; una empresa o el mismo nombre no', async () => {
+    const { adapter, users } = setup();
+    users.findMany.mockResolvedValue([]);
+    const rows = [
+      row(1, { full_name: 'C001', legal_name: 'Ana Ruiz', document_type: 'CC', document_number: '52123456' }),
+      row(2, { full_name: 'Ana Ruiz', legal_name: 'ANA RUIZ', document_type: 'CC', document_number: '52123457' }),
+      row(3, { full_name: 'Tienda', legal_name: 'Acme SAS', person_type: 'JURIDICA', document_number: '900123456-8' }),
+    ];
+    const found = await inStore(() => adapter.validateRows(rows, { table_id: '1', movement: 'create' }));
+    const warned = found.map((v) => v.issues.find((i) => i.code === 'legal_name_not_used'));
+    expect(warned[0]).toMatchObject({ severity: 'warning', message: expect.stringContaining('se guardará como «C001» y la razón social «Ana Ruiz» no se guarda') });
+    expect(warned.slice(1)).toEqual([undefined, undefined]);
+  });
+
   it('rejects a new customer whose email belongs to any user of the organization', async () => {
     const { adapter, users } = setup();
     users.findMany.mockImplementation((args: { where: unknown }) =>

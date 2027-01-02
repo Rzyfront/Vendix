@@ -711,6 +711,19 @@ describe('tipo semántico por columna al normalizador (column_semantics de u1-05
     expect(typed.rows.every((r) => r.cells.every((c) => !c.issue))).toBe(true);
   });
 
+  it.each([
+    ['otros valores dicen que la coma es de miles', ['$1,250,000', '$25,000', '$8,500'], [1250000, 25000, 8500], undefined],
+    ['solo grupos de tres cifras con coma: se pregunta', ['$900,000', '$12,500'], [900000, 12500], true],
+    ['«85.50» dice que el punto es el decimal', ['85.50', '12,500'], [85.5, 12500], undefined],
+    ['hay de las dos formas: se pregunta', ['85.50', '12,5', '12,500'], [85.5, 12.5, 12500], true],
+  ])('coma decimal declarada que el archivo contradice · %s', (_case, values, read, ambiguous) => {
+    const column_semantics = { [headerKey('Precio venta')]: { semantic: 'money' as const, decimal_separator: ',' as const } };
+    const [typed] = normalizer.normalize({ table_key: 's1', locator: 'Hoja1', rows: [['Precio venta'], ...values.map((v) => [v])], column_semantics });
+    expect(typed.columns[0].decimal_ambiguous).toBe(ambiguous);
+    expect(typed.columns[0].decimal_contradicts).toBe(true);
+    expect(typed.rows.map((r) => r.cells[0].value)).toEqual(read);
+  });
+
   it('en las fixtures la inferencia propia del normalizador coincide con el tipo declarado (aviso de declaraciones erradas)', () => {
     // Without column_semantics: a declaration that disagrees with what the
     // normalizer infers on its own fixture shows up here.

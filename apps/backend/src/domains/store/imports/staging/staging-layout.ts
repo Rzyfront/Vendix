@@ -642,6 +642,9 @@ const WHOLE_NAME = new RegExp(`\\bnombres?\\b.*\\bapellidos?\\b|\\bapellidos?\\b
 /** Somebody else of the row, whose name is never the one of the row. */
 const SOMEBODY_ELSE_NAME =
   /\b(jefe|jefa|supervisor[a]?|vendedor[a]?|asesor[a]?|contacto|emergencia|referencia|referid[oa]|conyuge|espos[oa]|acudiente|codeudor[a]?|fiador[a]?|madre|padre|hij[oa]s?|responsable|gerente|cajer[oa]|meser[oa]|representante)\b/;
+/** «Código cliente», «Tipo de cliente», «Cliente desde»: something of the person, never how they are called. */
+const NOT_THE_NAME =
+  /\b(codigos?|cod|ids?|tipos?|clases?|clasificacion|categorias?|grupos?|segmentos?|estados?|desde|fechas?|numeros?|nro|no|num|identificacion|documentos?|nit|cedula|saldos?|cupos?|zonas?|listas?|code|type|since)\b/;
 const NAME_TITLE = /\b(nombres?|apellidos?|name)\b/;
 const PERSON_NAME_FIELDS: ReadonlySet<string> = new Set(['first_name', 'last_name', 'full_name']);
 /** «Nombre contacto» is nobody's phone. */
@@ -653,12 +656,26 @@ function takesPersonName(header: string, field: string, headers: readonly string
   if (NOT_A_NAME_FIELDS.has(field)) return !/^(nombres?|apellidos?)\b/.test(key);
   if (!PERSON_NAME_FIELDS.has(field)) return true;
   if (NAME_TITLE.test(key) && SOMEBODY_ELSE_NAME.test(key)) return false;
+  if (NOT_THE_NAME.test(key) && !NAME_TITLE.test(key) && !/\brazon social\b/.test(key)) return false;
   if (field !== 'first_name' || GIVEN_NAME.test(key)) return true;
   const others = headers.filter((h) => h !== header).map(headerKey);
   // «Nombre comercial» next to «Nombre cliente»: the other one is it.
   if (TRADE_NAME.test(key)) return !others.some((other) => PERSON_NAME.test(other) && !TRADE_NAME.test(other));
   return GIVEN_NAME_OF_ROW.test(key) && !others.some((other) => WHOLE_NAME.test(other));
 }
+
+/** Somebody who sells to the customer, or answers for them: their phone is not the one of the customer. */
+const OF_ANOTHER_PERSON = /\b(vendedor[a]?|asesor[a]?|cobrador[a]?|cajer[oa]|supervisor[a]?|codeudor[a]?|fiador[a]?)\b/;
+const IS_A_STATUS = /^(activ[oa]|inactiv[oa]|habilitad[oa]|deshabilitad[oa]|bloquead[oa]|suspendid[oa]|active|inactive)$/;
+/** A column of a list of customers that is not what its words say: «Correo vendedor», or «Estado» with «Activo». */
+export function isNotOfCustomer(header: string, field: string, cells: readonly string[]): boolean {
+  if (NOT_A_NAME_FIELDS.has(field)) return OF_ANOTHER_PERSON.test(headerKey(header));
+  return field === 'state' && cells.some((cell) => IS_A_STATUS.test(headerKey(cell)));
+}
+
+/** «Código categoría», «Cód. marca»: the code of the other system, neither its name nor the one of the product. */
+const CODE_OF_A_GROUP = /^(codigo|cod|id) (del? )?(la )?(categorias?|lineas?|grupos?|familias?|marcas?)$/;
+const GROUP_CODE_FIELDS: ReadonlySet<string> = new Set(['sku', 'category_names', 'brand_name']);
 
 /** «Stock mínimo», «Cantidad máxima», «Punto de reorden»: a limit, never how many there are. */
 const STOCK_LIMIT = /\b(minim[oa]s?|maxim[oa]s?|min|max|reorden|reposicion|seguridad)\b/;
@@ -678,6 +695,9 @@ export function takesColumn(header: string, field: string, headers: readonly str
   if (COUNT_FIELDS.has(field) && STOCK_LIMIT.test(headerKey(header))) return false;
   // «Salario anterior» next to «Salario actual»: the other one is it.
   if (field === 'base_salary' && isOtherSalary(header)) return !headers.some((h) => SALARY_TITLE.test(headerKey(h)) && !isOtherSalary(h));
+  if (GROUP_CODE_FIELDS.has(field) && CODE_OF_A_GROUP.test(headerKey(header))) return false;
+  // «Cuenta contable» is of the books, not of a bank.
+  if (field === 'bank_account_number' && /\b(contables?|puc)\b/.test(headerKey(header))) return false;
   // «Fecha contrato» is a day, not a kind of contract.
   if (field === 'contract_type' && /\bfecha\b/.test(headerKey(header))) return false;
   if (field !== 'tax_rate') return true;

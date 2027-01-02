@@ -432,9 +432,11 @@ export class ReconciliationService {
       });
     });
     const baseStatus = overallStatus(all);
+    // Its totals are the ones of the load: nobody can say they are still there.
+    const undoneInPart = counted.some((r) => r.status === 'partially_reverted');
     const hasUnreadableRuns = found.length > open.length;
     const status: ReconciliationStatus =
-      uncomparedFailed
+      uncomparedFailed || (undoneInPart && baseStatus === 'match')
         ? 'review'
         : lines.length === 0
           ? 'no_data'

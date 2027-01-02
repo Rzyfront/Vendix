@@ -470,6 +470,15 @@ export function withCustomerPerson<R extends { data: Record<string, unknown> }>(
   return { ...row, data: { ...data, person_type, ...(name ? { legal_name: name } : {}) } };
 }
 
+/** A person keeps no legal name: when it is not the name of the row either, whoever imports knows it is left out. */
+function unusedLegalName(raw: Record<string, unknown>): ImportRowIssue[] {
+  const { data } = withCustomerPerson({ data: raw });
+  const legal = isEmptyValue(data.legal_name) ? '' : String(data.legal_name).trim();
+  const name = isEmptyValue(data.first_name) ? String(data.full_name ?? '').trim() : [data.first_name, data.last_name].filter((part) => !isEmptyValue(part)).join(' ').trim();
+  if (!legal || !name || data.person_type === 'JURIDICA' || nameKey(legal) === nameKey(name)) return [];
+  return [{ field: 'legal_name', code: 'legal_name_not_used', message: `Es una persona: se guardará como «${name}» y la razón social «${legal}» no se guarda. Si su nombre es ese, corrígelo; si es una empresa, pon el tipo de persona Jurídica.`, severity: 'warning' }];
+}
+
 /** Street and city, what tells an address from another; `null` when the row does not bring both. */
 export function addressPlace(data: Record<string, unknown>): string | null {
   return isEmptyValue(data.address_line_1) || isEmptyValue(data.city) ? null : `${nameKey(data.address_line_1)}\n${nameKey(data.city)}`;
@@ -610,7 +619,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
           scope.movement,
         );
       }
-      const extra = this.writerConflicts(validation, data, takenEmails);
+      const extra = [...this.writerConflicts(validation, data, takenEmails), ...unusedLegalName(data)];
       return extra.length === 0
         ? validation
         : recomputeValidation(
