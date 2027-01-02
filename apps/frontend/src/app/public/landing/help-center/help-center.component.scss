@@ -323,6 +323,11 @@
       span {
         color: brand.$executive;
       }
+
+      .help-center__category-title,
+      .help-center__category-desc {
+        color: brand.$executive;
+      }
     }
 
     &:focus-visible {
