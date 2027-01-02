@@ -100,5 +100,7 @@ describe('Informe de cuadre · archivos (u6-13)', () => {
     const says: unknown[] = [];
     book.getWorksheet('Aviso')!.eachRow((one) => says.push(one.getCell(1).value));
     expect(says).toContain('Productos: 9.999 de 12.000 filas.');
+    // «Todavía falta en Vendix…», as the screen and the PDF say it.
+    expect(says).toContain(view.subtitle);
   });
 });

@@ -61,6 +61,7 @@ export function buildReconciliationWorkbook(view: ReconciliationView, missing: R
       rows: [
         ...(issued.store ? [issued.store] : []),
         `Importación #${view.number} · ${formatStoreDate(issued.at, issued.tz)} ${localTimeString(issued.at, issued.tz)}`,
+        view.subtitle,
         'Los totales de Vendix son los del momento de la carga.',
         ...view.notices,
         ...(missing.total > missing.rows.length ? [

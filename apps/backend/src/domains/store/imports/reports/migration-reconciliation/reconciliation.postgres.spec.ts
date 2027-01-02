@@ -220,6 +220,7 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     if (!found) throw new Error(`no line ${key} in ${view.lines.map((l) => l.key)}`);
     return found;
   };
+  const figuresOfFile = (seen: ReconciliationView) => [line(seen, 'inventory_units').origin_text, line(seen, 'inventory_value').origin_text];
   const view = (store: SpecStore, job: { public_id: string }, extra?: Partial<RequestContext>) => as(store, () => report.view(job.public_id), extra);
   const says = (l: ReconciliationLineView) => [l.origin_text, l.vendix_text, l.difference_text, l.status_text];
   const purge = async (job: { run_id: number }) => {
@@ -864,6 +865,37 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     await settle(store, [{ target: 'products', movement: 'create', at: [4, 5], rows: rows.slice(3), groups: ['b', 'b'] }], { 's1:4': 'error', 's1:5': 'applied' }, { sha, retry: true, parent_run_id: first.run_id });
     const again = await as(store, () => report.saveTotal(first.public_id, 'products', '2'));
     expect(says(line(again, 'products'))).toEqual(['2', '2', '0', 'Cuadra']);
+  });
+
+  it('QUI-1471 · la cantidad del producto que sus tallas ya reparten no se suma otra vez', async () => {
+    const store = await createStore();
+    const row = (variant_size: string, stock_quantity: string) => ({ name: 'Camiseta', variant_size, stock_quantity, cost_price: '50' });
+    const load = async (rows: Row[]) => view(store, await settle(store, [{ target: 'products', movement: 'create', fields: ['name', 'stock_quantity'], rows, groups: rows.map(() => 'a') }], Object.fromEntries(rows.map((_, i) => [`s1:${i + 1}`, 'applied']))));
+    const seen = await load([row('', '10'), row('S', '4'), row('M', '6')]);
+    expect(line(seen, 'products').vendix_text).toBe('1');
+    expect(figuresOfFile(seen)).toEqual(['10', '$500']);
+    // Nobody shares it out: those units are missing, and the report says so.
+    expect(figuresOfFile(await load([row('', '10'), row('S', ''), row('M', '')]))[0]).toBe('10');
+  });
+
+  it('QUI-1471 · lo que no llegó por otros caminos se nombra: la hoja oculta, lo que se deshizo y el proveedor que se dejó por fuera', async () => {
+    const store = await createStore();
+    const tenant = { store_id: store.store_id, organization_id: store.organization_id };
+    const job = await settle(store, [{ target: 'products', rows: [{ name: 'Café' }] }, { target: 'suppliers', rows: [{ name: 'Uno' }, { name: 'Dos' }], out: [2] }], { 's1:1': 'applied', 's2:1': 'applied' });
+    const { id: source_id } = await db().import_sources.findFirstOrThrow({ where: { run_id: job.run_id } });
+    await db().import_tables.create({ data: { ...tenant, run_id: job.run_id, source_id, table_key: 'h1', locator: 'Clientes viejos', status: 'unsupported', unsupported_kind: 'hidden_sheet' } });
+    await db().import_row_outcomes.create({ data: { ...tenant, run_id: job.run_id, source_id, table_key: 'h1', row_number: 1, outcome: 'out_of_scope' } });
+    const people = await settle(store, [{ target: 'customers', rows: [{ first_name: 'Ana' }] }], { 's1:1': 'applied' });
+    const { id: migration_id } = await db().import_migrations.create({ data: { ...tenant, created_by: store.user_id } });
+    await db().import_runs.updateMany({ where: { id: { in: [job.run_id, people.run_id] } }, data: { migration_id } });
+    const before = await view(store, job);
+    expect(before.not_loaded).toEqual(['la hoja oculta «Clientes viejos»']);
+    expect(before.notices).toContain('Dejaste por fuera en Revisar 1 fila de Proveedores: no está en Vendix.');
+
+    await db().import_runs.updateMany({ where: { id: people.run_id }, data: { status: 'reverted' } });
+    const after = await view(store, job);
+    expect(after.not_loaded).toEqual(['la hoja oculta «Clientes viejos»', 'Clientes']);
+    expect(after.subtitle).toContain('Ya no está en Vendix, porque se deshizo: Clientes.');
   });
 
   it('un catálogo sin costos no dice que el sistema anterior tenía $0', async () => {

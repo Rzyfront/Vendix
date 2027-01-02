@@ -48,6 +48,7 @@
 **/core/services/app-config.service.spec.ts
 **/core/services/auth.service.environment-access.spec.ts
 **/core/services/breadcrumb.service.accounting-taxes.spec.ts
+**/core/services/breadcrumb.service.imports.spec.ts
 **/core/services/breadcrumb.service.orders.spec.ts
 **/core/services/breadcrumb.service.org-admin.spec.ts
 **/core/services/breadcrumb.service.super-admin.spec.ts

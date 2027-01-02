@@ -93,6 +93,16 @@ const rowFigures = Prisma.sql`CASE
       ELSE jsonb_build_object('opening_debit', NULL, 'opening_credit', NULL) END
   END`;
 
+const VARIANT_AXES = ['variant_size', 'variant_color', 'variant_diameter', 'variant_material'];
+const ofVariant = Prisma.sql`(${Prisma.join(VARIANT_AXES.map((field) => Prisma.sql`${text(field)} <> ''`), ' OR ')})`;
+/**
+ * The row of a product whose variants bring their own quantity in other rows:
+ * the load leaves its «Cantidad» out (`parent_stock_ignored`), and adding it
+ * up would count the same stock twice.
+ */
+const headOfVariants = Prisma.sql`(t."target_key" = 'products' AND NOT ${ofVariant}
+    AND COALESCE(BOOL_OR(${ofVariant} AND ${text('stock_quantity')} <> '') OVER (PARTITION BY s."table_id", COALESCE(s."group_key", s."row_ref")), false))`;
+
 const plain = (field: string): Prisma.Sql => Prisma.sql`regexp_replace(lower(${text(field)}), '\\s+', ' ', 'g')`;
 const taxId = (field: string): Prisma.Sql => taxIdOf(text(field));
 const isoDate = (value: Prisma.Sql): Prisma.Sql => Prisma.sql`COALESCE(substring(${value} FROM '^[0-9]{4}-[0-9]{2}-[0-9]{2}'), '')`;
@@ -214,7 +224,7 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
           AND t."row_ledger" IS NOT NULL AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[])
           AND COALESCE(t."decided_by" ->> ${STAGING_REPLACED_BY_KEY}::text, '') = ''
       ), ${enteredStock(run)}, staged AS MATERIALIZED (
-        SELECT t."id" AS table_id, t."source_id", t."table_key", t."target_key", t.has_stock, t.only_movements,
+        SELECT t."id" AS table_id, t."source_id", t."table_key", t."target_key", t.has_stock AND NOT ${headOfVariants} AS has_stock, t.only_movements,
           s."row_number", s."data", CASE WHEN t."target_key" = 'products' THEN COALESCE(s."group_key", s."row_ref") WHEN t."target_key" = 'customers' THEN ${customerDocument} END AS product,
           s."store_id", ${roundedCost} AS rounded, n.table_id IS NOT NULL AS moved, n.place, COALESCE(n.movement, t."movement") AS movement,
           CASE WHEN n.table_id IS NOT NULL THEN jsonb_build_object('inventory_units', n.units::text, 'inventory_value', n.value::text) END AS left_in,
@@ -723,6 +733,26 @@ export async function unsolvedTargets(db: Reader, store_id: number, runIds: read
       WHERE t."target_key" = ANY(${targets}::text[]) AND ${tenantSql({ store_id }, 't')} AND f."id" NOT IN (SELECT e."id" FROM elsewhere e)`,
   );
   return found.map((row) => row.target_key).sort();
+}
+
+/** Modules of {@link UNCOMPARED_TARGETS} with rows the person left out in Revisar, and how many: no total says it. */
+export async function leftOutTargets(db: Reader, store_id: number, runIds: readonly number[]): Promise<{ target_key: ImportTargetKey; rows: number }[]> {
+  if (runIds.length === 0) return [];
+  return importScopedQueryRaw<{ target_key: ImportTargetKey; rows: number }[]>(
+    db,
+    importScopedSql`WITH results AS MATERIALIZED (
+        SELECT t."target_key", c."sha256", o."table_key", o."row_number", o."outcome", o."failure_code"
+        FROM "import_row_outcomes" o
+        JOIN "import_sources" c ON c."id" = o."source_id" AND c."run_id" = o."run_id"
+        JOIN "import_tables" t ON t."run_id" = o."run_id" AND t."source_id" = o."source_id" AND t."table_key" = o."table_key"
+        WHERE o."run_id" = ANY(${[...runIds]}::int[]) AND ${tenantSql({ store_id }, 'o')} AND ${tenantSql({ store_id }, 't')}
+          AND t."target_key" = ANY(${[...UNCOMPARED_TARGETS]}::text[])
+      ), places AS (
+        SELECT r."target_key" FROM results r GROUP BY r."target_key", r."sha256", r."table_key", r."row_number"
+        HAVING BOOL_OR(r."outcome" = 'excluded' AND r."failure_code" IS NULL) AND NOT BOOL_OR(r."outcome" = ANY(${[...LOADED, 'existing']}::text[]))
+      )
+      SELECT p."target_key", COUNT(*)::int AS rows FROM places p GROUP BY p."target_key" ORDER BY p."target_key"`,
+  );
 }
 
 export interface MissingRow {

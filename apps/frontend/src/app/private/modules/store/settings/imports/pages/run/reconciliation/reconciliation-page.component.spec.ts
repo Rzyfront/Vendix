@@ -249,7 +249,7 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
 
   it('el punto es de los miles, como en el informe: 12.375 son doce mil trescientas setenta y cinco unidades', async () => {
     await open(report({ lines: [silent({ key: 'inventory_units', label: 'Unidades en inventario', money: false, origin: '12.375', origin_text: '12,375', origin_from: 'person' })], status: 'no_data' }));
-    for (const [typed, amount] of [['12.375', '12375'], ['1.012.375,5', '1012375.5'], ['12.5', '12.5'], ['12375', '12375']]) {
+    for (const [typed, amount] of [['12.375', '12375'], ['1.012.375,5', '1012375.5'], ['12.5', '12.5'], ['0.375', '0.375'], ['12375', '12375']]) {
       button('Cambiar el total de Unidades en inventario').click();
       await paint();
       const modal = harness.fixture.debugElement.query(By.directive(ReconciliationTotalModalComponent)).componentInstance as ReconciliationTotalModalComponent;

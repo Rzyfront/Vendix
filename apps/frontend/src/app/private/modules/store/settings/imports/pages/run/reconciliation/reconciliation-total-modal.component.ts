@@ -17,8 +17,8 @@ const UNITS = /^\d{1,9}(\.\d{1,6})?$/;
 const COUNT = /^\d{1,9}$/;
 const COUNT_LINES: readonly string[] = ['products', 'customers'];
 
-/** «12.375» and «12.375,5» as the report writes them: the dot is of the thousands. «12.5» can only be a decimal. */
-const figureOf = (typed: string): string => (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(typed) ? typed.replace(/\./g, '') : typed).replace(',', '.');
+/** «12.375» and «12.375,5» as the report writes them: the dot is of the thousands. «12.5» and «0.375» can only be decimals. */
+const figureOf = (typed: string): string => (/^[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/.test(typed) ? typed.replace(/\./g, '') : typed).replace(',', '.');
 
 /** The total the person reads in the previous system: nobody else can say it. */
 @Component({

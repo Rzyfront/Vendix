@@ -21,7 +21,7 @@ import { buildReconciliationPdf } from './reconciliation.pdf';
 import { RepeatedCache } from './reconciliation.cache';
 import { MAX_REPEATED, NO_REPEATED, repeatedRecords, type RepeatedRecords } from './reconciliation.records';
 import { figureText, lineLabel, missingReasonText, overallStatus, reconcile, shareRows, type CountedRun, unreadFiles } from './reconciliation.rules';
-import { UNCOMPARED_TARGETS, consultGroups, fixableRuns, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration, sharedRecords, unsolvedTargets } from './reconciliation.store';
+import { UNCOMPARED_TARGETS, consultGroups, fixableRuns, leftOutTargets, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration, sharedRecords, unsolvedTargets } from './reconciliation.store';
 import {
   RECONCILIATION_TARGETS,
   baseOf,
@@ -407,6 +407,11 @@ export class ReconciliationService {
       notices.push(`Hay filas de ${listed(unsolved.map((target) => IMPORT_TARGET_LABELS[target]))} que no se cargaron: por eso el informe dice «Revisar». Corrígelas o míralas en el detalle de cada importación.`);
     }
 
+    const left_out = await leftOutTargets(this.prisma, store_id, run_ids);
+    if (left_out.length > 0) {
+      notices.push(`Dejaste por fuera en Revisar ${listed(left_out.map(({ target_key, rows }) => `${rows} ${rows === 1 ? 'fila' : 'filas'} de ${IMPORT_TARGET_LABELS[target_key]}`))}: no ${left_out.length === 1 && left_out[0].rows === 1 ? 'está' : 'están'} en Vendix.`);
+    }
+
     const unread = unreadFiles(sources, new Set(tables.map((table) => table.source_id)));
     if (unread.length > 0) {
       const names = listed(unread.map((name) => `«${name}»`));
@@ -457,16 +462,25 @@ export class ReconciliationService {
     const leftOut = (group: (typeof consult)[number], kind: string): boolean =>
       group.code === IMPORT_OUTCOME_CODES.tableSkipped &&
       !stored.some((r) => r.run_id !== group.run_id && r.tables.some((table) => table.target_key === kind || (table.table_key === group.table_key && table.sha256 === shaOf.get(group.source_id))));
-    const not_loaded = [
+    /** Nobody knows what a hidden sheet has: until another import brings it, it is missing. */
+    const hiddenSheet = (group: (typeof consult)[number]): boolean =>
+      !stored.some((r) => r.tables.some((table) => table.table_key === group.table_key && table.sha256 === shaOf.get(group.source_id)));
+    // What an import that was undone had brought and no other one brings today.
+    const taken_back = [
+      ...new Set(undone.flatMap((r) => storedOf(r.reconciliation)?.tables ?? []).map((table) => table.target_key)),
+    ].filter((target) => !every.some((table) => table.target_key === target)).map((target) => IMPORT_TARGET_LABELS[target]);
+    const only_to_consult = [
       ...new Set(
         consult.flatMap((group) => {
           const table = byKey.get(`${group.run_id}:${group.source_id}:${group.table_key}`);
+          if (table?.unsupported_kind === 'hidden_sheet') return hiddenSheet(group) ? [table.locator ? `la hoja oculta «${table.locator}»` : 'una hoja oculta'] : [];
           const kind = table?.target_key ?? table?.deferred_kind;
           const waits = !!kind && !table?.unsupported_kind && (group.outcome === 'out_of_scope' || ACCOUNTING_KINDS.has(kind) || leftOut(group, kind));
           return waits ? [tableLabel(table)] : [];
         }),
       ),
     ];
+    const not_loaded = [...new Set([...only_to_consult, ...taken_back])];
     const compared = lines.some((line) => line.status !== 'no_data');
     return {
       ...scope,
@@ -478,7 +492,8 @@ export class ReconciliationService {
         status,
         subtitle: [
           compared ? 'Comparé los totales con los de tu sistema anterior.' : 'Escribe los totales de tu sistema anterior y los comparo con los de Vendix.',
-          ...(not_loaded.length > 0 ? [`Todavía falta en Vendix, y quedó solo para consultar: ${listed(not_loaded)}.`] : []),
+          ...(only_to_consult.length > 0 ? [`Todavía falta en Vendix, y quedó solo para consultar: ${listed(only_to_consult)}.`] : []),
+          ...(taken_back.length > 0 ? [`Ya no está en Vendix, porque se deshizo: ${listed(taken_back)}.`] : []),
         ].join(' '),
         lines,
         imports,
